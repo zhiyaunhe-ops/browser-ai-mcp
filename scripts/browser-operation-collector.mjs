@@ -371,6 +371,15 @@ async function scanSource(source, roots, { inDay, until }) {
           };
           if (typeof operation.code === "string" && selected) row.metrics = analyzeCode(operation.code);
           if (operation.args?.purpose) row.purpose = operation.args.purpose;
+          if (operation.operation === "run_begin") {
+            row.criterionIds = Array.isArray(operation.args?.criteria)
+              ? operation.args.criteria.map(criterion => criterion.id) : null;
+          }
+          if (operation.operation === "run_finish") {
+            row.requestedOutcome = operation.args?.outcome ?? null;
+            row.verification = Array.isArray(operation.args?.verification)
+              ? operation.args.verification.map(({ criterionId, observationId }) => ({ criterionId, observationId })) : null;
+          }
           if (operation.wrapped) row.wrapperCallSiteOnly = true;
           if (operation.conditional) row.wrapperConditional = true;
           if (operation.skipped) row.wrapperExecution = "condition_not_met";
@@ -473,7 +482,7 @@ async function scanSource(source, roots, { inDay, until }) {
         if (row.status === "unknown" && (reported.includes("ok") || reported.includes("fail"))) {
           row.status = reported.includes("fail") ? "fail" : "ok";
           row.evidence.state = resultEvidence;
-          const response = untagged.find(value => typeof value?.code === "string")
+          const response = untagged.find(value => typeof value?.code === "string" || typeof value?.error?.code === "string")
             ?? untagged.find(value => stateSet.has(value?.status) || typeof value?.observationId === "string");
           row.errorCode = response?.code ?? response?.error?.code;
           row.observationId ||= response?.observationId;
@@ -604,12 +613,48 @@ export async function collectBrowserOperations({ day, timeZone = "Asia/Hong_Kong
       if (state && row.source === "oracle_codex" && row.category === "operation") applyExecution(row, state, { path: recorder.path, executionId: state.executionId });
       rows.push(row);
     }
-    sources[source] = { ...summarizeOperations(result.rows), coverage: result.coverage };
+    sources[source] = { ...summarizeOperations(result.rows), coverage: {
+      ...result.coverage,
+      requestedScope: { day, timeZone, resultCutoff: new Date(window.until).toISOString() }
+    } };
   }
   rows.sort((a, b) => a.timestamp.localeCompare(b.timestamp)
     || a.source.localeCompare(b.source) || String(a.callId).localeCompare(String(b.callId))
     || (a.operationIndex ?? 1) - (b.operationIndex ?? 1));
-  return { day, timeZone, observedUntil: new Date(window.until).toISOString(), totals: summarizeOperations(rows), sources, rows, recorder: { ...recorder, executions: recorder.executions.map(({ result, ...item }) => item) } };
+  const runs = new Map();
+  rows.forEach((row, index) => {
+    row.rowNumber = index + 1;
+    if (!row.runId) return;
+    if (!runs.has(row.runId)) runs.set(row.runId, []);
+    runs.get(row.runId).push(row);
+  });
+  const reviewEvidence = {
+    businessAcceptance: "not_evaluated",
+    limitations: [
+      "Criterion definitions and goals must be checked through their source evidence; missing links remain unknown.",
+      "Finish references are submitted claims; call status does not establish business acceptance.",
+      "Failure impact and recovery require explicit evidence; nearby rows do not establish recovery."
+    ],
+    runs: [...runs].map(([runId, runRows]) => ({
+      goalRef: runId,
+      definitions: runRows.filter(row => row.operation === "run_begin").map(row => ({
+        rowNumber: row.rowNumber, criterionIds: row.criterionIds ?? null, evidence: row.evidence.call
+      })),
+      operationRows: runRows.filter(row => row.category === "operation").map(row => row.rowNumber),
+      readbacks: runRows.filter(row => row.observationId).map(row => ({
+        rowNumber: row.rowNumber, executionId: row.executionId, observationId: row.observationId, purpose: row.purpose ?? null
+      })),
+      finishAttempts: runRows.filter(row => row.operation === "run_finish").map(row => ({
+        rowNumber: row.rowNumber, callStatus: row.status,
+        requestedOutcome: row.requestedOutcome ?? null, verification: row.verification ?? null
+      }))
+    })),
+    failures: rows.filter(row => row.status === "fail").map(row => ({
+      rowNumber: row.rowNumber, runId: row.runId, errorCode: row.errorCode ?? null,
+      impact: "not_evaluated", recoveryEvidence: null, finalReadbackEvidence: null
+    }))
+  };
+  return { day, timeZone, observedUntil: new Date(window.until).toISOString(), totals: summarizeOperations(rows), sources, rows, reviewEvidence, recorder: { ...recorder, executions: recorder.executions.map(({ result, ...item }) => item) } };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
