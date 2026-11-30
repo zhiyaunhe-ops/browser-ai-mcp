@@ -296,8 +296,9 @@ const laterState = (existing, candidate) => !existing
   || !["succeeded", "failed"].includes(existing.state) && ["succeeded", "failed"].includes(candidate.state)
   || existing.state === candidate.state && (!existing.trace?.available || candidate.trace?.available);
 
-async function scanSource(source, roots, { inDay, until }) {
+async function scanSource(source, roots, { day, timeZone, inDay, until }) {
   const files = new Set(), coverage = {
+    requestedDay: day, timeZone, checkedAt: new Date().toISOString(),
     roots: [], files: 0, unreadableFiles: [], corruptFrames: 0, malformedLines: 0, malformedArguments: 0,
     unparsedWrappers: 0, dynamicWrapperDispatches: 0, dynamicShellCommands: 0, dynamicWebCalls: 0, uninspectedScriptCommands: 0, missingCallIds: 0, missingTimestamps: 0, duplicateCalls: 0, conflictingExecutionStates: 0
   };
@@ -306,7 +307,8 @@ async function scanSource(source, roots, { inDay, until }) {
       listFiles(root, files);
       coverage.roots.push({ path: root, status: "read" });
     } catch (error) {
-      coverage.roots.push({ path: root, status: error.code === "ENOENT" ? "missing" : "unreadable" });
+      coverage.roots.push({ path: root, status: error.code === "ENOENT" ? "missing" : "unreadable",
+        errorCode: error.code ?? null, expectedMissing: null, applicableDates: null });
     }
   }
   coverage.files = files.size;
@@ -590,7 +592,7 @@ export async function collectBrowserOperations({ day, timeZone = "Asia/Hong_Kong
   const window = resolveWindow([day, "--time-zone", timeZone], { now });
   const date = new Intl.DateTimeFormat("sv-SE", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
   const inDay = time => date.format(time) === day;
-  const options = { inDay, until: window.until };
+  const options = { day, timeZone, inDay, until: window.until };
   const [dsh, codex] = await Promise.all([scanSource("dsh", roots.dsh, options), scanSource("oracle_codex", roots.oracle_codex, options)]);
   const windows = await readSyncedDsh(day, timeZone);
   const recorder = readRecorderExecutions(day, timeZone);

@@ -8,7 +8,9 @@ import { dayOf } from "./ego-session-metrics.mjs";
 export function readSyncedDsh(day, timeZone = "Asia/Hong_Kong") {
   const path = process.env.BROWSER_DSH_LEDGER || join(homedir(), ".local/share/yonclaw-eval-sync-v1/ledger.sqlite");
   const rows = [];
-  const coverage = { path, available: false, receipts: [], unmatchedResults: 0, recorderReadbacks: [] };
+  const coverage = { path, available: false, requestedDay: day, timeZone,
+    completeness: "unconfirmed", coversRequestedDay: null,
+    receipts: [], unmatchedResults: 0, recorderReadbacks: [] };
   if (!existsSync(path)) return { rows, coverage };
   const db = new DatabaseSync(path, { readOnly: true });
   try {
@@ -19,7 +21,9 @@ export function readSyncedDsh(day, timeZone = "Asia/Hong_Kong") {
       GROUP BY host`).all()) {
       const metadata = JSON.parse(packet.coverage || "{}");
       coverage.receipts.push({ host: packet.host, captured: new Date(packet.captured).toISOString(),
-        since: metadata.since, scope: metadata.browser_capture_version ?? "browser-ai MCP only" });
+        since: metadata.since, scope: metadata.browser_capture_version ?? "browser-ai MCP only",
+        collectionInterval: null, completeness: "unconfirmed", coversRequestedDay: null,
+        gaps: ["collection_interval_unverified", "completeness_unverified"] });
     }
     const utcDay = Date.parse(day + "T00:00:00Z");
     const dateMatches = new Map();
