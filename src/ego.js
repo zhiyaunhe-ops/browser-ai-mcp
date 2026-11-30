@@ -40,6 +40,7 @@ class EgoAdapter {
     const configuration = { runId: options.runId, executionId: options.executionId,
       spaceId: options.spaceId ?? null, name: options.name || `browser-ai:${options.runId}`,
       pageLabel: options.pageLabel || 'p1', args: options.args ?? null, pageMemoRead: options.pageMemoRead,
+      preparePage: options.preparePage ?? null,
       resumeAfterUserAction: options.resumeAfterUserAction === true,
       keep: options.keep || [], mode: options.mode, directory: directory.replaceAll('\\', '/') };
     // The installed ego runtime supplies taskSpace/Page. This module runs INSIDE
@@ -48,8 +49,10 @@ class EgoAdapter {
     // 用户代码放在其后，行号会整体后移，报错位置按诊断里的 stack 对齐即可。
     const memoPath = path.join(__dirname, '..', 'scripts', 'ego-memo.mjs');
     const networkPath = path.join(__dirname, '..', 'scripts', 'ego-network.mjs');
+    const cookieGuardPath = path.join(__dirname, '..', 'scripts', 'ego-cookie-guard.mjs');
+    const preparePath = path.join(__dirname, '..', 'scripts', 'ego-page-prepare.mjs');
     const memoRevision = createHash('sha256');
-    for (const file of [memoPath, networkPath, path.join(__dirname, 'memo.js'),
+    for (const file of [memoPath, networkPath, cookieGuardPath, preparePath, path.join(__dirname, 'memo.js'),
       path.join(__dirname, '..', 'scripts', 'ys-locate.mjs'),
       path.join(__dirname, '..', 'scripts', 'ys-page.mjs'),
       path.join(__dirname, '..', 'scripts', 'ys-transfer.mjs'), path.join(__dirname, 'program-contract.js')]) {
@@ -59,6 +62,8 @@ class EgoAdapter {
     const revision = memoRevision.digest('hex').slice(0, 16);
     const memoUrl = `${pathToFileURL(memoPath).href}?revision=${revision}`;
     const networkUrl = `${pathToFileURL(networkPath).href}?revision=${revision}`;
+    const cookieGuardUrl = `${pathToFileURL(cookieGuardPath).href}?revision=${revision}`;
+    const prepareUrl = `${pathToFileURL(preparePath).href}?revision=${revision}`;
     const memoEnabled = options.memo !== false && process.env.EGO_MEMO !== '0';
     const prelude = `
 const { createNetworkCapture } = await import(${JSON.stringify(networkUrl)});
@@ -80,6 +85,7 @@ let envelope;
 let memoModule;
 let memoPage;
 let networkCapture;
+let pagePreparation = null;
 let finishDispatched = false;
 try {
   await save('started.json', { executionId: config.executionId, pid: process.pid, startedAt: Date.now() });
@@ -94,6 +100,12 @@ try {
     result = { finished: true };
   } else {
     const page = task.page(config.pageLabel);
+    const { installCookieGuard } = await import(${JSON.stringify(cookieGuardUrl)});
+    installCookieGuard(task, page);
+    if (config.preparePage) {
+      const { preparePage } = await import(${JSON.stringify(prepareUrl)});
+      pagePreparation = await preparePage(page, config.preparePage.url);
+    }
     const input = config.args;
 ${prelude}
     // Bind helpers to this execution instead of the daemon's mutable global.
@@ -110,6 +122,7 @@ ${options.mode === 'run' ? options.code : ''}
 } catch (error) {
   const message = String(error?.message || error);
   const code = error?.code || error?.error_code || 'EGO_EXECUTION_FAILED';
+  pagePreparation = error?.pagePreparation || pagePreparation;
   const late = error?.mayHaveLateEffects === true || error?.executionStopped === false;
   // Cleanup (mode 'finish') has no verification step of its own. A space that is
   // already gone satisfies the goal, and a space the user took over must be left
@@ -129,6 +142,7 @@ ${options.mode === 'run' ? options.code : ''}
         message, mayHaveLateEffects: late }, finishedAt: Date.now() };
   }
 }
+if (pagePreparation) envelope.pagePreparation = pagePreparation;
 // Capture settled reads even when user code failed. No memo means unavailable,
 // rather than a fabricated zero-reader round. Never replace the original error.
 try {

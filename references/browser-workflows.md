@@ -32,6 +32,10 @@
 | 读取某次运行的评估进度、结论和总结 | `run_summary` |
 | 对照原始会话，追踪同一问题的历史和后续实测 | `eval_session_context`、`review_history`、`review_observe` |
 
+### Codex 调用结果
+
+在 Codex 的 exec 包装器中，用 `text({ browserOperation: { operation, runId, requestId }, result })` 输出每次调用的返回值。跳过的分支输出同一标识和 `skipped: true, reason`。同一工具有多个动态调用点时，用 `operationIndex` 标记源码中从 1 开始的调用点序号。循环的每次操作使用独立的 requestId。包装器返回 cell ID 时，用 wait 取得结果。
+
 ### 记录请求与复用
 
 每个浏览器执行轮次自动收集所操作页面的 XHR 和 Fetch 请求。用 `run_get` 查看本轮的 `networkCapture`。用 `evidence_query` 传入同一个 `runId`、`executionId` 和 `view: "api"` 可看方法、路径、查询参数名、请求体结构及响应状态。草稿的 `requestEvidence` 带回请求样本和证据 ID。样本超过 30 条时，用原任务的 `evidence_query` 翻页读取其余记录。下次任务命中这条流程记忆或页面提醒时，可以用返回的 `sourceRunId` 查回当时的请求。
@@ -135,3 +139,9 @@ ASP 超级版 UAT 的 `asp_ui_template_update_field` 使用当前已登录的 Al
 
 - [AI 操作入口](../SKILL.md)
 - [评估与改进流程](browser-eval.md)
+
+### 脚本目录索引与步骤条件
+
+流程包可以声明 `match.goalGroups`（组内任选、组间全部满足）、与导航节点无关的 `match.nodeIndependent`、排除词 `match.excludedContext`。把同义业务表达放在同一组，例如“轨迹”和“流转记录”。只读包用 `purpose: "observe"`；若调用方必须读回非空列表，可用 `requiredArray` 声明结果路径。未知或允许空结果的查询应按业务含义自行登记条件。需要同源相对请求的只读包可显式声明 `pagePreparation: "same-origin"`：仅在当前执行页不在 `run_begin` 登记的 URL origin 上时打开该 URL，已在同源页面时保留现状。只有同时声明 `purpose: "observe"` 和该项的流程会准备执行页；未声明的只读流程、写入流程和手写 code 继续使用调用方已选的页面。
+
+目录索引复用内容及摘要，根据目录和各包文件的变化刷新。实际调用时重新核对所选包的版本与内容摘要。查找输入支持简报返回的 url、`context.pageLabel`、node、productVersion 和 intent；`context.pageLabel` 是业务流程页面名，`browser_run.pageLabel` 只接受 Ego 托管页标签（如 p1），省略时使用 run 默认页。显式查询的 intent 优先。
