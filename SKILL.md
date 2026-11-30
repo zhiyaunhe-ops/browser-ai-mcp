@@ -29,3 +29,5 @@ description: 用 YonBuilder 查询业务元数据和数据库结构，用 browse
 ## 分步验收
 
 第一步通过后，用同一 run 的 `run_step` 登记下一步的 intent 和独立验收字段；在 verification 中保存上一步的观察引用。标量用 equals；业务要求至少一条记录时用 `{"id":"history","path":"nodes","check":"nonEmptyArray"}`。每步使用唯一的条件 ID。新步骤只能引用开始后的观察。切换步骤查找流程用 `script_find`；有唯一匹配且声明 requiredArray 的流程会自动登记该数组条件，查看返回的 steps 和 criteria 后执行。可将简报中的 context 原样传回。全部步骤满足后才提交 succeeded；当前步骤缺少回读时交接 unknown，记录待核对的字段。
+
+核对单据详情表头总金额时，使用[表头金额查询流程](procedures/bill-detail-header-amount/SKILL.md)并传入预期单号。
