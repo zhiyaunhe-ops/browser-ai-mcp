@@ -1,5 +1,7 @@
 # 浏览器评估与改进
 
+独立启动评审 MCP 用 `node src/mcp.js --tools review --data-dir <运行数据目录>`。执行端可用 `--tools execution`；两端指定同一数据目录即可读取原运行及交接。默认启动只提供执行工具；需要旧版完整工具集时显式传入 `--tools all`。评审入口提供评估、改进跟踪和证据查询工具。
+
 ### 执行模型和评估模型交接
 
 执行模型负责操作页面和回读业务字段。`run_finish` 接受运行结果和验收引用，日常交接可以省略 `decision` 和 `note`。成功运行仍需提供最后一次执行之后的观察。MCP 自动将已交接的任务列为 `pending`，保存证据并完成原有的页面清理。
@@ -122,3 +124,11 @@ python3 scripts/browser-review-pr.py publish --day 2026-11-25
 
 - [AI 操作入口](../SKILL.md)
 - [评估报告索引](../reviews/browser/README.md)
+
+### 按独立 run 发现并验证只读详情查询
+
+1. 用 [扫描器](../scripts/scan-readonly.cjs) 执行 `node scripts/scan-readonly.cjs DATABASE FROM_TIMESTAMP TO_TIMESTAMP`。用带时区的左闭右开区间。按成功的手写 observe 中可静态识别的查询方法、路径和不同 run 数排序；重试只增加轮数。包含未知请求的轮次跳过。计数代表查询入口，选题时另查实际返回字段。
+2. 选训练观察和另一条留出 run。对详情表头金额用例，留出 run 应含同一单据的两次独立 GET 观察。先固定输入观察、对照观察和两条反例（目标单号不符、金额缺失），记录冻结候选的摘要。
+3. 用 [训练简报生成器](../scripts/prepare-detail-generation.cjs) 执行 `node scripts/prepare-detail-generation.cjs DATABASE TRAIN_RUN SEQUENCE STAGING_DIR` 查看去标识简报。在用户授权的 YonCode 项目上加 `--yoncode-project PROJECT_ID` 开新对话，暂存目录用缓存外的空目录。跟踪 attempt 到终态，检查生成文件及会话实际读取的材料。
+4. 检查代码、冻结 probe.mjs 的 SHA-256。用 [详情回放验收](../scripts/verify-detail-candidate.cjs) 执行 `node scripts/verify-detail-candidate.cjs DATABASE TRAIN_RUN HOLDOUT_RUN INPUT_SEQ ORACLE_SEQ CANDIDATE SHA256`。它从观察重建响应的必要列，核对请求参数、结果及对照读数，再改变目标单号、移除金额；分别记录真实读数和构造反例。此回放执行已审查的候选代码。
+5. 验收通过后，将经过审查的只读 SKILL.md 放在候选旁。向同一验证命令追加 `--admit EXISTING_REGISTRY`，重新验证冻结的字节并安装新包。工具拒绝覆盖已有包。将生成会话、训练与留出引用、各项结果和摘要保存在本机；公开提交使用可公开脚本与虚构测试数据。

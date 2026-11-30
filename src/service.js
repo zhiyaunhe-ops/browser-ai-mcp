@@ -1,19 +1,22 @@
 'use strict';
 
+const { acceptanceProgress, valueAt, fresh, matchesValue } = require('./acceptance-progress');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const os = require('node:os');
 const { isDeepStrictEqual } = require('node:util');
-const { bindImprovement } = require('./improvements');
+const { bindImprovement } = require('./review/improvements');
 const { Store } = require('./storage');
 const { Memory, matchesScope } = require('./memory');
 const { EgoAdapter } = require('./ego');
-const { ScriptCache, nodeFromUrl } = require('./script-cache');
+const { ScriptCache, nodeFromUrl, SAME_ORIGIN_PAGE_PREPARATION } = require('./script-cache');
 const { MEMO_SHORT } = require('./memo');
 const { assertProgram } = require('./program-contract');
-const { callReviewToolkit, resolveDomainTag, resolveDomainTags } = require('./review-toolkit');
+const { callReviewToolkit, resolveDomainTag, resolveDomainTags } = require('./review/review-toolkit');
 
 const problem = (code, message, details = {}) => Object.assign(new Error(message), { code, ...details });
+const EGO_PAGE_LABEL = /^[A-Za-z][A-Za-z0-9_-]*$/;
+const isEgoPageLabel = value => typeof value === 'string' && EGO_PAGE_LABEL.test(value);
 const edition = domain_tag => domain_tag ? { domain_tag } : {};
 function aspProject(sourceUrl, requestId) {
   // The global portal also hosts unrelated projects. Its origin alone does not identify ASP.
@@ -29,6 +32,7 @@ function canonical(value) {
 }
 const fingerprint = value => crypto.createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex');
 const finishBody = args => ({ outcome: args.outcome, decision: args.decision, note: args.note,
+  ...(args.partialHandoff ? { partialHandoff: args.partialHandoff } : {}),
   verification: args.verification || [], usedMemoryIds: args.usedMemoryIds || [],
   updates: args.updates || [], keepPages: args.keepPages || [] });
 function archiveHandoff(run) {
@@ -49,14 +53,6 @@ function executionReference({ executionId, state, executionStopped, startedAt, f
   return { executionId, state, executionStopped, startedAt, finishedAt };
 }
 const inProgress = execution => ['queued', 'running'].includes(execution.state);
-
-function valueAt(value, field) {
-  for (const key of field ? field.split('.') : []) {
-    if (value === null || typeof value !== 'object' || !Object.hasOwn(value, key)) return { found: false };
-    value = value[key];
-  }
-  return { found: value !== undefined, value };
-}
 
 // Recovery is an instruction for the next observation, never an automatic replay.
 function recoveryFor(error) {
@@ -171,14 +167,16 @@ class BrowserService {
 
   criterionReadbacks(run, verification = run.feedback?.verification ?? []) {
     return run.criteria.map(criterion => {
-      const target = { criterionId: criterion.id, path: criterion.path, expected: small(criterion.equals) };
+      const step = run.steps?.find(item => item.ids.includes(criterion.id));
+      const target = { criterionId: criterion.id, path: criterion.path,
+        expected: criterion.check === 'nonEmptyArray' ? { check: criterion.check } : small(criterion.equals) };
       const ref = verification.find(v => v.criterionId === criterion.id);
       const observation = ref && this.store.get('observation', ref.observationId);
       if (!observation || observation.runId !== run.runId) return { ...target, found: false };
       const { found, value } = valueAt(observation.value, criterion.path);
       return { ...target, observationId: observation.observationId, executionId: observation.executionId,
-        observedAt: observation.observedAt, found, afterLastWrite: observation.sequence > (run.lastWriteSequence || 0),
-        ...(found ? { actual: small(value), matchesExpected: isDeepStrictEqual(value, criterion.equals) } : {}) };
+        observedAt: observation.observedAt, found, afterLastWrite: fresh(observation.sequence, step, run.lastWriteSequence),
+        ...(found ? { actual: small(value), matchesExpected: matchesValue(criterion, value) } : {}) };
     });
   }
   request(tool, runId, args) {
@@ -206,16 +204,17 @@ class BrowserService {
     const previous = run.scriptContext || { url: run.url, node: nodeFromUrl(run.url), productVersion: '', pageLabel: run.pageLabel };
     const declared = args.context || {};
     const url = declared.url ?? previous.url;
-    const pageLabel = args.pageLabel || previous.pageLabel || run.pageLabel;
+    const pageLabel = declared.pageLabel || previous.pageLabel || run.pageLabel;
     const changedPage = url !== previous.url || pageLabel !== previous.pageLabel;
-    return { url, pageLabel,
+    const intent = declared.intent ?? (changedPage ? undefined : previous.intent);
+    return { url, pageLabel, ...(intent ? { intent } : {}),
       node: declared.node ?? (changedPage ? nodeFromUrl(url) : previous.node),
       productVersion: declared.productVersion ?? previous.productVersion };
   }
 
   prepareScripts(run, args = {}, { resume = false } = {}) {
     const context = this.scriptContext(run, args);
-    const matches = this.scriptCache.match({ goal: run.goal, ...context });
+    const matches = this.scriptCache.match({ goal: context.intent || run.goal, ...context });
     const scope = fingerprint({ ownerId: this.ownerId, goal: run.goal, context,
       packages: matches.map(({ id, version, digest }) => ({ id, version, digest })) });
     const previous = this.scriptBriefings.get(run.runId);
@@ -229,11 +228,12 @@ class BrowserService {
     if (previous?.scope === scope && !forceResume) return previous.view;
     const briefingId = matches.length ? this.id() : null;
     const view = { status: matches.length ? 'matched' : 'miss', context,
+      ...(!matches.length ? { availableProcedures: this.scriptCache.packages().map(({ id, name }) => ({ id, name })) } : {}),
       matches: matches.map(match => ({ ...match,
         currentNode: context.node || '待本次页面核对',
         currentProductVersion: context.productVersion || '未提供具体发行号',
         briefingId,
-        invoke: { tool: 'browser_run', purpose: 'execute',
+        invoke: { tool: 'browser_run', purpose: match.purpose === 'observe' ? 'observe' : 'execute',
           script: { id: match.id, version: match.version, briefingId } } })),
       policy: '先读匹配脚本说明，再决定动作和参考普通经验；memo:false 不跳过说明。未命中可使用普通 code。' };
     this.scriptBriefings.set(run.runId, { scope, briefingId, view, resumePending: !!forceResume });
@@ -251,6 +251,80 @@ class BrowserService {
       guidance: [...scriptCache.matches.map(match => ({ kind: 'script', ...match })),
         { kind: 'memory', ...run.recalledMemory }],
       ...body, ...(usedScript?.id ? { usedScript } : {}) };
+  }
+
+  appendStep(run, intent, criteria, verification = [], source = 'declared') {
+    if (!criteria.length || criteria.some(c => !c.id || !c.path ||
+      (Object.hasOwn(c, 'equals') === (c.check === 'nonEmptyArray')))) {
+      throw problem('INVALID_ARGUMENT', 'Each step criterion needs an id, path and either equals or check: nonEmptyArray');
+    }
+    const ids = [...run.criteria, ...criteria].map(c => c.id);
+    if (new Set(ids).size !== ids.length || ids.length > 30) {
+      throw problem('INVALID_ARGUMENT', 'Use unique criterion IDs, up to 30 per run');
+    }
+    if (!run.steps) run.steps = [{ intent: run.goal, after: 0, ids: run.criteria.map(c => c.id) }];
+    const previous = run.steps.at(-1);
+    const checked = this.criterionReadbacks(run, verification);
+    for (const ref of verification) {
+      const result = checked.find(c => c.criterionId === ref.criterionId);
+      if (!previous.ids.includes(ref.criterionId) || !result?.afterLastWrite || !result.matchesExpected) {
+        throw problem('VERIFICATION_FAILED', 'Previous step reference does not verify its criterion');
+      }
+    }
+    previous.through = run.sequence;
+    previous.lastWrite = run.lastWriteSequence || 0;
+    previous.verification = verification;
+    run.steps.push({ intent, source, after: run.sequence, ids: criteria.map(c => c.id) });
+    run.criteria.push(...criteria);
+    run.updatedAt = this.now();
+    this.store.put('run', run.runId, run);
+    this.record(run, null, 'incident', { type: 'step-begin', intent, after: run.sequence, criteria });
+  }
+
+  step(args) {
+    return this.store.transaction(() => {
+      const request = this.request('run_step', args.runId, args);
+      const run = this.run(args.runId);
+      if (!request.previous) {
+        if (run.state !== 'active' || run.feedback) throw problem('RUN_CLOSED', 'An active run is required');
+        this.appendStep(run, args.intent, args.criteria, args.verification);
+        this.saveRequest(request, { runId: run.runId });
+      }
+      const current = run.steps.at(-1);
+      return { runId: run.runId, steps: run.steps, criteria: run.criteria,
+        scriptCache: this.prepareScripts(run, { context: { intent: current.intent } }) };
+    });
+  }
+
+  findScript({ runId, intent, context }) {
+    return this.store.transaction(() => {
+      const run = this.run(runId);
+      if (run.feedback || run.state !== 'active') throw problem('RUN_CLOSED', 'An active run is required');
+      const briefing = this.prepareScripts(run, { context: { ...context, intent } });
+      // A unique procedure may supply the new step's observable postcondition.
+      const match = briefing.matches.length === 1 ? briefing.matches[0] : null;
+      if (run.sequence && match?.requiredArray) {
+        const current = run.steps?.at(-1);
+        if (current?.source === 'declared' && (!current.lookupIntent || current.lookupIntent === intent || current.intent === intent)) {
+          const covered = run.criteria.some(c => current.ids.includes(c.id) &&
+            c.path === match.requiredArray && (c.check === 'nonEmptyArray' || (Array.isArray(c.equals) && c.equals.length)));
+          if (!covered) {
+            const id = 'step-' + run.steps.length + '-' + match.id;
+            if (run.criteria.length >= 30 || run.criteria.some(c => c.id === id)) {
+              throw problem('INVALID_ARGUMENT', 'Cannot add the required array criterion');
+            }
+            run.criteria.push({ id, path: match.requiredArray, check: 'nonEmptyArray' });
+            current.ids.push(id);
+          }
+          current.lookupIntent = intent;
+          this.store.put('run', runId, run);
+        } else if (current?.intent !== intent) {
+          const id = 'step-' + ((run.steps?.length || 1) + 1) + '-' + match.id;
+          this.appendStep(run, intent, [{ id, path: match.requiredArray, check: 'nonEmptyArray' }], [], 'procedure');
+        }
+      }
+      return { ...briefing, steps: run.steps, criteria: run.criteria };
+    });
   }
 
   scriptGate(args, briefing) {
@@ -364,11 +438,13 @@ class BrowserService {
       const reason = this.scriptGate(args, briefing);
       if (reason) return this.scriptRequired(run, args, briefing, reason);
       if (args.script && args.code !== undefined) throw problem('INVALID_ARGUMENT', 'Provide script or code, not both');
-      if (args.script && args.purpose !== 'execute') throw problem('INVALID_ARGUMENT', 'Cached entry scripts require purpose execute; independently observe with ordinary code');
       let code = args.code;
       let usedScript = null;
+      let preparePage = null;
+      let pageLabel = args.pageLabel || run.pageLabel;
       if (args.script) {
         const selected = briefing.matches.find(match => match.id === args.script.id);
+        if (args.purpose !== selected.invoke.purpose) throw problem('INVALID_ARGUMENT', 'Use the purpose advertised in the script briefing');
         try { code = this.scriptCache.code(selected.id, selected.version, selected.digest); }
         catch (error) {
           if (error.code !== 'SCRIPT_VERSION_MISMATCH' && error.code !== 'SCRIPT_NOT_FOUND') throw error;
@@ -377,6 +453,17 @@ class BrowserService {
         }
         usedScript = { id: selected.id, version: selected.version, digest: selected.digest,
           briefingId: selected.briefingId, context: briefing.context };
+        if (selected.purpose === 'observe' && selected.pagePreparation === SAME_ORIGIN_PAGE_PREPARATION) {
+          preparePage = { url: run.url, origin: new URL(run.url).origin };
+          if (args.pageLabel && !isEgoPageLabel(args.pageLabel)) {
+            if (args.pageLabel === briefing.context.pageLabel) {
+              pageLabel = run.pageLabel;
+            } else {
+              throw problem('INVALID_ARGUMENT',
+                'pageLabel must be an Ego managed page label such as p1; pass a business page name in context.pageLabel');
+            }
+          }
+        }
       }
       required(code, 'code');
       if (!['execute', 'observe'].includes(args.purpose)) throw problem('INVALID_ARGUMENT', 'purpose must be execute or observe');
@@ -421,12 +508,13 @@ class BrowserService {
       if (run.feedback) run.feedback.sequence ??= run.sequence;
       const pageRules = args.memo === false ? [] : this.memory.pageRules(new URL(run.url), run.domain_tag);
       const execution = { executionId, runId: run.runId, requestId: args.requestId, state: 'queued',
-        sequence: ++run.sequence, purpose: args.purpose, code, ...(usedScript ? { scriptCache: usedScript } : {}), args: args.args ?? null,
+        sequence: ++run.sequence, purpose: args.purpose, code, ...(usedScript ? { scriptCache: usedScript } : {}),
+        ...(preparePage ? { preparePage } : {}), args: args.args ?? null,
         ...(previous.length ? { previousExecutionId: previous.at(-1).executionId } : {}),
         ...edition(run.domain_tag),
         ...(args.businessTool ? { businessTool: args.businessTool } : {}),
         timeoutMs: args.timeoutMs || 30000, spaceId: run.spaceId, name: run.name,
-        pageLabel: args.pageLabel || run.pageLabel, resumeAfterUserAction: args.resumeAfterUserAction === true,
+        pageLabel, resumeAfterUserAction: args.resumeAfterUserAction === true,
         memo: args.memo !== false,
         pageMemoRead: pageRules.some(rule => rule.match?.dialogTitle) ? 'dialog' : pageRules.length ? 'url' : null,
         programWarnings: programCheck.warnings,
@@ -494,9 +582,12 @@ class BrowserService {
         error: result.error || null, executionStopped: result.executionStopped === true,
         memoStats: typeof result.memo === 'string' ? result.memo : null,
         observationTrace: result.observationTrace ?? null,
+        ...(result.pagePreparation ? { pagePreparation: result.pagePreparation } : {}),
         networkCapture,
         recovery: recoveryFor(result.error),
         finishedAt: this.now() });
+      if (execution.pagePreparation) this.record(run, executionId, 'incident', {
+        type: 'page-preparation', ...execution.pagePreparation });
       if (result.spaceId != null) { execution.spaceId = result.spaceId; run.spaceId = result.spaceId; }
       if (result.state === 'succeeded' && execution.memo !== false && result.pageContext) {
         const url = URL.parse(result.pageContext.url);
@@ -560,6 +651,7 @@ class BrowserService {
     const run = await this.refresh(args.runId);
     let executions = this.executions(run.runId);
     const executionCount = executions.length;
+    const progress = acceptanceProgress(run.criteria || [], executions, run.lastWriteSequence, run.steps);
     if (args.executionId) {
       executions = executions.filter(e => e.executionId === args.executionId);
       if (!executions.length) throw problem('EXECUTION_NOT_FOUND', 'Execution does not belong to this run');
@@ -567,7 +659,7 @@ class BrowserService {
     const records = this.store.query({ runId: run.runId, after: args.cursor || 0, limit: args.limit || 30 });
     const { finishArguments, recalledMemory, ...publicRun } = run;
     return this.scriptResponse(run, { ...publicRun, recalledMemory: this.recalledForEdition(run),
-      reviewState: this.reviewState(run), executionCount, executions: executions.map(e => this.executionView(e)),
+      reviewState: this.reviewState(run), executionCount, acceptanceProgress: progress, executions: executions.map(e => this.executionView(e)),
       ...(run.feedback ? { readbacks: this.criterionReadbacks(run) } : {}),
       ...records, records: records.records.map(r => ({ ...edition(run.domain_tag), ...r, payload: small(r.payload) })),
       gaps: this.gaps(run.runId, args.executionId) });
@@ -605,7 +697,20 @@ class BrowserService {
       if (blocking.length) throw problem('RUN_BUSY', 'Wait for the listed execution to stop before handing off the run', {
         runId: run.runId, blockingExecutions: blocking.map(executionReference)
       });
-      const verification = args.verification || [];
+      const verification = [...(args.verification || [])];
+      for (const step of run.steps || []) {
+        for (const ref of step.verification || []) {
+          if (!verification.some(v => v.criterionId === ref.criterionId)) verification.push(ref);
+        }
+      }
+      if (args.partialHandoff) {
+        if (args.outcome !== 'unknown') throw problem('INVALID_ARGUMENT', 'partialHandoff requires outcome unknown');
+        for (const step of args.partialHandoff.observedSteps) {
+          if (this.store.get('observation', step.observationId)?.runId !== run.runId) {
+            throw problem('INVALID_ARGUMENT', 'Each observed step must reference an observation from this run');
+          }
+        }
+      }
       const evidenceIds = [];
       if (args.outcome === 'succeeded') {
         if (!run.criteria.length) throw problem('VERIFICATION_REQUIRED', 'Successful completion requires criteria declared in run_begin');
@@ -640,6 +745,7 @@ class BrowserService {
       }
       archiveHandoff(run);
       run.feedback = { requestId: args.requestId, sequence: run.sequence, outcome: args.outcome, decision: args.decision,
+        ...(args.partialHandoff ? { partialHandoff: args.partialHandoff } : {}),
         verification, note: args.note, usedMemoryIds: used, recalledMemoryIds: recalled,
         changedMemoryIds, resolvedUnknownExecutions: args.outcome === 'succeeded' ? executions.filter(e => e.state === 'outcome_unknown').map(e => e.executionId) : [],
         submittedAt: this.now() };
