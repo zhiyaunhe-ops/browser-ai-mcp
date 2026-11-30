@@ -83,7 +83,7 @@ test('MCP exposes tools and completes a verified memory workflow with idempotent
   assert.ok(templateTool.inputSchema.properties.changes.properties.properties.description);
   assert.ok(templateTool.inputSchema.properties.changes.properties.formula.description);
   assert.deepEqual(listed.tools.map(item => item.name).sort(), [
-    'asp_ui_template_update_field', 'asp_ui_template_verify_batch', 'asp_workbench_open_node', 'asp_workbench_query_general_applications', 'asp_workbench_query_templates', 'browser_run', 'eval_packet', 'eval_pending', 'eval_session_context', 'eval_submit', 'evidence_query', 'memory_get', 'memory_search', 'recipe_draft', 'review_apply', 'review_history', 'review_improve', 'review_improvements', 'review_observe', 'run_begin', 'run_finish', 'run_get', 'run_summary',
+    'asp_ui_template_update_field', 'asp_ui_template_verify_batch', 'asp_workbench_open_node', 'asp_workbench_query_general_applications', 'asp_workbench_query_templates', 'browser_run', 'eval_packet', 'eval_pending', 'eval_session_context', 'eval_submit', 'evidence_query', 'memory_get', 'memory_search', 'recipe_draft', 'review_apply', 'review_history', 'review_improve', 'review_improvements', 'review_observe', 'run_begin', 'run_finish', 'run_get', 'run_step', 'run_summary', 'script_find',
     'yonbuilder_app_get', 'yonbuilder_app_list', 'yonbuilder_bizobj_list', 'yonbuilder_cli', 'yonbuilder_current_page',
     'yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set', 'yonbuilder_interaction_rule', 'yonbuilder_open', 'yonbuilder_page_list',
   ]);
@@ -1238,4 +1238,34 @@ test('unknown handoff carries observed progress and the remaining goal into revi
   }
   data(await call('run_finish', { runId, requestId: 'updated', outcome: 'unknown', note: 'New handoff' }));
   assert.equal(data(await call('run_summary', { runId })).partialHandoff, undefined);
+});
+
+
+test('a later step cannot succeed with only the first step evidence', async t => {
+  const dir = temporaryDirectory();
+  const { adapter } = makeAdapter({ run: async options => ({
+    state: 'succeeded', executionStopped: true, result: options.args
+  }) });
+  const service = createService({ dataDir: dir, egoAdapter: adapter, waitMs: 100 });
+  const client = await withMcp(t, service);
+  const invoke = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent.data;
+  const { runId } = await invoke('run_begin', { requestId: 'start', goal: 'Inspect the workspace',
+    url: 'https://example.test', criteria: [{ id: 'host', path: 'host', equals: 'example.test' }] });
+  const observe = (requestId, args) => invoke('browser_run', {
+    runId, requestId, purpose: 'observe', code: 'return input;', args
+  });
+  const first = await observe('first', { host: 'example.test', nodes: ['old'] });
+  const prior = [{ criterionId: 'host', observationId: first.observationId }];
+  const next = { runId, requestId: 'step', intent: 'Read the item history',
+    criteria: [{ id: 'history', path: 'nodes', check: 'nonEmptyArray' }], verification: prior };
+  assert.equal((await invoke('run_step', next)).steps.length, 2);
+  assert.equal((await invoke('run_step', next)).steps.length, 2);
+  const finish = (requestId, observationId) => invoke('run_finish', { runId, requestId,
+    outcome: 'succeeded', verification: observationId ? [{ criterionId: 'history', observationId }] : prior });
+  assert.equal((await finish('missing')).code, 'VERIFICATION_REQUIRED');
+  assert.equal((await finish('old', first.observationId)).code, 'VERIFICATION_REQUIRED');
+  const empty = await observe('empty', { nodes: [] });
+  assert.equal((await finish('empty-finish', empty.observationId)).code, 'VERIFICATION_FAILED');
+  const last = await observe('last', { nodes: ['start', 'review', 'review'] });
+  assert.equal((await finish('complete', last.observationId)).outcome, 'succeeded');
 });

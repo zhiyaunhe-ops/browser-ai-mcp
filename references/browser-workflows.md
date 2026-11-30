@@ -139,3 +139,9 @@ ASP 超级版 UAT 的 `asp_ui_template_update_field` 使用当前已登录的 Al
 
 - [AI 操作入口](../SKILL.md)
 - [评估与改进流程](browser-eval.md)
+
+### 脚本目录索引与步骤条件
+
+流程包可以声明 `match.goalGroups`（组内任选、组间全部满足）、与导航节点无关的 `match.nodeIndependent`、排除词 `match.excludedContext`。把同义业务表达放在同一组，例如“轨迹”和“流转记录”。只读包用 `purpose: "observe"`；若调用方必须读回非空列表，可用 `requiredArray` 声明结果路径。未知或允许空结果的查询应按业务含义自行登记条件。
+
+目录索引复用内容及摘要，根据目录和各包文件的变化刷新。实际调用时重新核对所选包的版本与内容摘要。查找输入支持简报返回的 url、pageLabel、node、productVersion 和 intent；显式查询的 intent 优先。

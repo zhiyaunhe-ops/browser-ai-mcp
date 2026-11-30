@@ -18,7 +18,7 @@ const text = z.string().min(1);
 const domainTag = text.optional().describe('Product edition for reusable knowledge. Use the same exact domain_tag across environments.');
 const idempotent = { runId: text, requestId: text };
 const pagination = { cursor: z.number().int().nonnegative().optional(), limit: z.number().int().min(1).max(500).optional() };
-const browserContext = z.object({ url: z.string().url().optional(), node: z.string().optional(), productVersion: z.string().optional() });
+const browserContext = z.object({ pageLabel: text.optional(), intent: text.max(500).optional(), url: z.string().url().optional(), node: z.string().optional(), productVersion: z.string().optional() });
 const criterion = z.object({ id: text, path: z.string(), equals: z.unknown() });
 const formula = z.union([text, z.object({ expression: text, display: z.string().optional() }).strict(), z.null()]);
 const workbenchRound = { ...idempotent, pageLabel: text.optional(), domain_tag: domainTag };
@@ -127,6 +127,14 @@ function createMcpServer(service = createService(), toolset = 'execution') {
       code: `return await page.evaluate(${interactionRule.toString()}, input);`
     });
   });
+  register('run_step', 'Append the next business step and its independent readback criteria to the same run. Prior steps remain required. Pass prior verification references to seal completed criteria.', {
+    ...idempotent, intent: text.max(500), criteria: z.array(z.object({
+      id: text, path: text, equals: z.unknown().optional(), check: z.literal('nonEmptyArray').optional()
+    })).min(1).max(30), verification: z.array(z.object({ criterionId: text, observationId: text })).optional()
+  }, args => service.step(args));
+  register('script_find', 'Find a reusable procedure for the current business step in this run.', {
+    runId: text, intent: text.max(500), context: browserContext.optional()
+  }, args => service.findScript(args));
   register('browser_run', '在已有 run 中执行一个 ego 轮次。传 code（可用 task、page、input）或缓存脚本简报中的 invoke.script。args 作为 input。用返回的 executionId 查询状态、结果和网络记录。', {
     ...idempotent, purpose: z.enum(['execute', 'observe']), code: text.optional(),
     script: z.object({ id: text, version: text, briefingId: text.optional() }).optional(),

@@ -314,3 +314,43 @@ test('MCP exposes briefing and executes cached scripts without code', async t =>
   assert.notEqual(ordinary.state, 'script_briefing_required');
   assert.equal(calls(), 3);
 });
+
+
+test('unchanged briefings reuse the package index; dispatch verifies the current file', async t => {
+  const { cache, metadata, writeMemo } = await fixture(t);
+  const read = cache.readPackage.bind(cache);
+  let reads = 0;
+  cache.readPackage = directory => { reads++; return read(directory); };
+  const pkg = cache.packages()[0];
+  for (let i = 0; i < 10; i++) cache.packages();
+  assert.equal(reads, 1);
+  cache.code(pkg.id, pkg.version, pkg.digest);
+  assert.equal(reads, 2);
+  await writeMemo('Updated readback instructions');
+  assert.notEqual(cache.packages()[0].digest, pkg.digest);
+  assert.throws(() => cache.code(metadata.id, pkg.version, pkg.digest), /changed/);
+});
+
+test('a phase lookup round-trips context and declares the required observation', async t => {
+  const { cache, metadata, writeMetadata } = await fixture(t);
+  metadata.match = { goalGroups: [['审批'], ['轨迹', '流转记录']], nodeIndependent: true };
+  metadata.requiredArray = 'nodes';
+  metadata.purpose = 'observe';
+  await writeMetadata();
+  const { service } = makeService(cache);
+  const run = await service.begin(beginRequest({ goal: '工作台标题' }));
+  assert.deepEqual(run.scriptCache.matches, []);
+  assert.deepEqual(cache.match({ goal: '不查审批轨迹，只看页面标题' }), []);
+  await service.browserRun(runRequest(run.runId, 'inspect', { code: 'return input;' }));
+  const found = service.findScript({ runId: run.runId, intent: '核对审批流转记录', context: run.scriptCache.context });
+  assert.equal(found.matches[0].invoke.purpose, 'observe');
+  assert.equal(found.criteria.at(-1).check, 'nonEmptyArray');
+  const same = service.findScript({ runId: run.runId, intent: found.context.intent, context: found.context });
+  assert.equal(same.steps.length, 2);
+  assert.equal(same.context.pageLabel, found.context.pageLabel);
+  const declared = service.step({ runId: run.runId, requestId: 'declare', intent: '查看下一张单据',
+    criteria: [{ id: 'new-nodes', path: 'nodes', check: 'nonEmptyArray' }] });
+  const lookup = service.findScript({ runId: run.runId, intent: '读取新单审批轨迹' });
+  assert.equal(lookup.steps.length, declared.steps.length);
+  assert.deepEqual(lookup.steps.at(-1).ids, ['new-nodes']);
+});
