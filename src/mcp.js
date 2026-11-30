@@ -76,6 +76,10 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   }, args => service.queryEvidence(args));
   if (toolset !== 'execution') registerEvaluationTools(register, service);
   if (toolset === 'review') return server;
+  register('yonbuilder_design_knowledge', '离线查询页面类型、组件用法及属性。query 按名称、组件 ID 或正文关键词搜索，可用空格组合；id 读原文，另传 property 只取一个属性。既有字段的脚本联动不必先查。', {
+    query: z.string().trim().min(1).optional(), id: text.optional(), property: text.optional(),
+    offset: z.number().int().nonnegative().optional()
+  }, require('./design-knowledge').designKnowledge);
   require('./yonbuilder').registerYonbuilder(register, service);
 
   register('asp_workbench_open_node', '按工作台服务名打开 ASP UAT 节点；同名节点可指定 nodeCode。返回执行 ID，通过 run_get 读取结果。', {
