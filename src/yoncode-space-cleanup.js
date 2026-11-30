@@ -48,6 +48,8 @@ async function cleanupAfterHost(service, runId) {
   }
 }
 
+module.exports = { CLEANUP_GRACE_MS, startCleanupWorker, hostAlive };
+
 if (require.main === module) {
   const [, , dataDir, runId] = process.argv;
   const { createService } = require('./service');
@@ -57,5 +59,3 @@ if (require.main === module) {
     process.exitCode = 1;
   });
 }
-
-module.exports = { CLEANUP_GRACE_MS, startCleanupWorker, hostAlive };
