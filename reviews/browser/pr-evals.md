@@ -71,6 +71,12 @@
 
 此前三次诊断单独留存。第一次命中旧 MCP。第二次使用修复版但误把中文业务页名传为 Ego 标签，首轮报 `url_unavailable`。直查的第一条提示也曾被 skill 引向缓存，从对照中剔除。最终使用独立测试连接标识版本，并在直查提示开头明确路线。修复限制在显式声明同源准备的只读包，使用 run 登记地址，导航后确认同源。已在同源页时直接复用。托管页标签与业务页名分开，保留合法的显式标签。现场单据和原始证据留在本机。
 
+### 2026-11-30 · YonCode 默认 MCP 部署复验
+
+[PR #19](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/19) 将 `main` 的首次执行页修复同步到 `yoncode`。复验时，默认 MCP 运行 `yoncode` 的 `04f6b45`，与 `main` 的 `2e2d8e6` 代码树一致。通过执行记录对应的进程核对了实际加载的入口。
+
+在原 YonCode 项目发起全新会话，使用默认连接和已有的 UAT 登录会话。业务提示未指定测试连接，也未提供脚本名或工具名。DS 自行选用 `bill-detail-header-amount@1.0.0`。一次 run 共两轮，首轮无需手动预热，记录为 `pagePreparation.action=navigated`；次轮继续使用同源执行页，记录为 `kept`。两轮各有独立执行、观察及详情 GET，均返回 HTTP 200，单号与表头金额一致。从首个会话事件至各轮观察完成分别为 18.5 秒和 27.6 秒。执行端交接为 `succeeded`，独立评审通过。具体单据、请求与评审标识保存在本机。
+
 ## Related documents
 
 - [评审操作](../../references/browser-eval.md)
