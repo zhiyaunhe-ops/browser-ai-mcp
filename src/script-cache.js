@@ -17,7 +17,7 @@ function nodeFromUrl(value) {
 }
 
 class ScriptCache {
-  constructor({ proceduresDir = process.env.BROWSER_AI_PROCEDURES_DIR } = {}) {
+  constructor({ proceduresDir = process.env.BROWSER_AI_PROCEDURES_DIR ?? path.join(__dirname, '..', 'procedures') } = {}) {
     this.proceduresDir = proceduresDir;
   }
 
