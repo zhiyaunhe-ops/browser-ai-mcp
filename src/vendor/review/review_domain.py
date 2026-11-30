@@ -4,10 +4,11 @@ from ipaddress import ip_address
 from urllib.parse import urlsplit
 
 
-ASP_EXPENSE_EDITION = "旗舰版"
+SHARED_EDITION = "超级版和旗舰版"
+SHARED_LABEL = re.compile(r"(?:YonBIP\s*|NC\s*Cloud\s*)?(?:超级版|旗舰版|超级版和旗舰版|超级版/旗舰版|旗舰版/超级版)", re.I)
 # The original assessment predates edition tagging. Its scoped ASP expense
 # configuration and source receipts were independently identified.
-HISTORICAL_DOMAINS = {"7d732627-a871-43e6-a706-56de49635276": ASP_EXPENSE_EDITION}
+HISTORICAL_DOMAINS = {"7d732627-a871-43e6-a706-56de49635276": SHARED_EDITION}
 EXPENSE_TERMS = ("费控", "报销", "报账", "招待单", "出差申请", "通用申请单", "还款单", "预提单", "借款单",
                  "费用申请", "费用项目", "费用管理", "费用标准", "差旅申请", "expense", "reimbursement")
 ASP_TEMPLATE_TOOLS = ("asp_ui_template_update_field", "asp_workbench_query_templates")
@@ -36,15 +37,15 @@ def resolve_domain(data):
     context = " ".join([goal, str(data.get("node_name") or ""), str(data.get("document_name") or ""),
                         *[str(part) for part in path]])
     previous = data.get("previous_tag", tag)
-    legacy_expense = (host == "global.yonyoucloud.com" and previous == "超级版和旗舰版"
-                      and any(term in context for term in EXPENSE_TERMS))
-    asp = (data.get("asp_project") is True or previous == "asp-uat" or legacy_expense or bool(re.search(r"(?<![a-z0-9])asp(?![a-z0-9])", goal))
+    if SHARED_LABEL.fullmatch(tag or previous or ""):
+        return SHARED_EDITION
+    asp = (data.get("asp_project") is True or previous == "asp-uat" or bool(re.search(r"(?<![a-z0-9])asp(?![a-z0-9])", goal))
            or tool in (*ASP_TEMPLATE_TOOLS, "asp_workbench_open_node"))
     default_expense_template = tool in ASP_TEMPLATE_TOOLS and not data.get("document_name") and not path
     known = HISTORICAL_DOMAINS.get(data.get("review_id"))
-    if known or (asp and data.get("previous_tag", tag) == "超级版和旗舰版") or tool == "asp_workbench_query_general_applications" or default_expense_template or (
+    if known or tool == "asp_workbench_query_general_applications" or default_expense_template or (
             asp and any(term in context for term in EXPENSE_TERMS)):
-        return ASP_EXPENSE_EDITION
+        return SHARED_EDITION
     if url and re.fullmatch(r"(?:NC\s*Cloud\s*|YonBIP\s*)?高级版", tag or "", re.I):
         raise ValueError("高级版环境需要使用 IP 主机地址")
     if tag and (tag in ("测试", "生产", "开发") or ENVIRONMENT.fullmatch(tag) or

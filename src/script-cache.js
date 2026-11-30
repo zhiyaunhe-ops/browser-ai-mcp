@@ -101,7 +101,7 @@ class ScriptCache {
           (index === 0 && supported && pkg.match.nodeSuppliesFirstGroup) ||
           terms.some(term => term.length && normalizedGoal.includes(term.toLowerCase())));
       }
-      if (productVersion && pkg.productVersion && productVersion !== pkg.productVersion) return false;
+      if (productVersion && pkg.productVersion && productEdition(productVersion) !== productEdition(pkg.productVersion)) return false;
       if (!Array.isArray(pkg.goalTerms) || !pkg.goalTerms.length) return false;
       return pkg.goalTerms.every(term => normalizedGoal.includes(term.toLowerCase()));
     }).map(({ source, skill, ...metadata }) => metadata);

@@ -12,7 +12,7 @@ const groups = {
   rule: ['yonbuilder_interaction_rule'],
   cli: ['yonbuilder_cli']
 };
-const yonbuilderEditions = new Set(['YonBuilder', '超级版', '旗舰版']);
+const yonbuilderEditions = new Set(['YonBuilder', '超级版和旗舰版']);
 
 function productCatalog(register, service, toolset) {
   const operations = new Map();

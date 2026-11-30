@@ -80,7 +80,7 @@ test('execution discloses operations only for the selected run edition and actio
   const advancedRun = await begin('http://192.0.2.7:8080/app', '查供应商集团');
   const flagshipRun = await begin('https://aspuat.yonyoucloud.com/app', '核对费控');
   assert.equal(advancedRun.domain_tag, '高级版');
-  assert.equal(flagshipRun.domain_tag, '旗舰版');
+  assert.equal(flagshipRun.domain_tag, '超级版和旗舰版');
   const advanced = advancedRun.runId;
   const flagship = flagshipRun.runId;
   const wrong = await call('run_begin', { requestId: 'wrong-edition', domain_tag: '高级版',
@@ -1179,14 +1179,14 @@ test('known historical ASP review is classified when an existing database is reo
   const reviewId = '7d732627-a871-43e6-a706-56de49635276';
   const store = new Store(dataDir);
   store.put('run', runId, { runId, url: 'https://old.example.test/expense', goal: 'Configure expense control',
-    state: 'completed', domain_tag: '超级版和旗舰版', sequence: 1, reviewId, feedback: { requestId: 'old-handoff', sequence: 1, outcome: 'failed' } });
-  store.put('evaluation', reviewId, { reviewId, runId, domain_tag: '超级版和旗舰版', reviewKey: 'old-handoff', verdict: 'fail', submittedAt: 1,
+    state: 'completed', domain_tag: '旗舰版', sequence: 1, reviewId, feedback: { requestId: 'old-handoff', sequence: 1, outcome: 'failed' } });
+  store.put('evaluation', reviewId, { reviewId, runId, domain_tag: '旗舰版', reviewKey: 'old-handoff', verdict: 'fail', submittedAt: 1,
     summary: { result: 'Failed', lessons: ['Review expense settings'], limitations: ['No verification'] } });
   store.close();
   const service = createService({ dataDir, idFactory: identifiers() });
   t.after(() => service.close());
-  assert.equal(service.run(runId).domain_tag, '旗舰版');
-  const recalled = service.searchMemory({ url: 'https://new.example.test/expense', goal: 'Configure expense control', domain_tag: '旗舰版' });
+  assert.equal(service.run(runId).domain_tag, '超级版和旗舰版');
+  const recalled = service.searchMemory({ url: 'https://new.example.test/expense', goal: 'Configure expense control', domain_tag: '超级版' });
   assert.equal(recalled.reviewLessons[0].reviewId, reviewId);
 });
 

@@ -483,4 +483,11 @@ test('edition-specific procedures appear only in their edition catalog and inten
     assert.equal(cache.forEdition(edition).length, count);
     assert.equal(cache.match({ edition, goal: 'catalog menu' }).length, count);
   }
+  metadata.editions = ['超级版'];
+  metadata.productVersion = '旗舰版';
+  await writeMetadata();
+  for (const edition of ['旗舰版', '超级版', '超级版和旗舰版']) {
+    assert.equal(cache.match({ edition, productVersion: edition, goal: 'catalog menu' }).length, 1);
+  }
+  assert.equal(cache.forEdition('高级版').length, 0);
 });

@@ -4,8 +4,10 @@
 function productEdition(label) {
   if (typeof label !== 'string') return label;
   const name = label.trim();
-  const match = name.match(/^(?:NC\s*Cloud|YonBIP)\s*(高级版|标准版|旗舰版|超级版|超级版和旗舰版)$/i);
-  return match ? match[1] : name;
+  const match = name.match(/^(?:NC\s*Cloud|YonBIP)\s*(高级版|标准版|旗舰版|超级版|超级版和旗舰版|超级版\/旗舰版|旗舰版\/超级版)$/i);
+  const edition = match ? match[1] : name;
+  if (['超级版', '旗舰版', '超级版/旗舰版', '旗舰版/超级版'].includes(edition)) return '超级版和旗舰版';
+  return edition;
 }
 
 module.exports = { productEdition };
