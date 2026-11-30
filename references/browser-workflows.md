@@ -142,6 +142,6 @@ ASP 超级版 UAT 的 `asp_ui_template_update_field` 使用当前已登录的 Al
 
 ### 脚本目录索引与步骤条件
 
-流程包可以声明 `match.goalGroups`（组内任选、组间全部满足）、与导航节点无关的 `match.nodeIndependent`、排除词 `match.excludedContext`。把同义业务表达放在同一组，例如“轨迹”和“流转记录”。只读包用 `purpose: "observe"`；若调用方必须读回非空列表，可用 `requiredArray` 声明结果路径。未知或允许空结果的查询应按业务含义自行登记条件。
+流程包可以声明 `match.goalGroups`（组内任选、组间全部满足）、与导航节点无关的 `match.nodeIndependent`、排除词 `match.excludedContext`。把同义业务表达放在同一组，例如“轨迹”和“流转记录”。只读包用 `purpose: "observe"`；若调用方必须读回非空列表，可用 `requiredArray` 声明结果路径。未知或允许空结果的查询应按业务含义自行登记条件。需要同源相对请求的只读包可显式声明 `pagePreparation: "same-origin"`：仅在当前执行页不在 `run_begin` 登记的 URL origin 上时打开该 URL，已在同源页面时保留现状。只有同时声明 `purpose: "observe"` 和该项的流程会准备执行页；未声明的只读流程、写入流程和手写 code 继续使用调用方已选的页面。
 
-目录索引复用内容及摘要，根据目录和各包文件的变化刷新。实际调用时重新核对所选包的版本与内容摘要。查找输入支持简报返回的 url、pageLabel、node、productVersion 和 intent；显式查询的 intent 优先。
+目录索引复用内容及摘要，根据目录和各包文件的变化刷新。实际调用时重新核对所选包的版本与内容摘要。查找输入支持简报返回的 url、`context.pageLabel`、node、productVersion 和 intent；`context.pageLabel` 是业务流程页面名，`browser_run.pageLabel` 只接受 Ego 托管页标签（如 p1），省略时使用 run 默认页。显式查询的 intent 优先。

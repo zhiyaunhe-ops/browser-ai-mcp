@@ -8,6 +8,7 @@
   "node": "单据详情",
   "nodes": [],
   "purpose": "observe",
+  "pagePreparation": "same-origin",
   "match": {
     "nodeIndependent": true,
     "goalGroups": [

@@ -53,6 +53,8 @@ test('installed pack matches its business query and binds its read-only source',
   const goals = goal => cache.match({ goal }).filter(p => p.id === 'bill-detail-header-amount');
   const [match] = goals('核对报销单表头总金额');
   assert.equal(match.purpose,'observe');
+  assert.equal(match.pagePreparation,'same-origin');
+  assert.match(match.summary,/同源执行页准备/);
   assert.ok(cache.code(match.id,match.version,match.digest).includes('return await probe({ task, page, input })'));
   assert.deepEqual(goals('查询报销单明细金额'), []);
 });
