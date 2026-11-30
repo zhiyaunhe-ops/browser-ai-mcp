@@ -76,10 +76,16 @@ test('execution discloses operations only for the selected run edition and actio
   assert.ok(tools.includes('product_tools'));
   assert.ok(!tools.some(name => /^(asp|yonbuilder)_/.test(name)));
   const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent.data;
-  const begin = async edition => (await call('run_begin', { requestId: edition, domain_tag: edition,
-    goal: '查字段', url: 'https://example.test/', criteria: [] })).runId;
-  const advanced = await begin('高级版');
-  const flagship = await begin('旗舰版');
+  const begin = async (url, goal) => call('run_begin', { requestId: url, goal, url, criteria: [] });
+  const advancedRun = await begin('http://192.0.2.7:8080/app', '查供应商集团');
+  const flagshipRun = await begin('https://aspuat.yonyoucloud.com/app', '核对费控');
+  assert.equal(advancedRun.domain_tag, '高级版');
+  assert.equal(flagshipRun.domain_tag, '旗舰版');
+  const advanced = advancedRun.runId;
+  const flagship = flagshipRun.runId;
+  const wrong = await call('run_begin', { requestId: 'wrong-edition', domain_tag: '高级版',
+    goal: '查供应商集团', url: 'https://192.0.2.7.example.test/', criteria: [] });
+  assert.match(wrong.message, /IP/);
   const fields = { runId: flagship, action: 'fields' };
   assert.deepEqual((await call('product_tools', { ...fields, runId: advanced })).operations, []);
   assert.deepEqual((await call('product_tools', fields)).operations.map(item => item.operation),
@@ -1173,14 +1179,14 @@ test('known historical ASP review is classified when an existing database is reo
   const reviewId = '7d732627-a871-43e6-a706-56de49635276';
   const store = new Store(dataDir);
   store.put('run', runId, { runId, url: 'https://old.example.test/expense', goal: 'Configure expense control',
-    state: 'completed', sequence: 1, reviewId, feedback: { requestId: 'old-handoff', sequence: 1, outcome: 'failed' } });
-  store.put('evaluation', reviewId, { reviewId, runId, reviewKey: 'old-handoff', verdict: 'fail', submittedAt: 1,
+    state: 'completed', domain_tag: '超级版和旗舰版', sequence: 1, reviewId, feedback: { requestId: 'old-handoff', sequence: 1, outcome: 'failed' } });
+  store.put('evaluation', reviewId, { reviewId, runId, domain_tag: '超级版和旗舰版', reviewKey: 'old-handoff', verdict: 'fail', submittedAt: 1,
     summary: { result: 'Failed', lessons: ['Review expense settings'], limitations: ['No verification'] } });
   store.close();
   const service = createService({ dataDir, idFactory: identifiers() });
   t.after(() => service.close());
-  assert.equal(service.run(runId).domain_tag, '超级版和旗舰版');
-  const recalled = service.searchMemory({ url: 'https://new.example.test/expense', goal: 'Configure expense control', domain_tag: '超级版和旗舰版' });
+  assert.equal(service.run(runId).domain_tag, '旗舰版');
+  const recalled = service.searchMemory({ url: 'https://new.example.test/expense', goal: 'Configure expense control', domain_tag: '旗舰版' });
   assert.equal(recalled.reviewLessons[0].reviewId, reviewId);
 });
 

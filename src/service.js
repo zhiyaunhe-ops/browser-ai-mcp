@@ -87,7 +87,7 @@ class BrowserService {
 
   classifyLegacyRuns() {
     const candidates = this.store.legacyDomainContexts().flatMap(row => {
-      const context = { goal: row.goal, asp_project: aspProject(row.url, row.requestId), review_id: row.reviewId };
+      const context = { goal: row.goal, url: row.url, previous_tag: row.domainTag, asp_project: aspProject(row.url, row.requestId), review_id: row.reviewId };
       const tools = JSON.parse(row.namedTools);
       if (row.requestId?.startsWith('asp-template:') && row.jsonGoal) {
         const selection = JSON.parse(row.jsonGoal);
@@ -104,14 +104,23 @@ class BrowserService {
     domainTags.forEach((tag, index) => {
       if (tag) classified.set(candidates[index].runId, tag);
     });
-    if (!classified.size) return;
+    for (const row of candidates) {
+      if (!classified.has(row.runId) && row.input.url && /^(?:(?:NC\s*Cloud|YonBIP)\s*)?高级版$/i.test(row.input.previous_tag)) {
+        classified.set(row.runId, undefined);
+      }
+    }
+    for (const { runId, input } of candidates) {
+      if (classified.get(runId) === input.previous_tag) classified.delete(runId);
+    }
+    if (!domainTags.length || !classified.size) return;
     this.store.transaction(() => {
       for (const [runId, domainTag] of classified) {
         const run = this.run(runId);
-        if (run.domain_tag) continue;
+        if (run.domain_tag === domainTag) continue;
         run.domain_tag = domainTag;
         if (run.reviewMemory) run.reviewMemory = { ...run.reviewMemory, domain_tag: domainTag };
         this.store.put('run', runId, run);
+        this.store.reclassifyDependents(runId, domainTag, run.url);
       }
     });
   }
@@ -361,7 +370,7 @@ class BrowserService {
       if (!Array.isArray(criteria) || criteria.some(c => !c || typeof c.id !== 'string' || typeof c.path !== 'string' || !Object.hasOwn(c, 'equals')) ||
         new Set(criteria.map(c => c.id)).size !== criteria.length) throw problem('INVALID_ARGUMENT', 'criteria require unique id, path and equals');
       let reviewMemory = args.reviewMemory === undefined ? undefined : callReviewToolkit('normalize-memory', args.reviewMemory).memory;
-      const context = { goal: args.goal, asp_project: aspProject(url.href, args.requestId), ...domainContext };
+      const context = { goal: args.goal, url: url.href, asp_project: aspProject(url.href, args.requestId), ...domainContext };
       const domainTag = resolveDomainTag({ ...context, domain_tag: args.domain_tag ?? reviewMemory?.domain_tag });
       if (reviewMemory) {
         if (reviewMemory.domain_tag && reviewMemory.domain_tag !== domainTag &&
@@ -474,7 +483,7 @@ class BrowserService {
         runId: run.runId, blockingExecutions: active.map(executionReference)
       });
       if (args.businessTool) {
-        const domainTag = resolveDomainTag({ goal: run.goal, domain_tag: args.domain_tag, business_tool: args.businessTool,
+        const domainTag = resolveDomainTag({ goal: run.goal, url: run.url, asp_project: aspProject(run.url), domain_tag: args.domain_tag, business_tool: args.businessTool,
           node_name: args.args?.nodeName, document_name: args.args?.documentName, document_path: args.args?.documentPath });
         if (domainTag && run.domain_tag !== domainTag) {
           if (run.domain_tag) throw problem('DOMAIN_TAG_MISMATCH', 'The named tool and run must use the same product edition');
@@ -812,9 +821,8 @@ class BrowserService {
   }
 
   searchMemory(args) {
-    const domainTag = resolveDomainTag(args.domain_tag === undefined
-      ? { goal: args.goal, asp_project: aspProject(args.url) }
-      : { domain_tag: args.domain_tag });
+    const domainTag = resolveDomainTag({ goal: args.goal, url: args.url,
+      asp_project: aspProject(args.url), domain_tag: args.domain_tag });
     const memory = this.memory.search({ ...args, domain_tag: domainTag });
     const matches = this.scriptCache.match({ goal: args.goal, url: args.context?.url || args.url,
       edition: domainTag, node: args.context?.node, productVersion: args.context?.productVersion });
