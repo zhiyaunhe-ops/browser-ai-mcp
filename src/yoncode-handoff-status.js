@@ -1,5 +1,6 @@
 'use strict';
 
+const http = require('node:http');
 const { readFileSync } = require('node:fs');
 const { homedir } = require('node:os');
 const { join } = require('node:path');
@@ -13,13 +14,25 @@ function kanbanClient() {
   const { port } = JSON.parse(readFileSync(hostPath, 'utf8'));
   const number = Number(port);
   if (!Number.isInteger(number) || number < 1 || number > 65535) throw new Error('Invalid YonCode Kanban port');
-  return async path => {
-    const result = await fetch(`http://127.0.0.1:${number}/api${path}`, {
-      redirect: 'error', signal: AbortSignal.timeout(2500)
+  // This is a local host API, even in YonCode sessions configured with an HTTP proxy.
+  return path => new Promise((resolve, reject) => {
+    const request = http.get({ hostname: '127.0.0.1', port: number, path: '/api' + path,
+      agent: false, signal: AbortSignal.timeout(2500) }, response => {
+      if (response.statusCode !== 200) {
+        response.resume();
+        reject(new Error('YonCode Kanban status unavailable'));
+        return;
+      }
+      const chunks = [];
+      response.on('data', chunk => chunks.push(chunk));
+      response.on('error', reject);
+      response.on('end', () => {
+        try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+        catch (error) { reject(error); }
+      });
     });
-    if (!result.ok) throw new Error('YonCode Kanban status unavailable');
-    return result.json();
-  };
+    request.on('error', reject);
+  });
 }
 
 function matchesHandoff(events, run) {
