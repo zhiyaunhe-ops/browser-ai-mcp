@@ -1,5 +1,7 @@
 'use strict';
 
+const { productEdition } = require('./product-edition');
+
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -81,11 +83,15 @@ class ScriptCache {
     return result;
   }
 
-  match({ goal = '', url, node, productVersion = '' }) {
+  forEdition(edition) {
+    return this.packages().filter(pkg => !pkg.editions || pkg.editions.some(label => productEdition(label) === productEdition(edition)));
+  }
+
+  match({ goal = '', url, node, productVersion = '', edition }) {
     const currentNode = node ?? nodeFromUrl(url);
     // Ignore explicitly excluded actions up to the next clause boundary.
     const normalizedGoal = goal.toLowerCase().replace(/(?:不查|不需要查|不用查|不要查|无需查)[^，。；,;.\n]*/gu, '');
-    return this.packages().filter(pkg => {
+    return this.forEdition(edition).filter(pkg => {
       const supported = pkg.nodes.some(value => value.toLowerCase() === String(currentNode).toLowerCase());
       if (currentNode && !supported && !pkg.match?.nodeIndependent) return false;
       if (pkg.match?.goalGroups?.length) {

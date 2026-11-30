@@ -214,7 +214,7 @@ class BrowserService {
 
   prepareScripts(run, args = {}, { resume = false } = {}) {
     const context = this.scriptContext(run, args);
-    const matches = this.scriptCache.match({ goal: context.intent || run.goal, ...context });
+    const matches = this.scriptCache.match({ goal: context.intent || run.goal, edition: run.domain_tag, ...context });
     const scope = fingerprint({ ownerId: this.ownerId, goal: run.goal, context,
       packages: matches.map(({ id, version, digest }) => ({ id, version, digest })) });
     const previous = this.scriptBriefings.get(run.runId);
@@ -228,7 +228,7 @@ class BrowserService {
     if (previous?.scope === scope && !forceResume) return previous.view;
     const briefingId = matches.length ? this.id() : null;
     const view = { status: matches.length ? 'matched' : 'miss', context,
-      ...(!matches.length ? { availableProcedures: this.scriptCache.packages().map(({ id, name }) => ({ id, name })) } : {}),
+      ...(!matches.length ? { availableProcedures: this.scriptCache.forEdition(run.domain_tag).map(({ id, name }) => ({ id, name })) } : {}),
       matches: matches.map(match => ({ ...match,
         currentNode: context.node || '待本次页面核对',
         currentProductVersion: context.productVersion || '未提供具体发行号',
@@ -817,7 +817,7 @@ class BrowserService {
       : { domain_tag: args.domain_tag });
     const memory = this.memory.search({ ...args, domain_tag: domainTag });
     const matches = this.scriptCache.match({ goal: args.goal, url: args.context?.url || args.url,
-      node: args.context?.node, productVersion: args.context?.productVersion });
+      edition: domainTag, node: args.context?.node, productVersion: args.context?.productVersion });
     const scriptCache = { matches, next: 'Read matching descriptions first; use run_begin to obtain the current version-bound invoke.script.' };
     return { scriptCache, guidance: [...matches.map(match => ({ kind: 'script', ...match })), { kind: 'memory', ...memory }], ...memory };
   }

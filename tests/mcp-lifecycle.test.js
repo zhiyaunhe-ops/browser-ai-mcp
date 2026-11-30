@@ -69,6 +69,28 @@ async function waitForExecution(client, runId, executionId) {
   assert.fail(`execution ${executionId} did not settle`);
 }
 
+test('execution discloses operations only for the selected run edition and action', async t => {
+  const service = createService({ dataDir: temporaryDirectory(), egoAdapter: makeAdapter().adapter });
+  const client = await withMcp(t, service);
+  const tools = (await client.listTools()).tools.map(tool => tool.name);
+  assert.ok(tools.includes('product_tools'));
+  assert.ok(!tools.some(name => /^(asp|yonbuilder)_/.test(name)));
+  const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent.data;
+  const begin = async edition => (await call('run_begin', { requestId: edition, domain_tag: edition,
+    goal: '查字段', url: 'https://example.test/', criteria: [] })).runId;
+  const advanced = await begin('高级版');
+  const flagship = await begin('旗舰版');
+  const fields = { runId: flagship, action: 'fields' };
+  assert.deepEqual((await call('product_tools', { ...fields, runId: advanced })).operations, []);
+  assert.deepEqual((await call('product_tools', fields)).operations.map(item => item.operation),
+    ['yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set']);
+  const rule = { runId: flagship, action: 'rule', operation: 'yonbuilder_interaction_rule',
+    args: { requestId: 'r', operation: 'rename', templateId: 't', billNo: 'b', ownDomain: 'd', ruleCode: 'c' } };
+  assert.match((await call('product_tools', rule)).message, /expectedName/);
+  assert.equal((await call('product_tools', { ...rule, action: 'fields' })).code, 'INVALID_ARGUMENT');
+  assert.equal((await call('product_tools', { ...rule, runId: advanced })).code, 'INVALID_ARGUMENT');
+});
+
 test('MCP exposes tools and completes a verified memory workflow with idempotent requests', async t => {
   const dataDir = temporaryDirectory();
   const { adapter, calls } = makeAdapter();
@@ -76,14 +98,8 @@ test('MCP exposes tools and completes a verified memory workflow with idempotent
   const client = await withMcp(t, service, 'all');
 
   const listed = await client.listTools();
-  const templateTool = listed.tools.find(item => item.name === 'asp_ui_template_update_field');
-  assert.match(templateTool.description, /changes=\{\}/);
-  assert.match(templateTool.description, /changes\.properties/);
-  assert.match(templateTool.description, /changes\.formula/);
-  assert.ok(templateTool.inputSchema.properties.changes.properties.properties.description);
-  assert.ok(templateTool.inputSchema.properties.changes.properties.formula.description);
   assert.deepEqual(listed.tools.map(item => item.name).sort(), [
-    'asp_ui_template_update_field', 'asp_ui_template_verify_batch', 'asp_workbench_open_node', 'asp_workbench_query_general_applications', 'asp_workbench_query_templates', 'browser_run', 'eval_packet', 'eval_pending', 'eval_session_context', 'eval_submit', 'evidence_query', 'memory_get', 'memory_search', 'recipe_draft', 'review_apply', 'review_history', 'review_improve', 'review_improvements', 'review_observe', 'run_begin', 'run_finish', 'run_get', 'run_step', 'run_summary', 'script_find',
+    'browser_run', 'eval_packet', 'eval_pending', 'eval_session_context', 'eval_submit', 'evidence_query', 'memory_get', 'memory_search', 'product_tools', 'recipe_draft', 'review_apply', 'review_history', 'review_improve', 'review_improvements', 'review_observe', 'run_begin', 'run_finish', 'run_get', 'run_step', 'run_summary', 'script_find',
     'yonbuilder_app_get', 'yonbuilder_app_list', 'yonbuilder_bizobj_list', 'yonbuilder_cli', 'yonbuilder_current_page',
     'yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set', 'yonbuilder_interaction_rule', 'yonbuilder_open', 'yonbuilder_page_list',
   ]);
