@@ -15,6 +15,8 @@ description: 在 YonBIP 目标环境登录、导航、编辑设计器模板并�
 
 登记验收字段时从流程返回的业务对象根节点取路径。例如流程声明返回 `{billCode, amount}`，单号条件的 path 为 `billCode`。未知的金额先从首读取得，复读核对同一单号和数值。答复前用 `run_finish` 交接本次运行并引用现场观察；预期身份与实际不符时如实交接 `failed`。
 
+YonCode 跨对话继续同一业务时，核对上一条 runId、应用和租户，用 `run_begin.continueFromRunId` 承接仍在保留期内的对应空间。完成交接时保留 runId，供后续对话续接。
+
 ## Related documents
 
 - [Browser AI 项目说明](https://github.com/zhiyaunhe-ops/browser-ai-mcp)

@@ -200,6 +200,11 @@ class Store {
     return this.db.prepare('SELECT json FROM entities WHERE kind = ? ORDER BY id').all(kind).map(row => JSON.parse(row.json));
   }
 
+  deferredSpaceCleanups() {
+    return this.db.prepare(`SELECT id, json_extract(json, '$.cleanup.hostPid') AS hostPid FROM entities
+      WHERE kind = 'run' AND json_extract(json, '$.cleanup.state') = 'deferred'`).all();
+  }
+
   append(record) {
     const value = jsonObject(record, 'record');
     delete value.cursor;

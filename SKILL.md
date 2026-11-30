@@ -20,6 +20,8 @@ description: 用 YonBuilder 查询业务元数据和数据库结构，用 browse
 4. 保存后，在单独的 `observe` 轮次重新打开目标记录并读取实际值。写入结果未明时先查原执行和记录现状，再决定下一步。
 5. 用 `run_finish` 提交各验收条件的观察引用。匹配填 `succeeded`，确认不符填 `failed`，部分完成或仍待核验时填 `unknown`。用 `partialHandoff.reason` 区分业务未完成（`business_incomplete`）、操作已完成但缺目标回读（`missing_readback`）、现有回读与预设断言不相容（`criteria_mismatch`）。若业务仍有待办，优先选业务未完成。在 `remaining` 写明具体缺口，已回读的步骤列入 `observedSteps`，每项附本 run 的 `observationId`。
 
+YonCode 跨对话继续同一业务时，先确认上次 runId、应用和租户。空间仍在 5 分钟保留期内时，以 `run_begin.continueFromRunId` 接用该空间，再核对现场。完成交接后可用返回的 runId 供后续对话续接。需要独立新空间时按普通方式登记 run。
+
 ## Related documents
 
 - [浏览器工具、字段操作与批量验收](references/browser-workflows.md)
