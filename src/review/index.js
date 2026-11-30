@@ -35,7 +35,7 @@ const assessment = {
   reviewerModel: text, verdict, criterionResults: z.array(criterionResult).max(30), evidenceIds: ids, summary,
   memory: memory.optional(), toolChoice: toolChoice.optional()
 };
-const deliveryHint = 'For actionable findings call review_improve, implement the change, use review_apply, and re-evaluate the delivered version in a fresh run. For a reusable fix, regression case or documented lesson, open a PR on the authorized repository. Include the problem ID, change rationale, evidence locators and verification result, and return the PR URL. Keep the full session log local.';
+const deliveryHint = 'For actionable findings call review_improve, implement the change, use review_apply, and re-evaluate the delivered version in a fresh run. For a reusable fix, regression case or documented lesson, open a PR on the authorized repository. Include the problem ID, change rationale, evidence locators and verification result, and return the PR URL. Add a sanitized result, evaluation environment, and any unverified criteria to reviews/browser/pr-evals.md in the PR. Keep the full session log local.';
 const memoryOrigin = z.enum(['run_begin', 'eval_submit']);
 const report = z.object({ runId: text, reviewKey: text, reviewId: text, submittedAt: z.number(),
   ...editionField, ...assessment, improvementResult: z.object({ improvementId: text, state: text, accepted: z.boolean(), gaps: z.array(text), nextAction: text }).optional(),
