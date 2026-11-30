@@ -5,6 +5,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { spawn } = require('node:child_process');
+const { createServer } = require('node:http');
+const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
 const { createService } = require('../src/service');
 const { CLEANUP_GRACE_MS } = require('../src/yoncode-space-cleanup');
 
@@ -19,7 +23,7 @@ function fixture(t) {
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
   return {
-    scheduled, closedSpaces, advance: ms => { now += ms; }, now: () => now,
+    dataDir, scheduled, closedSpaces, advance: ms => { now += ms; }, now: () => now,
     open(yoncodeCleanup = true) {
       const service = createService({
         dataDir, yoncodeCleanup, clock: () => now, waitMs: 100,
@@ -119,4 +123,47 @@ test('a quiet run without handoff is parked on graceful disconnect without inven
   assert.equal(run.state, 'needs_verification');
   assert.equal(run.cleanup.state, 'succeeded');
   assert.equal(run.feedback, undefined);
+});
+
+test('a real worker persists the host completion timestamp plus five minutes', async t => {
+  const f = fixture(t);
+  const service = f.open();
+  const request = await start(service);
+  await service.finish(request);
+  const run = service.run(request.runId);
+  const doneAt = Date.now();
+  const stamp = new Date(doneAt).toISOString();
+  const attempt = { id: 'attempt', status: 'COMPLETED', createdAt: stamp, updatedAt: stamp };
+  // Keep the fixture timestamps ordered so the child can find the exact handoff.
+  run.createdAt = doneAt - 2000;
+  run.feedback.submittedAt = doneAt - 1000;
+  attempt.createdAt = new Date(doneAt - 3000).toISOString();
+  service.store.put('run', run.runId, run);
+  const home = path.join(f.dataDir, 'home');
+  fs.mkdirSync(path.join(home, '.yoncode'), { recursive: true });
+  const routes = {
+    '/api/projects': [{ id: 'project' }],
+    '/api/projects/project/tasks': [{ id: 'task', updatedAt: stamp }],
+    '/api/tasks/task/attempts': [attempt],
+    '/api/attempts/attempt/logs': [{ sessionUpdate: 'tool_call', title: 'mcp__browser-ai__run_finish',
+      rawInput: JSON.stringify({ runId: run.runId, requestId: request.requestId }) }]
+  };
+  const server = createServer((req, res) => res.end(JSON.stringify(routes[req.url] ?? null)));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  fs.writeFileSync(path.join(home, '.yoncode', 'kanban-server.json'), JSON.stringify({ port: server.address().port }));
+  const worker = spawn(process.execPath, [require.resolve('../src/yoncode-space-cleanup'), f.dataDir, run.runId], {
+    env: { ...process.env, HOME: home, USERPROFILE: home }, stdio: 'ignore'
+  });
+  try {
+    for (let i = 0; i < 50 && service.run(run.runId).cleanup.dueAt == null; i++) await delay(100);
+    assert.equal(service.run(run.runId).cleanup.dueAt, doneAt + CLEANUP_GRACE_MS);
+  } finally {
+    if (worker.exitCode === null && worker.signalCode === null) {
+      const exited = once(worker, 'exit');
+      worker.kill();
+      await exited;
+    }
+    server.close();
+  }
 });
