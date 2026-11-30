@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
+const SAME_ORIGIN_PAGE_PREPARATION = 'same-origin';
+
 function nodeFromUrl(value) {
   if (!value) return '';
   const url = new URL(value);
@@ -45,7 +47,10 @@ class ScriptCache {
     const hash = crypto.createHash('sha256').update(skill).update('\0').update(source);
     if (memo) hash.update('\0').update(memo);
     const flow = Array.isArray(metadata.flow) ? metadata.flow.join(' → ') : metadata.flow;
-    const summary = [metadata.description, metadata.version, metadata.productVersion, metadata.node, flow, metadata.entry].join(' · ');
+    const preparation = metadata.purpose === 'observe' && metadata.pagePreparation === SAME_ORIGIN_PAGE_PREPARATION
+      ? '同源执行页准备' : '';
+    const summary = [metadata.description, metadata.version, metadata.productVersion, metadata.node, flow,
+      ...(preparation ? [preparation] : []), metadata.entry].join(' · ');
     return { files: [skillPath, entry, memoPath], pkg: { ...metadata, digest: hash.digest('hex'), summary,
       source, skill, ...(memo ? { memo } : {}) } };
   }
@@ -117,4 +122,4 @@ class ScriptCache {
   }
 }
 
-module.exports = { ScriptCache, nodeFromUrl };
+module.exports = { ScriptCache, nodeFromUrl, SAME_ORIGIN_PAGE_PREPARATION };

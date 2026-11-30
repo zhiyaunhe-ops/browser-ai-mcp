@@ -9,12 +9,14 @@ const { bindImprovement } = require('./review/improvements');
 const { Store } = require('./storage');
 const { Memory, matchesScope } = require('./memory');
 const { EgoAdapter } = require('./ego');
-const { ScriptCache, nodeFromUrl } = require('./script-cache');
+const { ScriptCache, nodeFromUrl, SAME_ORIGIN_PAGE_PREPARATION } = require('./script-cache');
 const { MEMO_SHORT } = require('./memo');
 const { assertProgram } = require('./program-contract');
 const { callReviewToolkit, resolveDomainTag, resolveDomainTags } = require('./review/review-toolkit');
 
 const problem = (code, message, details = {}) => Object.assign(new Error(message), { code, ...details });
+const EGO_PAGE_LABEL = /^[A-Za-z][A-Za-z0-9_-]*$/;
+const isEgoPageLabel = value => typeof value === 'string' && EGO_PAGE_LABEL.test(value);
 const edition = domain_tag => domain_tag ? { domain_tag } : {};
 function aspProject(sourceUrl, requestId) {
   // The global portal also hosts unrelated projects. Its origin alone does not identify ASP.
@@ -202,7 +204,7 @@ class BrowserService {
     const previous = run.scriptContext || { url: run.url, node: nodeFromUrl(run.url), productVersion: '', pageLabel: run.pageLabel };
     const declared = args.context || {};
     const url = declared.url ?? previous.url;
-    const pageLabel = args.pageLabel || declared.pageLabel || previous.pageLabel || run.pageLabel;
+    const pageLabel = declared.pageLabel || previous.pageLabel || run.pageLabel;
     const changedPage = url !== previous.url || pageLabel !== previous.pageLabel;
     const intent = declared.intent ?? (changedPage ? undefined : previous.intent);
     return { url, pageLabel, ...(intent ? { intent } : {}),
@@ -438,6 +440,8 @@ class BrowserService {
       if (args.script && args.code !== undefined) throw problem('INVALID_ARGUMENT', 'Provide script or code, not both');
       let code = args.code;
       let usedScript = null;
+      let preparePage = null;
+      let pageLabel = args.pageLabel || run.pageLabel;
       if (args.script) {
         const selected = briefing.matches.find(match => match.id === args.script.id);
         if (args.purpose !== selected.invoke.purpose) throw problem('INVALID_ARGUMENT', 'Use the purpose advertised in the script briefing');
@@ -449,6 +453,17 @@ class BrowserService {
         }
         usedScript = { id: selected.id, version: selected.version, digest: selected.digest,
           briefingId: selected.briefingId, context: briefing.context };
+        if (selected.purpose === 'observe' && selected.pagePreparation === SAME_ORIGIN_PAGE_PREPARATION) {
+          preparePage = { url: run.url, origin: new URL(run.url).origin };
+          if (args.pageLabel && !isEgoPageLabel(args.pageLabel)) {
+            if (args.pageLabel === briefing.context.pageLabel) {
+              pageLabel = run.pageLabel;
+            } else {
+              throw problem('INVALID_ARGUMENT',
+                'pageLabel must be an Ego managed page label such as p1; pass a business page name in context.pageLabel');
+            }
+          }
+        }
       }
       required(code, 'code');
       if (!['execute', 'observe'].includes(args.purpose)) throw problem('INVALID_ARGUMENT', 'purpose must be execute or observe');
@@ -493,12 +508,13 @@ class BrowserService {
       if (run.feedback) run.feedback.sequence ??= run.sequence;
       const pageRules = args.memo === false ? [] : this.memory.pageRules(new URL(run.url), run.domain_tag);
       const execution = { executionId, runId: run.runId, requestId: args.requestId, state: 'queued',
-        sequence: ++run.sequence, purpose: args.purpose, code, ...(usedScript ? { scriptCache: usedScript } : {}), args: args.args ?? null,
+        sequence: ++run.sequence, purpose: args.purpose, code, ...(usedScript ? { scriptCache: usedScript } : {}),
+        ...(preparePage ? { preparePage } : {}), args: args.args ?? null,
         ...(previous.length ? { previousExecutionId: previous.at(-1).executionId } : {}),
         ...edition(run.domain_tag),
         ...(args.businessTool ? { businessTool: args.businessTool } : {}),
         timeoutMs: args.timeoutMs || 30000, spaceId: run.spaceId, name: run.name,
-        pageLabel: args.pageLabel || run.pageLabel, resumeAfterUserAction: args.resumeAfterUserAction === true,
+        pageLabel, resumeAfterUserAction: args.resumeAfterUserAction === true,
         memo: args.memo !== false,
         pageMemoRead: pageRules.some(rule => rule.match?.dialogTitle) ? 'dialog' : pageRules.length ? 'url' : null,
         programWarnings: programCheck.warnings,
@@ -566,9 +582,12 @@ class BrowserService {
         error: result.error || null, executionStopped: result.executionStopped === true,
         memoStats: typeof result.memo === 'string' ? result.memo : null,
         observationTrace: result.observationTrace ?? null,
+        ...(result.pagePreparation ? { pagePreparation: result.pagePreparation } : {}),
         networkCapture,
         recovery: recoveryFor(result.error),
         finishedAt: this.now() });
+      if (execution.pagePreparation) this.record(run, executionId, 'incident', {
+        type: 'page-preparation', ...execution.pagePreparation });
       if (result.spaceId != null) { execution.spaceId = result.spaceId; run.spaceId = result.spaceId; }
       if (result.state === 'succeeded' && execution.memo !== false && result.pageContext) {
         const url = URL.parse(result.pageContext.url);

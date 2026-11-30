@@ -64,11 +64,13 @@ function makeService(cache) {
   const service = Object.create(BrowserService.prototype);
   let nextId = 0;
   let calls = 0;
+  const runs = [];
   service.store = makeStore();
   service.memory = { pageRules: () => [], search: () => ({ domainRules: [], matches: [] }) };
   service.ego = {
-    run: async () => {
+    run: async options => {
       calls += 1;
+      runs.push(options);
       return { state: 'succeeded', executionStopped: true,
         result: { state: 'prompt', prompt: `提示 ${calls}` } };
     }
@@ -81,7 +83,7 @@ function makeService(cache) {
   service.closed = false;
   service.scriptCache = cache;
   service.scriptBriefings = new Map();
-  return { service, calls: () => calls };
+  return { service, calls: () => calls, runs: () => runs };
 }
 
 function beginRequest(overrides = {}) {
@@ -164,6 +166,122 @@ test('begin provides script guidance and separate requests return fresh results'
   const repeated = await service.browserRun(runRequest(begun.runId, 'run-2', { script }));
   assert.equal(calls(), 2);
   assert.equal(repeated.result.prompt, '提示 2');
+});
+
+test('matched read-only procedures bind page preparation to the run URL, not later context', async t => {
+  const { cache, metadata, writeMetadata } = await fixture(t);
+  metadata.purpose = 'observe';
+  metadata.pagePreparation = 'same-origin';
+  await writeMetadata();
+  const { service, runs } = makeService(cache);
+  const observed = [];
+  service.ego.run = async options => {
+    observed.push(options);
+    return { state: 'succeeded', executionStopped: true, result: { state: 'prompt' },
+      pagePreparation: { state: 'ready', action: 'navigated', origin: 'https://example.test' } };
+  };
+  const begun = await service.begin(beginRequest());
+  assert.equal(begun.scriptCache.matches[0].pagePreparation, 'same-origin');
+  assert.match(begun.scriptCache.matches[0].summary, /同源执行页准备/);
+  const required = await service.browserRun(runRequest(begun.runId, 'read-move', {
+    script: invocation(begun), purpose: 'observe',
+    context: { node: 'fixture-node', productVersion: 'premium', url: 'https://other.test/elsewhere' },
+  }));
+  assert.equal(required.state, 'script_briefing_required');
+  const result = await service.browserRun(runRequest(begun.runId, 'read-1', {
+    script: invocation(required), purpose: 'observe',
+    context: { node: 'fixture-node', productVersion: 'premium', url: 'https://other.test/elsewhere' },
+  }));
+  assert.deepEqual(observed[0].preparePage, { url: 'https://example.test/catalog', origin: 'https://example.test' });
+  assert.deepEqual(result.preparePage, { url: 'https://example.test/catalog', origin: 'https://example.test' });
+  assert.deepEqual(result.pagePreparation, { state: 'ready', action: 'navigated', origin: 'https://example.test' });
+  assert.ok(service.store.records.some(record => record.payload?.type === 'page-preparation' &&
+    record.payload.origin === 'https://example.test'));
+});
+
+test('opted-in read-only procedures map a business page name passed as pageLabel to the run default', async t => {
+  const { cache, metadata, writeMetadata } = await fixture(t);
+  metadata.purpose = 'observe';
+  metadata.pagePreparation = 'same-origin';
+  await writeMetadata();
+  const { service, runs } = makeService(cache);
+  const begun = await service.begin(beginRequest({
+    context: { node: 'fixture-node', productVersion: 'premium', pageLabel: '费用报销单详情' },
+  }));
+  assert.equal(begun.scriptCache.context.pageLabel, '费用报销单详情');
+  const result = await service.browserRun(runRequest(begun.runId, 'read-business-label', {
+    script: invocation(begun), purpose: 'observe', pageLabel: '费用报销单详情',
+  }));
+  assert.equal(runs()[0].pageLabel, 'p1');
+  assert.equal(result.pageLabel, 'p1');
+});
+
+test('opted-in read-only procedures keep a valid Ego page label unchanged', async t => {
+  const { cache, metadata, writeMetadata } = await fixture(t);
+  metadata.purpose = 'observe';
+  metadata.pagePreparation = 'same-origin';
+  await writeMetadata();
+  const { service, runs } = makeService(cache);
+  const begun = await service.begin(beginRequest({
+    context: { node: 'fixture-node', productVersion: 'premium', pageLabel: '费用报销单详情' },
+  }));
+  const result = await service.browserRun(runRequest(begun.runId, 'read-ego-label', {
+    script: invocation(begun), purpose: 'observe', pageLabel: 'detail-page',
+  }));
+  assert.equal(runs()[0].pageLabel, 'detail-page');
+  assert.equal(result.pageLabel, 'detail-page');
+  assert.equal(result.scriptCache.context.pageLabel, '费用报销单详情');
+});
+
+test('opted-in read-only procedures reject other invalid page labels before dispatch', async t => {
+  const { cache, metadata, writeMetadata } = await fixture(t);
+  metadata.purpose = 'observe';
+  metadata.pagePreparation = 'same-origin';
+  await writeMetadata();
+  const { service, calls } = makeService(cache);
+  const begun = await service.begin(beginRequest({
+    context: { node: 'fixture-node', productVersion: 'premium', pageLabel: '费用报销单详情' },
+  }));
+  await assert.rejects(service.browserRun(runRequest(begun.runId, 'read-invalid-label', {
+    script: invocation(begun), purpose: 'observe', pageLabel: '未知页面',
+  })), error => {
+    assert.equal(error.code, 'INVALID_ARGUMENT');
+    assert.match(error.message, /Ego managed page label/);
+    return true;
+  });
+  assert.equal(calls(), 0);
+});
+
+test('undeclared read-only procedures keep the caller-selected page', async t => {
+  const { cache, metadata, writeMetadata } = await fixture(t);
+  metadata.purpose = 'observe';
+  await writeMetadata();
+  const { service, runs } = makeService(cache);
+  const begun = await service.begin(beginRequest());
+  assert.doesNotMatch(begun.scriptCache.matches[0].summary, /同源执行页准备/);
+  const result = await service.browserRun(runRequest(begun.runId, 'read-1', {
+    script: invocation(begun), purpose: 'observe', pageLabel: '费用报销单详情'
+  }));
+  assert.equal(runs()[0].preparePage, undefined);
+  assert.equal(runs()[0].pageLabel, '费用报销单详情');
+  assert.equal(result.preparePage, undefined);
+  assert.equal(result.pagePreparation, undefined);
+});
+
+test('cached writes and ordinary code retain their existing page behavior', async t => {
+  const { cache, metadata, writeMetadata } = await fixture(t);
+  metadata.pagePreparation = 'same-origin';
+  await writeMetadata();
+  const { service, runs } = makeService(cache);
+  const begun = await service.begin(beginRequest());
+  assert.doesNotMatch(begun.scriptCache.matches[0].summary, /同源执行页准备/);
+  const script = invocation(begun);
+  await service.browserRun(runRequest(begun.runId, 'write-1', { script }));
+  assert.equal(runs()[0].preparePage, undefined);
+  await service.browserRun(runRequest(begun.runId, 'code-1', {
+    code: 'return { ok: true };', scriptBriefingId: script.briefingId, fallbackReason: 'custom read'
+  }));
+  assert.equal(runs()[1].preparePage, undefined);
 });
 
 test('missing briefing blocks execution, including memo false', async t => {
@@ -282,6 +400,8 @@ test('MCP exposes briefing and executes cached scripts without code', async t =>
   assert.ok(browserTool);
   assert.match(browserTool.config.description, /缓存|脚本/);
   assert.match(browserTool.config.description, /说明|简报/);
+  assert.match(browserTool.config.inputSchema.pageLabel.description, /Ego 托管页标签/);
+  assert.match(beginTool.config.inputSchema.context.unwrap().shape.pageLabel.description, /不是 Ego 页标签/);
   async function invoke(tool, args) {
     const parsed = z.object(tool.config.inputSchema).parse(args);
     const response = await tool.handler(parsed);
