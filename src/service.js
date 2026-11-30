@@ -550,6 +550,7 @@ class BrowserService {
         ...edition(run.domain_tag),
         ...(args.businessTool ? { businessTool: args.businessTool } : {}),
         timeoutMs: args.timeoutMs || 30000, spaceId: run.spaceId, name: run.name,
+        ...(run.continuedFromRunId ? { verifySpaceIdentity: true } : {}),
         pageLabel, resumeAfterUserAction: args.resumeAfterUserAction === true,
         memo: args.memo !== false,
         pageMemoRead: pageRules.some(rule => rule.match?.dialogTitle) ? 'dialog' : pageRules.length ? 'url' : null,
@@ -719,7 +720,8 @@ class BrowserService {
         const { attempts, ...previous } = run.cleanup;
         run.cleanup = { executionId, runId: run.runId, spaceId: run.spaceId, name: run.name,
           state: 'pending', keep: args.keepPages || [], directory: path.join(this.store.directory, 'executions', executionId),
-          requestedAt: this.now(), executionStopped: false, attempts: [...(attempts || []), previous] };
+          requestedAt: this.now(), executionStopped: false, attempts: [...(attempts || []), previous],
+          ...(previous.dueAt != null ? { dueAt: previous.dueAt } : {}) };
         run.state = 'finishing';
         this.store.put('run', run.runId, run);
         this.saveRequest(request, { runId: run.runId });

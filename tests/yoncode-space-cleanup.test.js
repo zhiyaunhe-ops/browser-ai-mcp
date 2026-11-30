@@ -10,6 +10,7 @@ const { createServer } = require('node:http');
 const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createService } = require('../src/service');
+const { EgoAdapter } = require('../src/ego');
 const { CLEANUP_GRACE_MS } = require('../src/yoncode-space-cleanup');
 
 function fixture(t) {
@@ -165,5 +166,20 @@ test('a real worker persists the host completion timestamp plus five minutes', a
       await exited;
     }
     server.close();
+  }
+});
+
+test('deferred close and continuation check the space identity before attaching', async t => {
+  const f = fixture(t);
+  const adapter = new EgoAdapter({ command: path.join(f.dataDir, 'not-installed.exe') });
+  for (const method of ['finish', 'run']) {
+    const directory = path.join(f.dataDir, method);
+    await adapter[method]({ runId: 'run-guard', executionId: 'execution-guard', spaceId: 41,
+      name: 'browser-ai:run-guard', directory, code: 'return null;', dueAt: method === 'finish' ? 100 : undefined,
+      verifySpaceIdentity: method === 'run' });
+    const source = fs.readFileSync(path.join(directory, 'round.mjs'), 'utf8');
+    assert.match(source, /"verifySpaceIdentity":true/);
+    assert.match(source, /space.id === config.spaceId && space.name === config.name/);
+    assert.ok(source.indexOf('await listTaskSpaces()') < source.indexOf('await taskSpace('));
   }
 });

@@ -41,6 +41,7 @@ class EgoAdapter {
       spaceId: options.spaceId ?? null, name: options.name || `browser-ai:${options.runId}`,
       pageLabel: options.pageLabel || 'p1', args: options.args ?? null, pageMemoRead: options.pageMemoRead,
       preparePage: options.preparePage ?? null,
+      verifySpaceIdentity: options.verifySpaceIdentity === true || options.dueAt != null,
       resumeAfterUserAction: options.resumeAfterUserAction === true,
       keep: options.keep || [], mode: options.mode, directory: directory.replaceAll('\\', '/') };
     // The installed ego runtime supplies taskSpace/Page. This module runs INSIDE
@@ -89,6 +90,12 @@ let pagePreparation = null;
 let finishDispatched = false;
 try {
   await save('started.json', { executionId: config.executionId, pid: process.pid, startedAt: Date.now() });
+  if (config.verifySpaceIdentity) {
+    const spaces = await listTaskSpaces();
+    if (!spaces.some(space => space.id === config.spaceId && space.name === config.name)) {
+      throw Object.assign(new Error('The original Ego space is no longer present'), { code: 'EGO_TASK_SPACE_IDENTITY_CHANGED' });
+    }
+  }
   task = config.resumeAfterUserAction
     ? await takeOverTaskSpace(config.spaceId)
     : await taskSpace(config.spaceId ?? config.name);
@@ -128,7 +135,7 @@ ${options.mode === 'run' ? options.code : ''}
   // already gone satisfies the goal, and a space the user took over must be left
   // with the user — neither is an unknown outcome, and neither dispatched a finish
   // the runtime accepted, so the run may settle instead of waiting for a human.
-  const settledCode = code === 'EGO_TASK_SPACE_USER_IN_CONTROL' || /task space not found/i.test(message);
+  const settledCode = ['EGO_TASK_SPACE_USER_IN_CONTROL', 'EGO_TASK_SPACE_IDENTITY_CHANGED'].includes(code) || /task space not found/i.test(message);
   if (config.mode === 'finish' && !late && settledCode) {
     envelope = { executionId: config.executionId, runId: config.runId,
       spaceId: task?.spaceId ?? config.spaceId ?? null, state: 'skipped',
