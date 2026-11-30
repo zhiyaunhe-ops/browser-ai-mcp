@@ -841,11 +841,11 @@ class BrowserService {
     if (run) this.scheduleSpaceCleanup(run);
   }
 
-  markYoncodeSessionEnded(runId) {
+  markYoncodeSessionEnded(runId, endedAt = this.now()) {
     return this.store.transaction(() => {
       const run = this.run(runId);
       if (run.cleanup.state !== 'deferred' || run.cleanup.dueAt != null) return run.cleanup;
-      run.cleanup.dueAt = this.now() + CLEANUP_GRACE_MS;
+      run.cleanup.dueAt = endedAt + CLEANUP_GRACE_MS;
       this.store.put('run', runId, run);
       this.record(run, run.cleanup.executionId, 'incident', { type: 'space-cleanup-deferred', dueAt: run.cleanup.dueAt });
       return run.cleanup;

@@ -2,6 +2,7 @@
 
 const { spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
+const { readYoncodeHandoff } = require('./yoncode-handoff-status');
 
 const CLEANUP_GRACE_MS = 5 * 60 * 1000;
 const POLL_MS = 1000;
@@ -24,11 +25,18 @@ function hostAlive(pid) {
 }
 
 async function cleanupAfterHost(service, runId) {
+  let attemptId;
+  let checkAgainAt = 0;
   while (true) {
-    let { cleanup } = service.run(runId);
+    const run = service.run(runId);
+    let { cleanup } = run;
     if (cleanup.state !== 'deferred') return;
-    if (cleanup.dueAt == null && !hostAlive(cleanup.hostPid)) {
-      cleanup = service.markYoncodeSessionEnded(runId);
+    if (cleanup.dueAt == null && service.now() >= checkAgainAt) {
+      const handoff = await readYoncodeHandoff(run, attemptId);
+      attemptId = handoff?.attemptId ?? attemptId;
+      if (handoff?.endedAt != null) cleanup = service.markYoncodeSessionEnded(runId, handoff.endedAt);
+      else if (!attemptId && !hostAlive(cleanup.hostPid)) cleanup = service.markYoncodeSessionEnded(runId);
+      checkAgainAt = service.now() + 5000;
     }
     if (cleanup.state !== 'deferred') return;
     const remaining = cleanup.dueAt == null ? POLL_MS : cleanup.dueAt - service.now();
