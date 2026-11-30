@@ -168,7 +168,7 @@ function registerEvaluationTools(register, service) {
     args => service.store.transaction(() => packet(service, args)),
     z.object({ schemaVersion: z.literal(1), ...runId, improvement: link.extend({ delivery: z.number() }).optional(), ...editionField, reviewKey: text, reviewState: state, goal: text, url: text, sessionSource: sessionSource.optional(),
       sessionSearch: z.object({ roots: z.array(z.object({ client: text, path: text })), instructions: text }),
-      criteria: z.array(z.object({ id: text, path: z.string(), equals: z.unknown() })), executionOutcome: text,
+      criteria: z.array(z.object({ id: text, path: z.string(), equals: z.unknown().optional(), check: z.literal('nonEmptyArray').optional() })), executionOutcome: text,
       partialHandoff: partialHandoff.optional(), executionNote: z.string(), verification: z.array(z.object({ criterionId: text, observationId: text })),
       readbacks: z.array(z.object({ criterionId: text, path: z.string(), expected: z.unknown(),
         found: z.boolean(), observationId: text.optional(), executionId: text.optional(), observedAt: z.number().optional(),
