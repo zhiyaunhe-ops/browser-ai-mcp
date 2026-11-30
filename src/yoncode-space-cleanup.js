@@ -9,10 +9,11 @@ const POLL_MS = 1000;
 
 function startCleanupWorker(directory, runId) {
   const child = spawn(process.execPath, [__filename, directory, runId], {
-    detached: true, stdio: 'ignore', windowsHide: true, cwd: __dirname
+    detached: process.platform !== 'win32', stdio: 'ignore', windowsHide: true, cwd: __dirname
   });
   child.on('error', error => process.stderr.write(`Unable to start Ego space cleanup: ${error.message}\n`));
   child.unref();
+  return child.pid;
 }
 
 function hostAlive(pid) {

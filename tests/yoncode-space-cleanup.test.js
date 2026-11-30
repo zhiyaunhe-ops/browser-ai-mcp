@@ -28,7 +28,7 @@ function fixture(t) {
     open(yoncodeCleanup = true) {
       const service = createService({
         dataDir, yoncodeCleanup, clock: () => now, waitMs: 100,
-        startCleanupWorker: (_, runId) => scheduled.push(runId),
+        startCleanupWorker: (_, runId) => { scheduled.push(runId); },
         egoAdapter: {
           run: async () => ({ state: 'succeeded', spaceId: 41, result: { ready: true }, executionStopped: true }),
           finish: async cleanup => {
@@ -154,7 +154,7 @@ test('a real worker persists the host completion timestamp plus five minutes', a
   await once(server, 'listening');
   fs.writeFileSync(path.join(home, '.yoncode', 'kanban-server.json'), JSON.stringify({ port: server.address().port }));
   const worker = spawn(process.execPath, [require.resolve('../src/yoncode-space-cleanup'), f.dataDir, run.runId], {
-    env: { ...process.env, HOME: home, USERPROFILE: home }, stdio: 'ignore'
+    env: { ...process.env, HOME: home, USERPROFILE: home }, stdio: 'ignore', windowsHide: true
   });
   try {
     for (let i = 0; i < 50 && service.run(run.runId).cleanup.dueAt == null; i++) await delay(100);
@@ -182,4 +182,20 @@ test('deferred close and continuation check the space identity before attaching'
     assert.match(source, /space.id === config.spaceId && space.name === config.name/);
     assert.ok(source.indexOf('await listTaskSpaces()') < source.indexOf('await taskSpace('));
   }
+});
+
+test('a shared data directory does not launch a second worker while the recorded worker lives', async t => {
+  const f = fixture(t);
+  const original = f.open();
+  const request = await start(original);
+  await original.finish(request);
+  original.startCleanupWorker = (_, runId) => {
+    f.scheduled.push(runId);
+    return process.pid;
+  };
+  original.ensureSpaceCleanupWorker(request.runId);
+  const anotherMcp = f.open();
+  anotherMcp.ensureSpaceCleanupWorker(request.runId);
+  assert.equal(original.run(request.runId).cleanup.workerPid, process.pid);
+  assert.deepEqual(f.scheduled, [request.runId, request.runId]);
 });

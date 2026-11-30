@@ -91,7 +91,7 @@ class BrowserService {
     if (this.yoncodeCleanup) {
       for (const { id, hostPid } of this.store.deferredSpaceCleanups()) {
         if (!hostAlive(hostPid)) {
-          this.startCleanupWorker(this.store.directory, id);
+          this.ensureSpaceCleanupWorker(id);
         }
       }
     }
@@ -822,7 +822,19 @@ class BrowserService {
     if (!this.yoncodeCleanup || run.cleanup.hostId !== this.ownerId ||
         this.deferredSpaces.has(run.runId)) return;
     this.deferredSpaces.add(run.runId);
-    this.startCleanupWorker(this.store.directory, run.runId);
+    this.ensureSpaceCleanupWorker(run.runId);
+  }
+
+  ensureSpaceCleanupWorker(runId) {
+    this.store.transaction(() => {
+      const run = this.run(runId);
+      const cleanup = run.cleanup;
+      if (cleanup.state !== 'deferred' || (cleanup.workerPid && hostAlive(cleanup.workerPid))) return;
+      const workerPid = this.startCleanupWorker(this.store.directory, runId);
+      if (!Number.isSafeInteger(workerPid) || workerPid <= 0) return;
+      cleanup.workerPid = workerPid;
+      this.store.put('run', runId, run);
+    });
   }
 
   deferUnhandedSpace(runId) {
