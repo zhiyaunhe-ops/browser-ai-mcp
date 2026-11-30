@@ -106,7 +106,7 @@ test('MCP exposes tools and completes a verified memory workflow with idempotent
   const listed = await client.listTools();
   assert.deepEqual(listed.tools.map(item => item.name).sort(), [
     'browser_run', 'eval_packet', 'eval_pending', 'eval_session_context', 'eval_submit', 'evidence_query', 'memory_get', 'memory_search', 'product_tools', 'recipe_draft', 'review_apply', 'review_history', 'review_improve', 'review_improvements', 'review_observe', 'run_begin', 'run_finish', 'run_get', 'run_step', 'run_summary', 'script_find',
-    'yonbuilder_app_get', 'yonbuilder_app_list', 'yonbuilder_bizobj_list', 'yonbuilder_cli', 'yonbuilder_current_page',
+    'yonbuilder_app_get', 'yonbuilder_app_list', 'yonbuilder_bizobj_list', 'yonbuilder_cli', 'yonbuilder_current_page', 'yonbuilder_design_knowledge',
     'yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set', 'yonbuilder_interaction_rule', 'yonbuilder_open', 'yonbuilder_page_list',
   ]);
 

@@ -7,6 +7,7 @@ const { zodToJsonSchema } = require('zod-to-json-schema');
 
 const groups = {
   metadata: ['yonbuilder_app_list', 'yonbuilder_app_get', 'yonbuilder_bizobj_list', 'yonbuilder_page_list'],
+  designer: ['yonbuilder_design_knowledge'],
   fields: ['yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set'],
   page: ['yonbuilder_open', 'yonbuilder_current_page'],
   rule: ['yonbuilder_interaction_rule'],

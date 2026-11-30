@@ -59,6 +59,10 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   if (toolset !== 'execution') registerEvaluationTools(register, service);
   if (toolset === 'review') return server;
   const catalog = productCatalog(register, service, toolset);
+  catalog.add('yonbuilder_design_knowledge', '离线查询页面类型、组件用法及属性。query 按名称、组件 ID 或正文关键词搜索，可用空格组合；id 读原文，另传 property 只取一个属性。既有字段的脚本联动不必先查。', {
+    query: z.string().trim().min(1).optional(), id: text.optional(), property: text.optional(),
+    offset: z.number().int().nonnegative().optional()
+  }, require('./design-knowledge').designKnowledge);
   require('./yonbuilder').registerYonbuilder(catalog.add, service);
   register('run_begin', 'Create a run with a goal, URL and observable criteria. Returns runId, matching procedures and script briefings.', {
     requestId: text, goal: text, url: z.string().url(), context: browserContext.optional(), criteria: z.array(criterion).max(30), recipeIds: z.array(text).optional(),
