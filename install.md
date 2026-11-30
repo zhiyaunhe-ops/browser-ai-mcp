@@ -72,13 +72,13 @@ console.log(JSON.stringify({ mcpServers: { 'browser-ai': server } }, null, 2))
 
 保存后，重启客户端管理的 MCP 服务，让客户端持有 Node 进程。使用默认数据目录即可，通常无需另外配置启动目录。
 
-默认的 `browser-ai` 仅提供执行工具。评审会话单独启用同一入口的 `--tools review`，服务名使用 `browser-ai-review`，数据目录与执行端一致。参见[评审流程](skills/browser-ai-review/SKILL.md)。
+默认的 `browser-ai` 提供通用执行、发现与验收工具。确定产品版本后，`product_tools` 按当前 run 和业务动作返回可用操作及参数，客户端可在同一入口调用。完整工作台集成使用 `--tools all`。评审会话单独启用同一入口的 `--tools review`，服务名使用 `browser-ai-review`，数据目录与执行端一致。参见[评审流程](skills/browser-ai-review/SKILL.md)。
 
 ## 可选的 YonBuilder 与流程目录
 
 Extract the portable CLI archive locally. Set `BROWSER_AI_PORTABLE_ROOT` to its extracted `yon-tools` directory and `BROWSER_AI_YONBUILDER_WORKSPACE` to the authenticated workspace. The server runs the scripts in `iuap-apcom-cli/scripts/` with the Node executable in `bin/`. Existing plugin installations can continue using `BROWSER_AI_YONBUILDER_ROOT`.
 
-Set `BROWSER_AI_PROCEDURES_DIR` to an operator-controlled directory of procedure folders. Each folder has a `SKILL.md` with JSON front matter between `---` lines, containing `id`, `version`, `description`, `nodes`, `goalTerms`, `entry`, and optionally `productVersion`, `node` and `flow`. The entry exports an async `probe({ task, page, input })`. The public checkout ships without deployment-specific procedure packages.
+Set `BROWSER_AI_PROCEDURES_DIR` to an operator-controlled directory of procedure folders. Each folder has a `SKILL.md` with JSON front matter between `---` lines, containing `id`, `version`, `description`, `nodes`, `goalTerms`, `entry`, and optionally `productVersion`, `node` and `flow`. The entry exports an async `probe({ task, page, input })`. Use optional `editions` to restrict a procedure to exact run edition tags. See the [header amount procedure](procedures/bill-detail-header-amount/SKILL.md).
 
 ## 确认安装成功
 
@@ -86,7 +86,7 @@ Set `BROWSER_AI_PROCEDURES_DIR` to an operator-controlled directory of procedure
 
 > 用 browser-ai 打开 https://example.com/，读取网页标题，核对标题是否为 Example Domain，然后结束任务。告诉我实际读到的标题和 runId。
 
-结果应含网页标题 `Example Domain` 和这次的 `runId`。若 Agent 支持加载技能，可以把本仓库中含 `SKILL.md` 的目录注册为 `browser-ai`，供它按需阅读操作指南。
+结果应含网页标题 `Example Domain` 和这次的 `runId`。若 Agent 支持加载技能，分别注册 `skills/browser-ai`（业务）和 `skills/browser-ai-review`（评审）。将仓库和脚本注册表放在宿主扫描目录之外，流程包通过 MCP 匹配。
 
 ## 常见安装问题
 

@@ -4,7 +4,7 @@ const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio
 const { z } = require('zod');
 const fs = require('node:fs');
 const [scenario, log] = process.argv.slice(2);
-const server = new McpServer({name:'routing-fixture', version:'1'}, {instructions:fs.readFileSync(require('node:path').join(__dirname,'../SKILL.md'),'utf8')});
+const server = new McpServer({name:'routing-fixture', version:'1'}, {instructions:fs.readFileSync(require('node:path').join(__dirname,'../skills/browser-ai/SKILL.md'),'utf8')});
 const target = 'fixture-supplier-001';
 let current = 'fixture-other-002', required = false;
 function tool(name, description, schema, action) {

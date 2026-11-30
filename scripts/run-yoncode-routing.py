@@ -31,7 +31,7 @@ def sample(item):
     write(home / "settings.json", {"permissions":{"allow":allow}})
     env = dict(os.environ, YONCODE_HOME=str(home.parent), YONCODE_CONFIG=str(config))
     args = [str(cli), "--headless", "--print", "--permission-mode=ASK", "--max-turns=16",
-            "--append-system-prompt-file="+str(ROOT/"SKILL.md"),
+            "--append-system-prompt-file="+str(ROOT/"skills/browser-ai/SKILL.md"),
             "--prompt=使用当前模拟租户的 routing MCP 执行业务任务。"+PROMPTS[case]]
     with (directory/"agent.log").open("wb") as out:
         proc = subprocess.run(args, cwd=project, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=240)
