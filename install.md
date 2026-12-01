@@ -114,4 +114,4 @@ ego lite 随桌面应用独立更新，更新后用 `ego-browser skill` 阅读�
 
 ## 本地设计知识
 
-用 Python 和 PyYAML 运行 `python scripts/import-luban-design.py <luban-docs-版本目录>`，从本机导出的 inventory.json、knowledge-index.yaml 和对应 YAML 安装设计资料。数据保存在本地 .runtime 目录。直接调用`yonbuilder_design_knowledge`：传 query 搜主题，再传命中的 id 读原文；已知组件可同时传 id 和 property 查单项属性。
+用 Python 和 PyYAML 运行 `python scripts/import-luban-design.py <luban-docs-版本目录>`，从本机导出的 inventory.json、knowledge-index.yaml 和对应 YAML 安装设计资料。数据保存在本地 .runtime 目录。直接调用`yonbuilder_design_knowledge`：传 query 搜组件与行为，优先使用命中项的 property 或 excerpt；需要更多上下文才按 id 读全文；已知组件可同时传 id 和 property 查单项属性。
