@@ -59,7 +59,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   if (toolset !== 'execution') registerEvaluationTools(register, service);
   if (toolset === 'review') return server;
   const catalog = productCatalog(register, service, toolset);
-  catalog.add('yonbuilder_design_knowledge', '离线查询页面类型、组件用法及属性。query 按名称、组件 ID 或正文关键词搜索，可用空格组合；id 读原文，另传 property 只取一个属性。既有字段的脚本联动不必先查。', {
+  catalog.add('yonbuilder_design_knowledge', '离线查询页面类型、组件用法及属性。query 返回匹配属性或指南摘录；需要上下文时用 id 读原文，另传 property 只取一个属性。既有字段的脚本联动不必先查。', {
     query: z.string().trim().min(1).optional(), id: text.optional(), property: text.optional(),
     offset: z.number().int().nonnegative().optional()
   }, require('./design-knowledge').designKnowledge);
