@@ -55,7 +55,7 @@ async function start(service) {
     verification: [{ criterionId: 'ready', observationId: read.observationId }] };
 }
 
-test('YonCode starts a five-minute deadline at session end and cleans once across processes', async t => {
+test('YonCode starts a 30-second deadline at session end and cleans once across processes', async t => {
   const f = fixture(t);
   const original = f.open();
   const request = await start(original);
@@ -74,7 +74,7 @@ test('YonCode starts a five-minute deadline at session end and cleans once acros
   await firstWorker.flushDeferredCleanup(request.runId);
   assert.deepEqual(f.closedSpaces, []);
   original.close();
-  assert.equal(firstWorker.run(request.runId).cleanup.dueAt, f.now() + CLEANUP_GRACE_MS);
+  assert.equal(firstWorker.run(request.runId).cleanup.dueAt, f.now() + 30_000);
   f.advance(CLEANUP_GRACE_MS - 1);
   await firstWorker.flushDeferredCleanup(request.runId);
   assert.deepEqual(f.closedSpaces, []);
@@ -126,7 +126,7 @@ test('a quiet run without handoff is parked on graceful disconnect without inven
   assert.equal(run.feedback, undefined);
 });
 
-test('a real worker persists the host completion timestamp plus five minutes', async t => {
+test('a real worker persists the host completion timestamp plus 30 seconds', async t => {
   const f = fixture(t);
   const service = f.open();
   const request = await start(service);
@@ -158,7 +158,7 @@ test('a real worker persists the host completion timestamp plus five minutes', a
   });
   try {
     for (let i = 0; i < 50 && service.run(run.runId).cleanup.dueAt == null; i++) await delay(100);
-    assert.equal(service.run(run.runId).cleanup.dueAt, doneAt + CLEANUP_GRACE_MS);
+    assert.equal(service.run(run.runId).cleanup.dueAt, doneAt + 30_000);
   } finally {
     if (worker.exitCode === null && worker.signalCode === null) {
       const exited = once(worker, 'exit');
@@ -180,6 +180,7 @@ test('deferred close and continuation check the space identity before attaching'
     const source = fs.readFileSync(path.join(directory, 'round.mjs'), 'utf8');
     assert.match(source, /"verifySpaceIdentity":true/);
     assert.match(source, /space.id === config.spaceId && space.name === config.name/);
+    assert.match(source, /config.mode === 'finish' && \(original.ownership !== 'agent' \|\| original.pinned === true\)/);
     assert.ok(source.indexOf('await listTaskSpaces()') < source.indexOf('await taskSpace('));
   }
 });

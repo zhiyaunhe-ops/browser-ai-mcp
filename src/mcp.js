@@ -151,7 +151,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   register('run_get', 'Read durable run and execution state without replaying commands. Query the executionId returned by the round or in blockingExecutions. Also reconciles completed result files.', {
     runId: text, executionId: text.optional(), ...pagination
   }, args => service.get(args));
-  register('run_finish', 'Close a run with its outcome and criterion-to-observation references. Success requires matching independent readbacks after the last write. For unknown, partialHandoff records remaining work. In YonCode, deferred cleanup starts its five-minute grace period when the session ends. A follow-on run can continue from this runId.', {
+  register('run_finish', 'Close a run with its outcome and criterion-to-observation references. Success requires matching independent readbacks after the last write. For unknown, partialHandoff records remaining work. In YonCode, deferred cleanup starts its 30-second grace period when the session ends. A follow-on run can continue from this runId.', {
     ...idempotent, outcome: z.enum(['succeeded', 'failed', 'unknown', 'cancelled']),
     partialHandoff: partialHandoff.optional(),
     verification: z.array(z.object({ criterionId: text, observationId: text })).default([]),

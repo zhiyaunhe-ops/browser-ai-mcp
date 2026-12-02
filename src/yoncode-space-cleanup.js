@@ -4,7 +4,7 @@ const { spawn } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { readYoncodeHandoff } = require('./yoncode-handoff-status');
 
-const CLEANUP_GRACE_MS = 5 * 60 * 1000;
+const CLEANUP_GRACE_MS = 30_000;
 const POLL_MS = 1000;
 
 function startCleanupWorker(directory, runId) {
