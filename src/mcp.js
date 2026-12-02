@@ -11,7 +11,8 @@ const { link: improvementLink } = require('./review/improvements');
 const { updateTemplateField } = require('./asp-template');
 const { verifyTemplateBatch } = require('./asp-template-batch');
 const { workbenchScript, billQueryScript } = require('./asp-scripts');
-const { productCatalog } = require('./product-catalog');
+const { productCatalog, catalogLookup } = require('./product-catalog');
+const { designKnowledge } = require('./design-knowledge');
 const { designerAction } = require('./designer-action');
 const { registerYonbuilder, registerYonbuilderWorkflow } = require('./yonbuilder');
 const { interactionRule } = require('./interaction-rule');
@@ -19,7 +20,10 @@ const packageInfo = require('../package.json');
 
 const text = z.string().min(1);
 const domainTag = text.optional().describe('Product edition for reusable knowledge. Use the same exact domain_tag across environments.');
-const idempotent = { runId: text, requestId: text };
+const idempotent = {
+  runId: text.describe('Existing run identifier returned by run_begin.'),
+  requestId: text.describe('Caller-selected key for this round. Use a new value for each new round; reuse it only for a retry of that same request.')
+};
 const pagination = { cursor: z.number().int().nonnegative().optional(), limit: z.number().int().min(1).max(500).optional() };
 const browserContext = z.object({
   pageLabel: text.optional().describe('业务流程页面名，仅用于匹配缓存流程；不是 Ego 页标签。'),
@@ -45,7 +49,7 @@ function readWorkbench(service, businessTool, method, { runId, requestId, pageLa
 function createMcpServer(service = createService(), toolset = 'execution') {
   const instructions = {
     all: 'Browser AI provides YonBuilder queries, ASP workbench operations, durable browser runs and evidence review.',
-    execution: 'Start with run_begin. Use a matched procedure or discover operations using product_tools with the runId. For standalone YonBuilder designer tasks use the MCP designer catalog, not a host Copilot probe.',
+    execution: 'Start new work with run_begin; read an existing run with run_get. Use a matched procedure or discover operations using product_tools with the runId. For standalone YonBuilder designer tasks use the MCP designer catalog, not a host Copilot probe.',
     review: 'Review browser run evidence, submit assessments and track improvements.'
   };
   if (!Object.hasOwn(instructions, toolset)) throw new Error('Expected --tools all, execution or review.');
@@ -80,13 +84,25 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   if (toolset !== 'execution') registerEvaluationTools(register, service);
   if (toolset === 'review') return server;
   const catalog = productCatalog(register, service, toolset);
-  catalog.expose('yonbuilder_design_knowledge', '离线查询页面类型、组件用法及属性。query 返回匹配属性或指南摘录；需要上下文时用 id 读原文，另传 property 只取一个属性。既有字段的脚本联动不必先查。', {
+  catalog.expose('yonbuilder_design_knowledge', '按组件和问题检索本地设计资料。命中属性已回答问题就引用版本和文档 ID。defaultSource:"none" 表示资料未给静态默认值，不能据此判断未配置时的运行时行为。', {
     query: z.string().trim().min(1).optional(), id: text.optional(), property: text.optional(),
     offset: z.number().int().nonnegative().optional()
-  }, require('./design-knowledge').designKnowledge);
+  }, async args => {
+    const result = await designKnowledge(args);
+    const hit = result.matches?.[0];
+    const property = hit?.property ?? result.property;
+    return { ...result,
+      ...(property?.defaultSource === 'none' ? { defaultEvidence: {
+        documentId: hit?.id ?? result.id, property: property.name, staticDefault: '本条资料没有静态默认值',
+        whenOmitted: '未记载。给出的启用值只说明设置该值时的效果；不能得出“不配置就关闭”或“必须显式设置才生效”。'
+      } } : {}),
+      ...(hit?.property && hit.sourceFile ? {
+        next: '命中属性可直接引用：版本见 version，文档见该项 id。若已覆盖所问，答复即结束。'
+      } : {}) };
+  });
   registerYonbuilder(catalog.expose, service);
   registerYonbuilderWorkflow(catalog.add);
-  catalog.add('yonbuilder_designer_action', '在已打开且获准操作的 Ego 设计器页面上，查询已注册的 ai.* 动作及参数（省略内层 action），或执行已注册动作。调用会运行浏览器轮次；只查入口时根据本目录说明答复，不调用此 operation。执行须将 requestId、pageLabel、action、payload 放入 args；用 run_get 取结果。', {
+  catalog.add('yonbuilder_designer_action', '查询页面已注册的 ai.* 动作及参数：外层 runId，args 传新的唯一 requestId，省略内层 action。pageLabel 可选；执行动作才传 action，payload 默认为 {}。此 operation 即便只枚举也会运行浏览器轮次，需要已打开且获授权的设计器。只查入口时给目录示例即可。', {
     ...idempotent, pageLabel: text.optional(), action: z.string().regex(/^ai\.[A-Za-z0-9_.]+$/).optional(),
     payload: z.record(z.unknown()).default({})
   }, ({ action, payload, ...round }) => service.browserRun({
@@ -125,10 +141,15 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   register('asp_ui_template_verify_batch', '在原 run 中按 targets 逐字段回读已保存的模板，返回期望值、实际值和验收观察引用。支持 verifiedTargets 和 allSelectedFieldsMatch 条件。', {
     ...idempotent, targets: z.array(batchTarget).nonempty()
   }, args => verifyTemplateBatch(service, args));
-  register('run_begin', 'Start with requestId, goal, url and criteria ([] for catalog lookup). Set the known product edition in domain_tag. Returns runId and matching procedures or product discovery.', {
+  register('run_begin', '登记唯一 requestId、目标 goal、url、验收 criteria 和已知 domain_tag。只查入口用 criteria: []，在 goal 保留“只查入口”；如返回 catalogLookup，按它查一次目录。复核已有 run 不要重新登记。', {
     requestId: text, goal: text, url: z.string().url(), context: browserContext.optional(), criteria: z.array(criterion).max(30), recipeIds: z.array(text).optional(),
     domain_tag: domainTag, improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
-  }, args => service.begin(args));
+  }, args => {
+    const run = service.begin(args);
+    const lookup = catalogLookup(run);
+    if (!lookup) return run;
+    return { catalogLookup: lookup, ...run, scriptCache: { ...run.scriptCache, productDiscovery: lookup } };
+  });
   catalog.expose('yonbuilder_interaction_rule', 'Read a rule, capture one successful unchanged save in page memory, rename with readback, or release the capture. Use the same designer document for all rounds.', {
     ...idempotent, pageLabel: text.optional(), operation: z.enum(['read', 'capture', 'rename', 'release']),
     templateId: text, billNo: text, ownDomain: text, ruleCode: text,
@@ -163,8 +184,8 @@ function createMcpServer(service = createService(), toolset = 'execution') {
     resumeAfterUserAction: z.boolean().optional(), memo: z.boolean().optional(),
     resolutions: z.array(z.object({ executionId: text, observationId: text, note: text })).optional()
   }, args => service.browserRun(args));
-  register('run_get', 'Read durable run and execution state without replaying commands. Query the executionId returned by the round or in blockingExecutions. Also reconciles completed result files.', {
-    runId: text, executionId: text.optional(), ...pagination
+  register('run_get', 'Read saved run results without replaying. For several rounds of one run or its prior acceptance, omit executionId and request view:"status" for results, observation IDs, outcome and sealed readbacks together. If these fields answer the question, reply without re-reading individual rounds. Omit view for full history; evidence_query is for missing or requested event details.', {
+    runId: text, executionId: text.optional(), view: z.literal('status').optional(), ...pagination
   }, args => service.get(args));
   register('run_finish', 'Close a run with its outcome and criterion-to-observation references. Success requires matching independent readbacks after the last write. For unknown, partialHandoff records the primary reason, remaining work and observed steps.', {
     ...idempotent, outcome: z.enum(['succeeded', 'failed', 'unknown', 'cancelled']),

@@ -16,9 +16,21 @@ const groups = {
   cli: ['yonbuilder_cli']
 };
 
+function catalogLookup(run) {
+  const intent = run.scriptContext?.intent || run.goal;
+  if (run.criteria.length || !supportsYonbuilder(run.domain_tag)) return;
+  const onlyLookup = /(?:只|仅).{0,12}(?:查|列|看|发现).{0,48}(?:入口|目录|操作|参数)/.test(intent);
+  const listRequest = /^(?:列出|列举)[^。；]*(?:入口|目录|入口名称|所需参数)[。？]?$/.test(intent);
+  if (!onlyLookup && !listRequest) return;
+  let action;
+  if (/(?:字段.{0,16}(?:必填|预演|修改|读取)|(?:读取|查看|预演|修改).{0,6}字段)/.test(intent)) action = 'fields';
+  else if (/设计器|原生动作/.test(intent)) action = 'designer';
+  if (action) return { tool: 'product_tools', arguments: { runId: run.runId, action } };
+}
+
 function productCatalog(register, service, toolset) {
   const operations = new Map();
-  register('product_tools', '先用 run_begin 取得 runId。加 action 列入口及参数；只查目录时到此为止，不传 operation 或 args。加 specialist 读专项说明。查设计资料：{runId, action:"designer", operation:"yonbuilder_design_knowledge", args:{query:"组件与问题"}}。业务流程用 script_find。', {
+  register('product_tools', '只查目录：传 {runId, action}，字段选 fields，原生动作选 designer；拿到操作与参数即答，不调用具体操作或 run_finish。查设计资料：传 {runId, action:"designer", operation:"yonbuilder_design_knowledge", args:{query:"组件与问题"}}。', {
     runId: z.string().min(1), action: z.enum(Object.keys(groups)).optional(),
     specialist: z.enum(Object.keys(specialties)).optional(),
     operation: z.string().optional(), args: z.record(z.unknown()).optional()
@@ -38,10 +50,21 @@ function productCatalog(register, service, toolset) {
     if (specialist || !action) throw Object.assign(new Error('Use specialist alone, or action for an operation.'), { code: 'INVALID_ARGUMENT' });
     const names = supported ? groups[action] : [];
     if (operation === undefined && args === undefined) {
-      return { edition, operations: names.map(name => {
+      const entries = names.map(name => {
         const { description, schema } = operations.get(name);
         return { operation: name, description, inputSchema: zodToJsonSchema(schema) };
-      }), ...(!names.length ? { next: 'script_find' } : {}), ...(!edition ? { message: missingEdition } : {}) };
+      });
+      let lookupResult = {};
+      if (entries.length) {
+        const example = `product_tools(${JSON.stringify({ runId, action })})`;
+        const parameters = entries.map(({ operation, inputSchema }) =>
+          `${operation}：${inputSchema.required?.length ? '必填 ' + inputSchema.required.join('、') : '无固定必填项'}`);
+        lookupResult = { example,
+          catalogAnswer: [`只查目录的调用：${example}。此调用只传 runId 和 action，不传 operation 或 args。`, ...parameters].join('\n'),
+          next: '只查入口且已找到所需操作时，直接答复。示例引用目录调用；inputSchema 描述的是具体 operation 的参数。' };
+      }
+      return { edition, ...lookupResult, operations: entries,
+        ...(!names.length ? { next: 'script_find' } : {}), ...(!edition ? { message: missingEdition } : {}) };
     }
     if (!names.includes(operation) || args?.runId !== undefined && args.runId !== runId) {
       throw Object.assign(new Error(!edition ? missingEdition : 'Operation outside the selected run, edition or action.'), { code: 'INVALID_ARGUMENT' });
@@ -62,4 +85,4 @@ function productCatalog(register, service, toolset) {
   return { add, expose };
 }
 
-module.exports = { productCatalog };
+module.exports = { productCatalog, catalogLookup };

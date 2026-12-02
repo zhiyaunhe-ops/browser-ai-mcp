@@ -76,6 +76,10 @@ console.log(JSON.stringify({ mcpServers: { 'browser-ai': server } }, null, 2))
 
 ## 可选的 YonBuilder 与流程目录
 
+若用 YonCode 按需加载 skill，可将下面这段加入工作区现有的 `AGENTS.md`，让新会话直接找到只读入口：
+
+> 可用宿主的 `mcp` 直接调用 `browser-ai` 的已知工具。目录或资料查询先用 `run_begin({requestId, goal, url, domain_tag, criteria:[]})` 登记，版本未知时省略 `domain_tag`。只查入口用 `product_tools({runId, action})`：字段选 `fields`，原生动作选 `designer`，拿到所需参数就答复。查设计资料用 `product_tools({runId, action:"designer", operation:"yonbuilder_design_knowledge", args:{query:"组件与问题"}})`，命中已回答所问就引用文档 ID 和版本。复核已有 run 则直接用 `run_get({runId, view:"status"})`，证据齐了不补查，也不调用 `run_finish`。实际执行页面操作仍须获得本次任务授权。
+
 Extract the portable CLI archive locally. Set `BROWSER_AI_PORTABLE_ROOT` to its extracted `yon-tools` directory and `BROWSER_AI_YONBUILDER_WORKSPACE` to the authenticated workspace. The server runs the scripts in `iuap-apcom-cli/scripts/` with the Node executable in `bin/`. Existing plugin installations can continue using `BROWSER_AI_YONBUILDER_ROOT`.
 
 Set `BROWSER_AI_PROCEDURES_DIR` to an operator-controlled directory of procedure folders. Each folder has a `SKILL.md` with JSON front matter between `---` lines, containing `id`, `version`, `description`, `nodes`, `goalTerms`, `entry`, and optionally `productVersion`, `node` and `flow`. The entry exports an async `probe({ task, page, input })`. The public checkout ships without deployment-specific procedure packages.
@@ -114,4 +118,4 @@ ego lite 随桌面应用独立更新，更新后用 `ego-browser skill` 阅读�
 
 ## 本地设计知识
 
-用 Python 和 PyYAML 运行 `python scripts/import-luban-design.py <luban-docs-版本目录>`，从本机导出的 inventory.json、knowledge-index.yaml 和对应 YAML 安装设计资料。数据保存在本地 .runtime 目录。直接调用`yonbuilder_design_knowledge`：传 query 搜组件与行为，优先使用命中项的 property 或 excerpt；需要更多上下文才按 id 读全文；已知组件可同时传 id 和 property 查单项属性。
+用 Python 和 PyYAML 运行 `python scripts/import-luban-design.py <luban-docs-版本目录>`，从本机导出的 inventory.json、knowledge-index.yaml 和对应 YAML 安装设计资料。数据保存在本地 .runtime 目录。直接调用 `yonbuilder_design_knowledge` 或经 `product_tools` 查询时，排序只取决于检索串和资料版本；要限定 PC、移动端或具体组件，把它写进 query。优先使用命中项的 property 或 excerpt；需要更多上下文才按 id 读全文；已知组件可同时传 id 和 property 查单项属性。

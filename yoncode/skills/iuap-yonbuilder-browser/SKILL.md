@@ -7,7 +7,7 @@ description: 在 YonBIP 目标环境登录、导航、编辑设计器模板并�
 
 ## 主驾设计器
 
-1. 用 `run_begin` 登记目标环境和任务。只查工具入口时，用 `product_tools({runId, action:"designer"})` 并根据返回的操作及参数说明答复；不调用具体操作，不打开页面。
+1. 用 `run_begin` 登记目标环境和任务。只查工具入口时，原生动作选 `product_tools({runId, action:"designer"})`，字段读取、预演、修改直接选 `action:"fields"`。拿到所需名称和参数就答复，不调用具体操作，不打开页面或结束 run。
 2. 确需操作页面且已获授权时，用 `action="metadata"` 确认应用、业务对象及页面标识。在同一 run 的 Ego 托管页打开核实过的设计器 URL，后续动作沿用同一页标签。
 3. 调用 `product_tools({runId, action:"designer", operation:"yonbuilder_designer_action", args:{requestId,pageLabel}})`，省略内层 `action` 以列出当前页注册的 `ai.*` 动作及输入参数。用 `run_get` 取得执行结果。执行指定动作时在 `args` 内传动作名和 `payload`，每轮使用新的 `requestId`。
 4. 写入前核对目标模板 ID。明确要求保存时才保存，之后独立回读同一模板的属性。已有的模板字段、交互规则分别从 `fields`、`rule` 目录选择。需要原生动作但当前页没有注册时，报告缺口，不探测 Copilot。
