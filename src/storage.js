@@ -299,11 +299,24 @@ class Store {
       FROM entities WHERE kind = 'execution' AND json_extract(json, '$.businessTool') IS NOT NULL
       GROUP BY runId
     )
-    SELECT r.id AS runId, json_extract(r.json, '$.goal') AS goal, json_extract(r.json, '$.url') AS url,
+    SELECT r.id AS runId, json_extract(r.json, '$.domain_tag') AS domainTag, json_extract(r.json, '$.goal') AS goal, json_extract(r.json, '$.url') AS url,
       json_extract(r.json, '$.reviewId') AS reviewId, starts.requestId, coalesce(tools.namedTools, '[]') AS namedTools,
       CASE WHEN json_valid(json_extract(r.json, '$.goal')) THEN json_extract(r.json, '$.goal') END AS jsonGoal
     FROM entities r LEFT JOIN starts ON starts.runId = r.id LEFT JOIN tools ON tools.runId = r.id
-    WHERE r.kind = 'run' AND json_extract(r.json, '$.domain_tag') IS NULL`).all();
+    WHERE r.kind = 'run'`).all();
+  }
+
+  reclassifyDependents(runId, tag, url) {
+    const rows = this.db.prepare(`SELECT kind,id,json FROM entities WHERE
+      (kind='evaluation' AND json_extract(json,'$.runId')=?) OR
+      (kind='memory' AND json_extract(json,'$.sourceRunId')=?)`).all(runId, runId);
+    for (const row of rows) {
+      const entry = JSON.parse(row.json);
+      entry.domain_tag = tag;
+      if (row.kind === 'evaluation' && entry.memory) entry.memory.domain_tag = tag;
+      if (row.kind === 'memory' && url) entry.sourceOrigin = new URL(url).origin;
+      this.put(row.kind, row.id, entry);
+    }
   }
 
   currentReviewSummaries(domainTag) {

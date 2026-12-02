@@ -1,11 +1,15 @@
----
-name: iuap-yonbuilder-browser
-description: 在 YonBIP 目标环境登录、导航、编辑设计器模板并回读业务结果。
----
-
 # YonBuilder 页面流程
 
+先用 run_begin 登记产品版本和目标。检查脚本简报，换步骤用 script_find。需要 YonBuilder 操作时用 product_tools 按当前 run 和动作取得 operation 的参数，再经同一入口调用。
+
 按目标租户与环境选择会话，用应用、业务对象和页面编码定位目标。需要页面时，用 `yonbuilder_open` 打开设计器、预览或服务页面。使用返回的 spaceId 查看当前页面。编辑时按模板 ID 定位目标并独立读取保存后的字段。
+
+## 查询与配置
+
+- 查应用、业务对象和页面时，指定目标租户与环境，按应用 → 业务对象 → 页面定位。查模板字段用 `yonbuilder_field_get`，预览属性变更用 `yonbuilder_field_preview`，按容器修改并回读用 `yonbuilder_field_set`。
+- 查业务实体时，已知完整业务对象编码就调用 `metadata find --biz-obj-code`。只有业务名称时，先用 `erm find --type md.metadata.mdBizObj --keywords <业务名称>`，按应用和业务含义选取完整编码。
+- 查当前角色的菜单用 `workbench service list`。查物理表、列、主键和索引用 `yonbuilder_cli` 的 `schema` 入口。建单或配置时，按业务动作选择平台命令，保存后回读目标记录。
+- 任务涉及页面交互时，使用已获授权的浏览器通道。编辑设计器时，按目标模板 ID 定位，执行页面提供的原生动作，再从同一模板读取已保存的值。
 
 ## 读取业务单据
 

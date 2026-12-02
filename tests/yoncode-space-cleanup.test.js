@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { spawn } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
 const { createServer } = require('node:http');
 const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -180,8 +181,39 @@ test('deferred close and continuation check the space identity before attaching'
     const source = fs.readFileSync(path.join(directory, 'round.mjs'), 'utf8');
     assert.match(source, /"verifySpaceIdentity":true/);
     assert.match(source, /space.id === config.spaceId && space.name === config.name/);
-    assert.match(source, /config.mode === 'finish' && \(original.ownership !== 'agent' \|\| original.pinned === true\)/);
     assert.ok(source.indexOf('await listTaskSpaces()') < source.indexOf('await taskSpace('));
+  }
+});
+
+test('deferred finish skips protected spaces without attaching or dispatching', async t => {
+  const { dataDir } = fixture(t);
+  const adapter = new EgoAdapter({ command: path.join(dataDir, 'not-installed.exe') });
+  const original = { id: 41, name: 'browser-ai:original', ownership: 'agent', pinned: false };
+  await adapter.finish({ runId: 'original', executionId: 'finish', spaceId: original.id,
+    name: original.name, directory: dataDir, dueAt: 100 });
+
+  // Run the generated round with the two SDK operations it uses for delayed cleanup.
+  const source = fs.readFileSync(path.join(dataDir, 'round.mjs'), 'utf8');
+  const fixtureModule = path.join(dataDir, 'sdk-fixture.mjs');
+  fs.writeFileSync(fixtureModule, `export default async function (listTaskSpaces, taskSpace) {
+${source}
+}`);
+  const { default: runRound } = await import(pathToFileURL(fixtureModule).href);
+  for (const [change, reason] of [
+    [{ pinned: true }, 'protected'], [{ ownership: 'user' }, 'protected'],
+    [{ ownership: 'agentDelegatedToUser' }, 'protected'], [{ name: 'other' }, 'already-gone'],
+    [{}, null]
+  ]) {
+    const calls = [];
+    await runRound(async () => [{ ...original, ...change }], async id => {
+      calls.push(id);
+      return { spaceId: id, finish: async () => calls.push('finish') };
+    });
+    const result = JSON.parse(fs.readFileSync(path.join(dataDir, 'result.json'), 'utf8'));
+    assert.deepEqual(calls, reason ? [] : [original.id, 'finish']);
+    assert.equal(result.finishDispatched, !reason);
+    assert.equal(result.state, reason ? 'skipped' : 'succeeded');
+    assert.equal(result.result.reason, reason ?? undefined);
   }
 });
 

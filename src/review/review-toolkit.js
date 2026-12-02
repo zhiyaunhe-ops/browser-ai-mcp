@@ -11,7 +11,7 @@ function callReviewToolkit(command, input, args = []) {
   const python = process.env.BROWSER_AI_REVIEW_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const failure = (code, message) => Object.assign(new Error(message), { code });
   const result = spawnSync(python, ['-B', '-X', 'utf8', entry, command, ...args], {
-    encoding: 'utf8', input: JSON.stringify(input)
+    windowsHide: true, encoding: 'utf8', input: JSON.stringify(input)
   });
   if (result.error?.code === 'ENOENT') {
     throw failure('EVAL_PYTHON_MISSING', 'Local evaluation needs Python 3.11+. Set BROWSER_AI_REVIEW_PYTHON to its executable.');

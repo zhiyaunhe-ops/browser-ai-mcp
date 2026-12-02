@@ -49,6 +49,8 @@ node src/mcp.js --help
 $egoBin = (Get-Command ego-browser.exe -CommandType Application -ErrorAction Stop).Source
 ```
 
+Windows 若已注册 `%USERPROFILE%/.local/share/ego/active_version_dir/ego-browser.exe`，保留这个不带版本号的入口。不要把它解析为 `Application/<版本>/ego-browser.exe` 后写入配置，否则 Ego Lite 更新可能移除旧目录。
+
 **macOS 终端**
 
 ```sh
@@ -72,19 +74,19 @@ console.log(JSON.stringify({ mcpServers: { 'browser-ai': server } }, null, 2))
 
 保存后，重启客户端管理的 MCP 服务，让客户端持有 Node 进程。使用默认数据目录即可，通常无需另外配置启动目录。
 
-默认的 `browser-ai` 仅提供执行工具。评审会话单独启用同一入口的 `--tools review`，服务名使用 `browser-ai-review`，数据目录与执行端一致。参见[评审流程](skills/browser-ai-review/SKILL.md)。
+默认的 `browser-ai` 提供通用执行、发现与验收工具。确定产品版本后，`product_tools` 按当前 run 和业务动作返回可用操作及参数，客户端可在同一入口调用。完整工作台集成使用 `--tools all`。评审会话单独启用同一入口的 `--tools review`，服务名使用 `browser-ai-review`，数据目录与执行端一致。参见[评审流程](skills/browser-ai-review/SKILL.md)。
 
 ## YonCode 的执行空间
 
-YonCode 的默认 `browser-ai` 连接在执行参数中追加 `--yoncode`。YonCode 将会话标记为完成时，已交接的 MCP run 对应的 Ego Lite space 保留 30 秒。清理进程通过本机 YonCode Kanban 识别该次交接，无法关联时用 MCP 连接退出时间兜底。已有空间且执行已停止的未交接运行也可进入延迟清理，其业务状态待核验。正在执行、等待人工操作或执行结果不确定的 run 需要先解决相应状态。
+要在 YonCode 启用跨会话续接，请在 `browser-ai` 的启动参数中追加 `--yoncode`。YonCode 将会话标记为完成时，已交接的 MCP run 对应的 Ego Lite space 保留 30 秒。清理进程通过本机 YonCode Kanban 识别该次交接，无法关联时用 MCP 连接退出时间兜底。已有空间且执行已停止的未交接运行也可进入延迟清理，其业务状态待核验。正在执行、等待人工操作或执行结果不确定的 run 需要先解决相应状态。
 
-清理任务和截止时间存入同一数据目录。独立进程在截止时执行关闭，后续 MCP 启动可重新检查原进程已退出的待清理项。要承接上一次业务，请在 `run_begin` 指定上一条 `continueFromRunId`，并核对应用与租户。成功承接后由新 run 管理该 space。
+清理任务和截止时间存入同一数据目录。到期后，独立进程核对空间的 ID 和名称，只关闭仍由智能体控制且未固定的原空间。后续 MCP 启动可重新检查原进程已退出的待清理项。要承接上一次业务，请在 `run_begin` 指定上一条 `continueFromRunId`，并核对应用与租户。成功承接后由新 run 管理该 space。
 
 ## 可选的 YonBuilder 与流程目录
 
 Extract the portable CLI archive locally. Set `BROWSER_AI_PORTABLE_ROOT` to its extracted `yon-tools` directory and `BROWSER_AI_YONBUILDER_WORKSPACE` to the authenticated workspace. The server runs the scripts in `iuap-apcom-cli/scripts/` with the Node executable in `bin/`. Existing plugin installations can continue using `BROWSER_AI_YONBUILDER_ROOT`.
 
-Set `BROWSER_AI_PROCEDURES_DIR` to an operator-controlled directory of procedure folders. Each folder has a `SKILL.md` with JSON front matter between `---` lines, containing `id`, `version`, `description`, `nodes`, `goalTerms`, `entry`, and optionally `productVersion`, `node` and `flow`. The entry exports an async `probe({ task, page, input })`. The public checkout ships without deployment-specific procedure packages.
+Set `BROWSER_AI_PROCEDURES_DIR` to an operator-controlled directory of procedure folders. Each folder has a `SKILL.md` with JSON front matter between `---` lines, containing `id`, `version`, `description`, `nodes`, `goalTerms`, `entry`, and optionally `productVersion`, `node` and `flow`. The entry exports an async `probe({ task, page, input })`. Use optional `editions` to restrict a procedure to exact run edition tags. See the [header amount procedure](procedures/bill-detail-header-amount/SKILL.md).
 
 ## 确认安装成功
 
@@ -92,7 +94,7 @@ Set `BROWSER_AI_PROCEDURES_DIR` to an operator-controlled directory of procedure
 
 > 用 browser-ai 打开 https://example.com/，读取网页标题，核对标题是否为 Example Domain，然后结束任务。告诉我实际读到的标题和 runId。
 
-结果应含网页标题 `Example Domain` 和这次的 `runId`。若 Agent 支持加载技能，可以把本仓库中含 `SKILL.md` 的目录注册为 `browser-ai`，供它按需阅读操作指南。
+结果应含网页标题 `Example Domain` 和这次的 `runId`。若 Agent 支持加载技能，分别注册 `skills/browser-ai`（业务）和 `skills/browser-ai-review`（评审）。将仓库和脚本注册表放在宿主扫描目录之外，流程包通过 MCP 匹配。
 
 ## 常见安装问题
 
@@ -117,3 +119,7 @@ ego lite 随桌面应用独立更新，更新后用 `ego-browser skill` 阅读�
 ## Related documents
 
 - [功能概览与使用入口](README.md)
+
+## 本地设计知识
+
+用 Python 和 PyYAML 运行 `python scripts/import-luban-design.py <luban-docs-版本目录>`，从本机导出的 inventory.json、knowledge-index.yaml 和对应 YAML 安装设计资料。数据保存在本地 .runtime 目录。使用 product_tools 的 designer 分组调用`yonbuilder_design_knowledge`：传 query 搜组件与行为，优先使用命中项的 property 或 excerpt；需要更多上下文才按 id 读全文；已知组件可同时传 id 和 property 查单项属性。
