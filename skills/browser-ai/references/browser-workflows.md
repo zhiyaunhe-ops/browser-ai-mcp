@@ -1,5 +1,25 @@
 # 浏览器操作与验收
 
+## Windows 会话隔离与连接排查
+
+- **MCP 报 `ENOENT`：** 检查宿主的 `BROWSER_AI_EGO_BIN`。用 `(Get-Command ego-browser.exe -CommandType Application).Source` 找当前入口；若有 `%USERPROFILE%/.local/share/ego/active_version_dir/ego-browser.exe`，配这个不带版本号的原生入口，不要解析链接后再写回版本目录。保存后重连 MCP，才能让已有客户端进程读取新配置。
+- **命名服务报 `Failed to connect to ego_cli bootstrap`：** 这是连接失败，不等于未安装或沙箱拦截。先确认本轮得到使用 Ego Lite 的授权。任务要求独立登录态时，用独立数据目录启动命名实例；仅换 TaskSpace 名称不会隔离登录态。启动端把名称写成 `--startup-ego-browser-service=<name>`，连接端才用 `--ego-server-name=<name>`。下面用空目录做连接探针：
+
+```powershell
+$name = "ego-check-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+$data = Join-Path ([IO.Path]::GetTempPath()) $name
+$app = Join-Path $env:ProgramFiles 'Citro Labs/ego lite/Application/ego.exe'
+$instance = Start-Process -FilePath $app -ArgumentList @(
+    "--user-data-dir=`"$data`"",
+    "--startup-ego-browser-service=$name",
+    '--skip-onboarding', '--no-first-run', '--no-default-browser-check'
+) -WindowStyle Hidden -PassThru
+# 等实例启动后，只探测这个名字；不登录或读取 Cookie。
+ego-browser "--ego-server-name=$name" nodejs -e "console.log(process.version, (await listTaskSpaces()).length)"
+```
+
+探针结束后关闭本次启动的临时实例。若仍连不上，报告服务名和原始错误，不改用默认 Profile、不反复启动，也不重装。该探针只验证 CLI 的命名路由；目前 MCP 使用默认 Ego 服务，要求独立实例时不要用默认 MCP 执行轮次代替。
+
 ## 读取用友页面
 
 | 场景 | 做法 |

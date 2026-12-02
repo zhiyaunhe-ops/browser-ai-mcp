@@ -49,6 +49,8 @@ node src/mcp.js --help
 $egoBin = (Get-Command ego-browser.exe -CommandType Application -ErrorAction Stop).Source
 ```
 
+Windows 若已注册 `%USERPROFILE%/.local/share/ego/active_version_dir/ego-browser.exe`，保留这个不带版本号的入口。不要把它解析为 `Application/<版本>/ego-browser.exe` 后写入配置，否则 Ego Lite 更新可能移除旧目录。
+
 **macOS 终端**
 
 ```sh
