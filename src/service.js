@@ -5,6 +5,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const os = require('node:os');
 const { isDeepStrictEqual } = require('node:util');
+const { CLEANUP_GRACE_MS, startCleanupWorker, hostAlive } = require('./yoncode-space-cleanup');
 const { bindImprovement } = require('./review/improvements');
 const { Store } = require('./storage');
 const { Memory, matchesScope } = require('./memory');
@@ -82,7 +83,18 @@ class BrowserService {
     this.ownerId = crypto.randomUUID();
     this.pending = new Map();
     this.closed = false;
+    this.yoncodeCleanup = options.yoncodeCleanup === true;
+    this.startCleanupWorker = options.startCleanupWorker || startCleanupWorker;
+    this.deferredSpaces = new Set();
+    this.yoncodeRuns = new Set();
     this.classifyLegacyRuns();
+    if (this.yoncodeCleanup) {
+      for (const { id, hostPid } of this.store.deferredSpaceCleanups()) {
+        if (!hostAlive(hostPid)) {
+          this.ensureSpaceCleanupWorker(id);
+        }
+      }
+    }
   }
 
   classifyLegacyRuns() {
@@ -394,11 +406,31 @@ class BrowserService {
         ...bindImprovement(this, args, domainTag),
         ...(args.sessionSource ? { sessionSource: args.sessionSource } : {}),
         recalledMemory, cleanup: { state: 'not_requested' } };
+      if (args.continueFromRunId) this.continueSpace(run, args.continueFromRunId);
+      if (this.yoncodeCleanup) this.yoncodeRuns.add(runId);
       this.store.put('run', runId, run);
       this.saveRequest(request, { runId });
       this.record(run, null, 'incident', { type: 'run-begin', goal: run.goal });
       return this.scriptResponse(run, { ...run, memo: MEMO_SHORT }, this.prepareScripts(run, args));
     });
+  }
+
+  continueSpace(run, previousRunId) {
+    if (!this.yoncodeCleanup) throw problem('INVALID_ARGUMENT', 'Space continuation requires the YonCode MCP mode');
+    const previous = this.run(previousRunId);
+    if (new URL(previous.url).origin !== new URL(run.url).origin || previous.domain_tag !== run.domain_tag) {
+      throw problem('SPACE_SCOPE_MISMATCH', 'Continue in the same application origin and product edition');
+    }
+    const cleanup = previous.cleanup;
+    if (previous.spaceId == null || cleanup.state !== 'deferred' ||
+        (cleanup.dueAt != null && cleanup.dueAt <= this.now())) {
+      throw problem('SPACE_UNAVAILABLE', 'The previous Ego space is no longer eligible for continuation');
+    }
+    Object.assign(run, { spaceId: previous.spaceId, name: previous.name, pageLabel: previous.pageLabel, spaceOwnerId: this.ownerId,
+      continuedFromRunId: previous.runId });
+    Object.assign(cleanup, { state: 'continued', continuedByRunId: run.runId, finishedAt: this.now() });
+    this.store.put('run', previous.runId, previous);
+    this.record(previous, cleanup.executionId, 'incident', { type: 'space-continuation', runId: run.runId });
   }
 
   executions(runId) { return this.store.list('execution').filter(e => e.runId === runId).sort((a, b) => a.sequence - b.sequence); }
@@ -441,7 +473,9 @@ class BrowserService {
         pageLabel: args.pageLabel, args: args.args, ...edition(args.domain_tag) } : args;
       const request = this.request('browser_run', args.runId, identity);
       if (request.previous) return this.store.get('execution', request.previous.executionId);
-      if (run.feedback && run.feedback.outcome !== 'unknown' || !['active', 'needs_verification', 'awaiting_user'].includes(run.state)) throw problem('RUN_CLOSED', 'This run is already finishing or closed');
+      if (run.feedback && run.feedback.outcome !== 'unknown' ||
+          !['active', 'needs_verification', 'awaiting_user'].includes(run.state) ||
+          run.cleanup.afterSessionEnd) throw problem('RUN_CLOSED', 'This run is already finishing or closed');
       if (run.state === 'awaiting_user' && !args.resumeAfterUserAction) throw problem('USER_ACTION_REQUIRED', 'Complete the requested browser action, then resumeAfterUserAction after user confirmation');
       const briefing = this.prepareScripts(run, args, { resume: true });
       const reason = this.scriptGate(args, briefing);
@@ -516,6 +550,8 @@ class BrowserService {
       const executionId = this.id();
       if (run.feedback) run.feedback.sequence ??= run.sequence;
       const pageRules = args.memo === false ? [] : this.memory.pageRules(new URL(run.url), run.domain_tag);
+      run.spaceOwnerId = this.ownerId;
+      if (this.yoncodeCleanup) this.yoncodeRuns.add(run.runId);
       const execution = { executionId, runId: run.runId, requestId: args.requestId, state: 'queued',
         sequence: ++run.sequence, purpose: args.purpose, code, ...(usedScript ? { scriptCache: usedScript } : {}),
         ...(preparePage ? { preparePage } : {}), args: args.args ?? null,
@@ -523,6 +559,7 @@ class BrowserService {
         ...edition(run.domain_tag),
         ...(args.businessTool ? { businessTool: args.businessTool } : {}),
         timeoutMs: args.timeoutMs || 30000, spaceId: run.spaceId, name: run.name,
+        ...(run.continuedFromRunId ? { verifySpaceIdentity: true } : {}),
         pageLabel, resumeAfterUserAction: args.resumeAfterUserAction === true,
         memo: args.memo !== false,
         pageMemoRead: pageRules.some(rule => rule.match?.dialogTitle) ? 'dialog' : pageRules.length ? 'url' : null,
@@ -681,6 +718,7 @@ class BrowserService {
       const request = this.request('run_finish', args.runId, args);
       if (request.previous) return this.run(args.runId);
       const run = this.run(args.runId);
+      if (run.cleanup.afterSessionEnd) throw problem('RUN_CLOSED', 'This run belonged to an ended YonCode connection');
       if (run.feedback && run.feedback.outcome !== 'unknown') {
         if (!args.retryCleanup || !isDeepStrictEqual(finishBody(args), run.finishArguments)) throw problem('RUN_CLOSED', 'Feedback is frozen; only a matching explicit cleanup retry can follow');
         // A cleanup whose recorded error provably had no effects may be replayed even
@@ -691,7 +729,8 @@ class BrowserService {
         const { attempts, ...previous } = run.cleanup;
         run.cleanup = { executionId, runId: run.runId, spaceId: run.spaceId, name: run.name,
           state: 'pending', keep: args.keepPages || [], directory: path.join(this.store.directory, 'executions', executionId),
-          requestedAt: this.now(), executionStopped: false, attempts: [...(attempts || []), previous] };
+          requestedAt: this.now(), executionStopped: false, attempts: [...(attempts || []), previous],
+          ...(previous.dueAt != null ? { dueAt: previous.dueAt } : {}) };
         run.state = 'finishing';
         this.store.put('run', run.runId, run);
         this.saveRequest(request, { runId: run.runId });
@@ -767,10 +806,13 @@ class BrowserService {
         run.state = args.outcome === 'succeeded' ? 'completed' : args.outcome;
         run.cleanup = { state: 'not_needed' };
       } else {
-        run.state = 'finishing';
+        const defer = this.yoncodeCleanup;
+        run.state = defer ? (args.outcome === 'succeeded' ? 'completed' : args.outcome) : 'finishing';
         const executionId = this.id();
         run.cleanup = { executionId, runId: run.runId, spaceId: run.spaceId, name: run.name,
-          state: 'pending', keep: args.keepPages || [], directory: path.join(this.store.directory, 'executions', executionId),
+          state: defer ? 'deferred' : 'pending', keep: args.keepPages || [],
+          ...(defer ? { hostId: this.ownerId, hostPid: process.pid, dueAt: null } : {}),
+          directory: path.join(this.store.directory, 'executions', executionId),
           requestedAt: this.now(), executionStopped: false };
       }
       run.updatedAt = this.now();
@@ -779,9 +821,72 @@ class BrowserService {
       this.record(run, null, 'incident', { type: 'run-feedback', ...run.feedback });
       return run;
     });
+    if (run.cleanup.state === 'deferred') this.scheduleSpaceCleanup(run);
     if (run.cleanup.state === 'pending') this.launchCleanup(run);
     await this.wait(this.pending.get(this.run(run.runId).cleanup.executionId));
     return this.get({ runId: run.runId });
+  }
+
+  scheduleSpaceCleanup(run) {
+    if (!this.yoncodeCleanup || run.cleanup.hostId !== this.ownerId ||
+        this.deferredSpaces.has(run.runId)) return;
+    this.deferredSpaces.add(run.runId);
+    this.ensureSpaceCleanupWorker(run.runId);
+  }
+
+  ensureSpaceCleanupWorker(runId) {
+    this.store.transaction(() => {
+      const run = this.run(runId);
+      const cleanup = run.cleanup;
+      if (cleanup.state !== 'deferred' || (cleanup.workerPid && hostAlive(cleanup.workerPid))) return;
+      const workerPid = this.startCleanupWorker(this.store.directory, runId);
+      if (!Number.isSafeInteger(workerPid) || workerPid <= 0) return;
+      cleanup.workerPid = workerPid;
+      this.store.put('run', runId, run);
+    });
+  }
+
+  deferUnhandedSpace(runId) {
+    const run = this.store.transaction(() => {
+      const current = this.run(runId);
+      if (current.spaceOwnerId !== this.ownerId || current.spaceId == null || current.cleanup.state !== 'not_requested' ||
+          current.state !== 'active' || this.executions(runId).some(execution =>
+            inProgress(execution) || execution.state === 'outcome_unknown')) return;
+      const executionId = this.id();
+      current.cleanup = { state: 'deferred', afterSessionEnd: true, hostId: this.ownerId, hostPid: process.pid,
+        dueAt: null, executionId, runId, spaceId: current.spaceId, name: current.name, keep: [],
+        directory: path.join(this.store.directory, 'executions', executionId), requestedAt: this.now(),
+        executionStopped: false };
+      current.state = 'needs_verification';
+      this.store.put('run', runId, current);
+      return current;
+    });
+    if (run) this.scheduleSpaceCleanup(run);
+  }
+
+  markYoncodeSessionEnded(runId, endedAt = this.now()) {
+    return this.store.transaction(() => {
+      const run = this.run(runId);
+      if (run.cleanup.state !== 'deferred' || run.cleanup.dueAt != null) return run.cleanup;
+      run.cleanup.dueAt = endedAt + CLEANUP_GRACE_MS;
+      this.store.put('run', runId, run);
+      this.record(run, run.cleanup.executionId, 'incident', { type: 'space-cleanup-deferred', dueAt: run.cleanup.dueAt });
+      return run.cleanup;
+    });
+  }
+
+  async flushDeferredCleanup(runId) {
+    const run = this.store.transaction(() => {
+      const current = this.run(runId);
+      if (current.cleanup.state !== 'deferred' || current.cleanup.dueAt == null ||
+          current.cleanup.dueAt > this.now()) return;
+      current.cleanup.state = 'pending';
+      this.store.put('run', runId, current);
+      return current;
+    });
+    if (!run) return;
+    this.launchCleanup(run);
+    await this.pending.get(run.cleanup.executionId);
   }
 
   launchCleanup(run) {
@@ -813,8 +918,10 @@ class BrowserService {
         finishedAt: this.now() });
       // 'skipped' is a settled cleanup: the space was already gone, or the user now owns
       // it, so there is nothing left to clean up and nothing left to verify.
-      if (result.state === 'succeeded' || result.state === 'skipped') run.state = run.outcome === 'succeeded' ? 'completed' : run.outcome;
-      else run.state = 'needs_verification';
+      if (result.state === 'succeeded' || result.state === 'skipped') {
+        if (run.outcome) run.state = run.outcome === 'succeeded' ? 'completed' : run.outcome;
+      }
+      else if (run.cleanup.dueAt == null) run.state = 'needs_verification';
       this.store.put('run', runId, run);
       this.record(run, run.cleanup.executionId, 'incident', { type: 'space-cleanup', state: result.state, error: result.error });
     });
@@ -918,7 +1025,16 @@ class BrowserService {
       return draft;
     });
   }
-  close() { this.closed = true; this.store.close(); }
+  close() {
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      for (const runId of this.yoncodeRuns) this.deferUnhandedSpace(runId);
+      for (const runId of this.deferredSpaces) this.markYoncodeSessionEnded(runId);
+    } finally {
+      this.store.close();
+    }
+  }
 }
 
 function createService(options) { return new BrowserService(options); }

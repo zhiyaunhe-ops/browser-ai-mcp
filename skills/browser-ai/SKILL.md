@@ -19,6 +19,8 @@ description: 按用友产品版本和业务域查找流程或工具，执行页�
 4. 保存后，在单独的 `observe` 轮次重新打开目标记录并读取实际值。写入结果未明时先查原执行和记录现状，再决定下一步。
 5. 用 `run_finish` 提交各验收条件的观察引用。匹配填 `succeeded`，确认不符填 `failed`，部分完成或仍待核验时填 `unknown`。用 `partialHandoff.reason` 区分业务未完成（`business_incomplete`）、操作已完成但缺目标回读（`missing_readback`）、现有回读与预设断言不相容（`criteria_mismatch`）。若业务仍有待办，优先选业务未完成。在 `remaining` 写明具体缺口，已回读的步骤列入 `observedSteps`，每项附本 run 的 `observationId`。
 
+YonCode 启用跨会话续接时，新对话可在上次会话结束后 30 秒内接用原页面。先确认应用和租户，再在 `run_begin` 的 `continueFromRunId` 填写上次交接的 runId，核对当前页面后继续。
+
 Windows 上遇到命名服务连接失败、需要隔离登录态，或升级后 MCP 找不到 ego-browser 时，先查[会话隔离与连接排查](references/browser-workflows.md#windows-会话隔离与连接排查)。命名服务报错不按安装故障处理。
 
 ## 分步验收

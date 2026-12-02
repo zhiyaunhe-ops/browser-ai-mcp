@@ -66,6 +66,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   require('./yonbuilder').registerYonbuilder(catalog.add, service);
   register('run_begin', 'Create a run with a goal, URL and observable criteria. Returns runId, matching procedures and script briefings.', {
     requestId: text, goal: text, url: z.string().url(), context: browserContext.optional(), criteria: z.array(criterion).max(30), recipeIds: z.array(text).optional(),
+    continueFromRunId: text.optional().describe('YonCode only. Explicitly continue a previous run on its still-retained Ego space in the same application.'),
     domain_tag: domainTag, improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
   }, args => service.begin(args));
   catalog.add('yonbuilder_interaction_rule', 'Read a rule, capture one successful unchanged save in page memory, rename with readback, or release the capture. Use the same designer document for all rounds.', {
@@ -105,7 +106,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   register('run_get', 'Read durable run and execution state without replaying commands. Query the executionId returned by the round or in blockingExecutions. Also reconciles completed result files.', {
     runId: text, executionId: text.optional(), ...pagination
   }, args => service.get(args));
-  register('run_finish', 'Close a run with its outcome and criterion-to-observation references. Success requires matching independent readbacks after the last write. For unknown, partialHandoff records the primary reason, remaining work and observed steps.', {
+  register('run_finish', 'Close a run with its outcome and criterion-to-observation references. Success requires matching independent readbacks after the last write. For unknown, partialHandoff records remaining work. In YonCode, deferred cleanup starts its 30-second grace period when the session ends. A follow-on run can continue from this runId.', {
     ...idempotent, outcome: z.enum(['succeeded', 'failed', 'unknown', 'cancelled']),
     partialHandoff: partialHandoff.optional(),
     verification: z.array(z.object({ criterionId: text, observationId: text })).default([]),
@@ -132,8 +133,9 @@ async function main() {
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--data-dir' && args[i + 1]) options.dataDir = args[++i];
     else if (args[i] === '--tools' && args[i + 1]) toolset = args[++i];
+    else if (args[i] === '--yoncode') options.yoncodeCleanup = true;
     else if (args[i] === '--help' || args[i] === '-h') {
-      process.stdout.write(`Usage: node src/mcp.js [--data-dir ABSOLUTE_DIRECTORY] [--tools all|execution|review]\nRequires Node ${packageInfo.engines.node}. Browser execution requires ego-browser. Transport: MCP stdio.\n`);
+      process.stdout.write(`Usage: node src/mcp.js [--data-dir ABSOLUTE_DIRECTORY] [--tools all|execution|review] [--yoncode]\nRequires Node ${packageInfo.engines.node}. Browser execution requires ego-browser. Transport: MCP stdio.\n`);
       return;
     } else throw new Error(`Unknown argument: ${args[i]}`);
   }
@@ -141,6 +143,7 @@ async function main() {
   const server = createMcpServer(service, toolset);
   const transport = new StdioServerTransport();
   server.onclose = () => service.close();
+  if (options.yoncodeCleanup) process.stdin.once('end', () => service.close());
   await server.connect(transport);
 }
 

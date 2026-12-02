@@ -76,6 +76,12 @@ console.log(JSON.stringify({ mcpServers: { 'browser-ai': server } }, null, 2))
 
 默认的 `browser-ai` 提供通用执行、发现与验收工具。确定产品版本后，`product_tools` 按当前 run 和业务动作返回可用操作及参数，客户端可在同一入口调用。完整工作台集成使用 `--tools all`。评审会话单独启用同一入口的 `--tools review`，服务名使用 `browser-ai-review`，数据目录与执行端一致。参见[评审流程](skills/browser-ai-review/SKILL.md)。
 
+## YonCode 的执行空间
+
+要在 YonCode 启用跨会话续接，请在 `browser-ai` 的启动参数中追加 `--yoncode`。YonCode 将会话标记为完成时，已交接的 MCP run 对应的 Ego Lite space 保留 30 秒。清理进程通过本机 YonCode Kanban 识别该次交接，无法关联时用 MCP 连接退出时间兜底。已有空间且执行已停止的未交接运行也可进入延迟清理，其业务状态待核验。正在执行、等待人工操作或执行结果不确定的 run 需要先解决相应状态。
+
+清理任务和截止时间存入同一数据目录。到期后，独立进程核对空间的 ID 和名称，只关闭仍由智能体控制且未固定的原空间。后续 MCP 启动可重新检查原进程已退出的待清理项。要承接上一次业务，请在 `run_begin` 指定上一条 `continueFromRunId`，并核对应用与租户。成功承接后由新 run 管理该 space。
+
 ## 可选的 YonBuilder 与流程目录
 
 Extract the portable CLI archive locally. Set `BROWSER_AI_PORTABLE_ROOT` to its extracted `yon-tools` directory and `BROWSER_AI_YONBUILDER_WORKSPACE` to the authenticated workspace. The server runs the scripts in `iuap-apcom-cli/scripts/` with the Node executable in `bin/`. Existing plugin installations can continue using `BROWSER_AI_YONBUILDER_ROOT`.
