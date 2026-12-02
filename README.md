@@ -12,6 +12,8 @@
 
 运行 `npm test`。安装 ego lite 后可运行 `npm run test:e2e`，文档链接可用 `npm run check:docs` 检查。
 
+要比较两版工具工作流，或定位耗时和 token 花在哪，可以单独使用 [MCP 提效评估 skill](skills/mcp-evaluation/SKILL.md)。它也适用于 API、CLI 和后台作业，不需要安装 browser-ai。
+
 ## Related documents
 
 - [AI 操作入口](SKILL.md)
