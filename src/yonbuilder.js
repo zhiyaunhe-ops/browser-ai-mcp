@@ -1,6 +1,7 @@
 'use strict';
 
 const { setField } = require('./field-set');
+const { pluginRoot } = require('./yonbuilder-specialties');
 const { cliFailure } = require('./cli-error');
 const { readSchema } = require('./schema');
 
@@ -27,6 +28,10 @@ async function cli(entry, argv) {
   const node = portable ? path.resolve(portable, 'bin', process.platform === 'win32' ? 'node.exe' : 'node') : process.execPath;
   const scriptsRoot = portable ? root : path.resolve(root, 'skills');
   const program = path.resolve(scriptsRoot, 'iuap-apcom-cli', 'scripts', entry + '.js');
+  return runScript(node, program, cwd, entry, argv);
+}
+
+async function runScript(node, program, cwd, entry, argv) {
   let result;
   try {
     result = await execute(node, [program, ...argv], { cwd, timeout: 90000, maxBuffer: 8 << 20, windowsHide: true });
@@ -247,4 +252,17 @@ return info;` });
     { spaceId: space, pageLabel: optional }, a => inspect(a));
 }
 
-module.exports = { registerYonbuilder };
+function registerYonbuilderWorkflow(register) {
+  register('yonbuilder_workflow', '运行本机 YonCode 审批流插件的正式脚本。先用 draft-preview --mapping-help 查建模约束；用户确认草稿后才可导入，确认发布后才可部署。', {
+    script: z.enum(['draft-preview', 'validate-model', 'build-bpmn', 'confirm-and-import', 'confirm-and-deploy',
+      'audit-published-models', 'resolve-runtime-data', 'generate-save-body', 'check-save-response', 'build-designer-url']),
+    argv: z.array(z.string()).min(1)
+  }, async ({ script, argv }) => {
+    const cwd = process.env.BROWSER_AI_YONBUILDER_WORKSPACE;
+    if (!cwd) throw new Error('Configure BROWSER_AI_YONBUILDER_WORKSPACE.');
+    const program = path.join(await pluginRoot(), 'skills', 'iuap-apcom-workflow-design-assistant', 'scripts', script + '.js');
+    return runScript(process.execPath, program, cwd, script, argv);
+  });
+}
+
+module.exports = { registerYonbuilder, registerYonbuilderWorkflow };

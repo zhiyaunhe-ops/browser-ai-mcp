@@ -5,12 +5,22 @@ description: 用 YonBuilder 查询业务元数据和数据库结构，用 browse
 
 # Browser AI
 
+## 先定位版本和业务步骤
+
+用 `run_begin` 传唯一 `requestId`、`goal`、`url`、`criteria`（只查目录传 `[]`）；已知版本填顶层 `domain_tag`。IP 主机归高级版，超级版与旗舰版共用「超级版和旗舰版」。有匹配流程就先用流程，业务步骤改变时用 `script_find`。
+
+没有匹配流程时，按简报的 `productDiscovery` 和 `routes` 查找操作。在同一 run 用 `product_tools` 的 `action` 列出基础操作，或用 `specialist` 查看审批流、业务流、公式、前端或后端指引。跨单据查询和页面提示分别走后端及前端。只有目录需求时，取得说明就答复，不执行操作。
+
+## YonBuilder 设计器
+
+主驾遇到设计器任务先走 `run_begin`，再用 `product_tools(action="designer")` 找原生动作，不搜索或探测 Copilot。只有明确嵌在 YonBuilder 宿主中的副驾继续使用原生宿主入口。见 [YonBuilder 页面流程](yoncode/skills/iuap-yonbuilder-browser/SKILL.md)。
+
 ## 查询与配置
 
 - 查应用、业务对象和页面时，指定目标租户与环境，按应用 → 业务对象 → 页面定位。查模板字段用 `yonbuilder_field_get`，预览属性变更用 `yonbuilder_field_preview`，按容器修改并回读用 `yonbuilder_field_set`。
 - 查业务实体时，已知完整业务对象编码就调用 `metadata find --biz-obj-code`。只有业务名称时，先用 `erm find --type md.metadata.mdBizObj --keywords <业务名称>`，按应用和业务含义选取完整编码。
 - 查当前角色的菜单用 `workbench service list`。查物理表、列、主键和索引用 `yonbuilder_cli` 的 `schema` 入口。建单或配置时，按业务动作选择平台命令，保存后回读目标记录。
-- 任务涉及页面交互时，使用已获授权的浏览器通道。编辑设计器时，按目标模板 ID 定位，执行页面提供的原生动作，再从同一模板读取已保存的值。
+- 页面交互使用已获本次任务授权的 Ego Lite。只查本地设计资料时，使用设计器目录中的 `yonbuilder_design_knowledge`，不打开页面。
 
 ## 页面操作与验收
 

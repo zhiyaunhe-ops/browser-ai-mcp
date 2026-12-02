@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
 const { createMcpServer } = require('../src/mcp');
@@ -69,6 +70,81 @@ async function waitForExecution(client, runId, executionId) {
   assert.fail(`execution ${executionId} did not settle`);
 }
 
+test('main-mode designer catalog and specialist routing use the active run without opening a page', async t => {
+  const { adapter, calls } = makeAdapter();
+  const service = createService({ dataDir: temporaryDirectory(), egoAdapter: adapter, idFactory: identifiers() });
+  const client = await withMcp(t, service);
+  const tools = (await client.listTools()).tools.map(tool => tool.name);
+  assert.ok(tools.includes('product_tools'));
+  assert.ok(tools.includes('asp_ui_template_update_field'));
+  assert.ok(tools.includes('yonbuilder_design_knowledge'));
+  assert.ok(!tools.includes('yonbuilder_designer_action'));
+  assert.ok(!tools.includes('copilot_interactive_tool'));
+  const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent.data;
+  const begin = (requestId, url, goal, domain_tag) => call('run_begin', { requestId, url, goal, criteria: [], domain_tag });
+  const flagship = await begin('designer-start', 'https://edition.example.test/app', '查页面设计器动作', 'YonBIP 旗舰版');
+  assert.equal(flagship.domain_tag, '超级版和旗舰版');
+  assert.deepEqual(flagship.scriptCache.productDiscovery, { tool: 'product_tools', arguments: { runId: flagship.runId } });
+  const catalog = await call('product_tools', { runId: flagship.runId, action: 'designer' });
+  assert.deepEqual(catalog.operations.map(item => item.operation), ['yonbuilder_designer_action', 'yonbuilder_design_knowledge']);
+  assert.match(catalog.operations[0].description, /只查入口/);
+  const malformed = await call('product_tools', { runId: flagship.runId, action: 'designer',
+    operation: 'yonbuilder_designer_action', args: {} });
+  assert.match(malformed.message, /requestId/);
+  const ip = await begin('ip-start', 'http://192.0.2.7:8080/app', '查设计器动作');
+  assert.equal(ip.domain_tag, '高级版');
+  assert.equal(ip.scriptCache.productDiscovery, undefined);
+  assert.deepEqual((await call('product_tools', { runId: ip.runId, action: 'designer' })).operations, []);
+  const wrong = await begin('wrong-edition', 'https://192.0.2.7.example.test/app', '查资料', '高级版');
+  assert.match(wrong.message, /IP/);
+
+  const step = await call('script_find', { runId: flagship.runId, intent: '跨单据校验余额，不足时页面即时提示' });
+  assert.deepEqual(step.routes.map(route => route.specialty), ['frontend', 'backend']);
+  const current = await call('product_tools', { runId: flagship.runId });
+  assert.equal(current.intent, '跨单据校验余额，不足时页面即时提示');
+  assert.deepEqual(Object.keys(current.specialties), ['workflow', 'businessflow', 'formula', 'frontend', 'backend']);
+  const workflow = await call('product_tools', { runId: flagship.runId, specialist: 'workflow' });
+  assert.deepEqual(workflow.productOperation, { action: 'workflow', operation: 'yonbuilder_workflow',
+    args: { script: 'draft-preview', argv: ['--mapping-help'] } });
+  assert.ok((await call('product_tools', { runId: flagship.runId, action: 'workflow' })).operations
+    .some(item => item.operation === workflow.productOperation.operation));
+  assert.equal(calls.run.length, 0);
+});
+
+test('designer actions use the page registry and are read back through run_get', async t => {
+  const inputs = [];
+  const native = { name: 'ai.page.info', description: 'Read current designer page', inputSchema: { type: 'object' } };
+  const { adapter, calls } = makeAdapter({
+    async run(options) {
+      calls.run.push(options);
+      const evaluate = vm.runInNewContext('(async (page, input) => {' + options.code + '})', {
+        location: { pathname: '/iuap-yonbuilder-designer/index.html' },
+        document: { modelContext: {
+          getTools: () => [native, { name: 'internal' }],
+          executeTool(tool, payload) {
+            inputs.push({ tool, payload });
+            return { templateId: '42' };
+          }
+        } }
+      });
+      return { state: 'succeeded', result: await evaluate({ evaluate: (fn, args) => fn(args) }, options.args),
+        spaceId: 41, executionStopped: true };
+    }
+  });
+  const service = createService({ dataDir: temporaryDirectory(), egoAdapter: adapter, idFactory: identifiers(), waitMs: 5 });
+  const client = await withMcp(t, service);
+  const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent.data;
+  const { runId } = await call('run_begin', { requestId: 'begin', url: 'https://edition.example.test/app',
+    goal: '查看设计器', criteria: [], domain_tag: '超级版和旗舰版' });
+  const operation = args => call('product_tools', { runId, action: 'designer', operation: 'yonbuilder_designer_action', args });
+  const list = await operation({ requestId: 'list', pageLabel: 'p2' });
+  assert.deepEqual((await waitForExecution(client, runId, list.executionId)).result, [native]);
+  const read = await operation({ requestId: 'read', pageLabel: 'p2', action: native.name, payload: {} });
+  assert.deepEqual((await waitForExecution(client, runId, read.executionId)).result, { templateId: '42' });
+  assert.deepEqual(inputs, [{ tool: native, payload: {} }]);
+  assert.deepEqual(calls.run.map(round => round.pageLabel), ['p2', 'p2']);
+});
+
 test('MCP exposes tools and completes a verified memory workflow with idempotent requests', async t => {
   const dataDir = temporaryDirectory();
   const { adapter, calls } = makeAdapter();
@@ -83,9 +159,9 @@ test('MCP exposes tools and completes a verified memory workflow with idempotent
   assert.ok(templateTool.inputSchema.properties.changes.properties.properties.description);
   assert.ok(templateTool.inputSchema.properties.changes.properties.formula.description);
   assert.deepEqual(listed.tools.map(item => item.name).sort(), [
-    'asp_ui_template_update_field', 'asp_ui_template_verify_batch', 'asp_workbench_open_node', 'asp_workbench_query_general_applications', 'asp_workbench_query_templates', 'browser_run', 'eval_packet', 'eval_pending', 'eval_session_context', 'eval_submit', 'evidence_query', 'memory_get', 'memory_search', 'recipe_draft', 'review_apply', 'review_history', 'review_improve', 'review_improvements', 'review_observe', 'run_begin', 'run_finish', 'run_get', 'run_step', 'run_summary', 'script_find',
-    'yonbuilder_app_get', 'yonbuilder_app_list', 'yonbuilder_bizobj_list', 'yonbuilder_cli', 'yonbuilder_current_page', 'yonbuilder_design_knowledge',
-    'yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set', 'yonbuilder_interaction_rule', 'yonbuilder_open', 'yonbuilder_page_list',
+    'asp_ui_template_update_field', 'asp_ui_template_verify_batch', 'asp_workbench_open_node', 'asp_workbench_query_general_applications', 'asp_workbench_query_templates', 'browser_run', 'eval_packet', 'eval_pending', 'eval_session_context', 'eval_submit', 'evidence_query', 'memory_get', 'memory_search', 'product_tools', 'recipe_draft', 'review_apply', 'review_history', 'review_improve', 'review_improvements', 'review_observe', 'run_begin', 'run_finish', 'run_get', 'run_step', 'run_summary', 'script_find',
+    'yonbuilder_app_get', 'yonbuilder_app_list', 'yonbuilder_bizobj_list', 'yonbuilder_cli', 'yonbuilder_current_page', 'yonbuilder_design_knowledge', 'yonbuilder_designer_action',
+    'yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set', 'yonbuilder_interaction_rule', 'yonbuilder_open', 'yonbuilder_page_list', 'yonbuilder_workflow',
   ]);
 
   for (const argv of [

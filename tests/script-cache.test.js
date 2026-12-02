@@ -474,3 +474,20 @@ test('a phase lookup round-trips context and declares the required observation',
   assert.equal(lookup.steps.length, declared.steps.length);
   assert.deepEqual(lookup.steps.at(-1).ids, ['new-nodes']);
 });
+
+test('edition-specific procedures appear only in their edition catalog and intent matches', async t => {
+  const { metadata, writeMetadata, cache } = await fixture(t);
+  metadata.editions = ['高级版'];
+  await writeMetadata();
+  for (const [edition, count] of [['高级版', 1], ['NC Cloud高级版', 1], ['旗舰版', 0], [undefined, 0]]) {
+    assert.equal(cache.forEdition(edition).length, count);
+    assert.equal(cache.match({ edition, goal: 'catalog menu' }).length, count);
+  }
+  metadata.editions = ['超级版'];
+  metadata.productVersion = '旗舰版';
+  await writeMetadata();
+  for (const edition of ['旗舰版', '超级版', '超级版和旗舰版']) {
+    assert.equal(cache.match({ edition, productVersion: edition, goal: 'catalog menu' }).length, 1);
+  }
+  assert.equal(cache.forEdition('高级版').length, 0);
+});
