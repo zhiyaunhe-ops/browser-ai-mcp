@@ -11,6 +11,9 @@ const { link: improvementLink } = require('./review/improvements');
 const { updateTemplateField } = require('./asp-template');
 const { verifyTemplateBatch } = require('./asp-template-batch');
 const { workbenchScript, billQueryScript } = require('./asp-scripts');
+const { productCatalog } = require('./product-catalog');
+const { designerAction } = require('./designer-action');
+const { registerYonbuilder, registerYonbuilderWorkflow } = require('./yonbuilder');
 const { interactionRule } = require('./interaction-rule');
 const packageInfo = require('../package.json');
 
@@ -42,7 +45,7 @@ function readWorkbench(service, businessTool, method, { runId, requestId, pageLa
 function createMcpServer(service = createService(), toolset = 'execution') {
   const instructions = {
     all: 'Browser AI provides YonBuilder queries, ASP workbench operations, durable browser runs and evidence review.',
-    execution: 'Execute browser runs and query recorded evidence.',
+    execution: 'Start with run_begin. Use a matched procedure or discover operations using product_tools with the runId. For standalone YonBuilder designer tasks use the MCP designer catalog, not a host Copilot probe.',
     review: 'Review browser run evidence, submit assessments and track improvements.'
   };
   if (!Object.hasOwn(instructions, toolset)) throw new Error('Expected --tools all, execution or review.');
@@ -76,11 +79,20 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   }, args => service.queryEvidence(args));
   if (toolset !== 'execution') registerEvaluationTools(register, service);
   if (toolset === 'review') return server;
-  register('yonbuilder_design_knowledge', '离线查询页面类型、组件用法及属性。query 返回匹配属性或指南摘录；需要上下文时用 id 读原文，另传 property 只取一个属性。既有字段的脚本联动不必先查。', {
+  const catalog = productCatalog(register, service, toolset);
+  catalog.expose('yonbuilder_design_knowledge', '离线查询页面类型、组件用法及属性。query 返回匹配属性或指南摘录；需要上下文时用 id 读原文，另传 property 只取一个属性。既有字段的脚本联动不必先查。', {
     query: z.string().trim().min(1).optional(), id: text.optional(), property: text.optional(),
     offset: z.number().int().nonnegative().optional()
   }, require('./design-knowledge').designKnowledge);
-  require('./yonbuilder').registerYonbuilder(register, service);
+  registerYonbuilder(catalog.expose, service);
+  registerYonbuilderWorkflow(catalog.add);
+  catalog.add('yonbuilder_designer_action', '在已打开且获准操作的 Ego 设计器页面上，查询已注册的 ai.* 动作及参数（省略内层 action），或执行已注册动作。调用会运行浏览器轮次；只查入口时根据本目录说明答复，不调用此 operation。执行须将 requestId、pageLabel、action、payload 放入 args；用 run_get 取结果。', {
+    ...idempotent, pageLabel: text.optional(), action: z.string().regex(/^ai\.[A-Za-z0-9_.]+$/).optional(),
+    payload: z.record(z.unknown()).default({})
+  }, ({ action, payload, ...round }) => service.browserRun({
+    ...round, purpose: !action || action === 'ai.page.info' ? 'observe' : 'execute', args: { action, payload },
+    code: `return await page.evaluate(${designerAction.toString()}, input);`
+  }));
 
   register('asp_workbench_open_node', '按工作台服务名打开 ASP UAT 节点；同名节点可指定 nodeCode。返回执行 ID，通过 run_get 读取结果。', {
     ...workbenchRound, nodeName: text.describe('工作台中的精确服务名称，例如 UI模板。'),
@@ -113,11 +125,11 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   register('asp_ui_template_verify_batch', '在原 run 中按 targets 逐字段回读已保存的模板，返回期望值、实际值和验收观察引用。支持 verifiedTargets 和 allSelectedFieldsMatch 条件。', {
     ...idempotent, targets: z.array(batchTarget).nonempty()
   }, args => verifyTemplateBatch(service, args));
-  register('run_begin', 'Create a run with a goal, URL and observable criteria. Returns runId, matching procedures and script briefings.', {
+  register('run_begin', 'Start with requestId, goal, url and criteria ([] for catalog lookup). Set the known product edition in domain_tag. Returns runId and matching procedures or product discovery.', {
     requestId: text, goal: text, url: z.string().url(), context: browserContext.optional(), criteria: z.array(criterion).max(30), recipeIds: z.array(text).optional(),
     domain_tag: domainTag, improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
   }, args => service.begin(args));
-  register('yonbuilder_interaction_rule', 'Read a rule, capture one successful unchanged save in page memory, rename with readback, or release the capture. Use the same designer document for all rounds.', {
+  catalog.expose('yonbuilder_interaction_rule', 'Read a rule, capture one successful unchanged save in page memory, rename with readback, or release the capture. Use the same designer document for all rounds.', {
     ...idempotent, pageLabel: text.optional(), operation: z.enum(['read', 'capture', 'rename', 'release']),
     templateId: text, billNo: text, ownDomain: text, ruleCode: text,
     expectedName: text.optional().describe('Current rule name, required for capture and rename.'),
