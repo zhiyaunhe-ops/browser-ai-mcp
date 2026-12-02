@@ -171,7 +171,7 @@ return info;` });
     { ...target, group: word, property: word, value: word }, async a => query(await session(a), 'ui', 'set-prop',
       { ...fields(a), 'group-id': a.group, prop: a.property, value: a.value, 'dry-run': true }));
   const argument = word.refine(value => !value.startsWith('-'));
-  register('yonbuilder_field_set', 'Set one template field property and verify it by reading fresh settings in the same container.',
+  register('yonbuilder_field_set', '修改一个容器的字段属性并回读。实际写入须指定目标租户：环境未配置 BROWSER_AI_TARGET_TENANT_ID 时必须传 targetTenantId。',
     { ...environment, sessionId: argument.optional(), microservice: argument, bill: argument, template: argument,
       field: argument, group: argument, property: z.enum(['bShowIt', 'bIsNull', 'required', 'bCanModify',
         'cDefaultValue', 'iColWidth', 'iNumPoint', 'formula']), value: z.string(), org: argument.optional(),
