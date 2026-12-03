@@ -84,7 +84,7 @@ ego-browser "--ego-server-name=$name" nodejs -e "console.log(process.version, (a
 ## Related documents
 
 - [AI 操作入口](../SKILL.md)
-评审会话加载 browser-ai-review。
+评审使用 `mcp-evaluation` skill，连接 `browser-ai-review` MCP。
 
 ### 脚本目录索引与步骤条件
 

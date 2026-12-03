@@ -33,7 +33,7 @@ Windows 上遇到命名服务连接失败、需要隔离登录态，或升级后
 
 ## Related documents
 
-- [工作流提效与模型升级后的复核](../mcp-evaluation/SKILL.md)
+- [复核已交接的运行或比较工作流](../mcp-evaluation/SKILL.md)
 
 - [YonBuilder 页面与业务查询入口](references/yonbuilder.md)
 

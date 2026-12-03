@@ -74,7 +74,7 @@ console.log(JSON.stringify({ mcpServers: { 'browser-ai': server } }, null, 2))
 
 保存后，重启客户端管理的 MCP 服务，让客户端持有 Node 进程。使用默认数据目录即可，通常无需另外配置启动目录。
 
-默认的 `browser-ai` 提供通用执行、发现与验收工具。确定产品版本后，`product_tools` 按当前 run 和业务动作返回可用操作及参数，客户端可在同一入口调用。完整工作台集成使用 `--tools all`。评审会话单独启用同一入口的 `--tools review`，服务名使用 `browser-ai-review`，数据目录与执行端一致。参见[评审流程](skills/browser-ai-review/SKILL.md)。
+默认的 `browser-ai` 提供通用执行、发现与验收工具。确定产品版本后，`product_tools` 按当前 run 和业务动作返回可用操作及参数，客户端可在同一入口调用。完整工作台集成使用 `--tools all`。评审会话单独启用同一入口的 `--tools review`，服务名使用 `browser-ai-review`，数据目录与执行端一致。操作见[已交接运行的评审指南](skills/mcp-evaluation/references/browser-ai-review.md)。
 
 ## YonCode 的执行空间
 
@@ -94,7 +94,15 @@ Set `BROWSER_AI_PROCEDURES_DIR` to an operator-controlled directory of procedure
 
 > 用 browser-ai 打开 https://example.com/，读取网页标题，核对标题是否为 Example Domain，然后结束任务。告诉我实际读到的标题和 runId。
 
-结果应含网页标题 `Example Domain` 和这次的 `runId`。若 Agent 支持加载技能，分别注册 `skills/browser-ai`（业务）和 `skills/browser-ai-review`（评审）。将仓库和脚本注册表放在宿主扫描目录之外，流程包通过 MCP 匹配。
+结果应含网页标题 `Example Domain` 和这次的 `runId`。
+
+## 注册或升级 skill
+
+只注册 `skills/browser-ai`（操作）与完整的 `skills/mcp-evaluation` 目录（评估）。只做通用评估时，安装后者即可，无需启动浏览器。不要把整个脚本库注册成宿主 skill；流程包由 MCP 按业务意图匹配。
+
+旧版若单独注册过 `browser-ai-review` **skill**，改用 `mcp-evaluation`，并移除旧 skill 的扫描入口。保留同名的 **MCP 服务**、`--tools review` 参数和原数据目录；已有交接和评审记录继续从那里读取。
+
+从 v1.2.4 升级时，如果既有集成从同一连接直接调用执行和评审工具，给该连接追加 `--tools all`。新安装默认只暴露执行工具；评审方可单独使用 `--tools review`。
 
 ## 常见安装问题
 
