@@ -167,7 +167,7 @@ return info;` });
     const exact = r.fields.filter(f => f.fieldName === a.field);
     return { ...r, count: exact.length, fields: exact };
   });
-  register('yonbuilder_field_preview', 'Preview one field property in one container using --dry-run.',
+  register('yonbuilder_field_preview', '按 group 指定的表单容器预演字段属性（dry-run）。此入口的 property 在 MCP 契约中为非空字符串，不声明写入入口的枚举。',
     { ...target, group: word, property: word, value: word }, async a => query(await session(a), 'ui', 'set-prop',
       { ...fields(a), 'group-id': a.group, prop: a.property, value: a.value, 'dry-run': true }));
   const argument = word.refine(value => !value.startsWith('-'));

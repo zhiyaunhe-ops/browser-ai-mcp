@@ -116,6 +116,8 @@ class Store {
         kind TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL,
         PRIMARY KEY (kind, id)
       );
+      CREATE INDEX IF NOT EXISTS execution_run_sequence ON entities
+        (json_extract(json,'$.runId'), json_extract(json,'$.sequence'), id) WHERE kind = 'execution';
       CREATE INDEX IF NOT EXISTS unsettled_execution_run ON entities (json_extract(json,'$.runId'),id)
         WHERE ${unsettledExecution};
       CREATE TABLE IF NOT EXISTS evidence (
@@ -195,9 +197,19 @@ class Store {
     return value;
   }
 
+  executionsForRun(runId) {
+    return this.db.prepare(`SELECT json FROM entities WHERE kind = 'execution' AND json_extract(json,'$.runId') = ?
+      ORDER BY json_extract(json,'$.sequence'), id`).all(runId).map(row => JSON.parse(row.json));
+  }
+
   list(kind) {
     identifier(kind, 'kind');
     return this.db.prepare('SELECT json FROM entities WHERE kind = ? ORDER BY id').all(kind).map(row => JSON.parse(row.json));
+  }
+
+  deferredSpaceCleanups() {
+    return this.db.prepare(`SELECT id FROM entities
+      WHERE kind = 'run' AND json_extract(json, '$.cleanup.state') = 'deferred'`).all();
   }
 
   append(record) {

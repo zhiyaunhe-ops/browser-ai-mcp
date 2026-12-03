@@ -11,6 +11,7 @@ const { link: improvementLink } = require('./review/improvements');
 const { updateTemplateField } = require('./asp-template');
 const { verifyTemplateBatch } = require('./asp-template-batch');
 const { workbenchScript, billQueryScript } = require('./asp-scripts');
+const { supportsYonbuilder } = require('./yonbuilder-specialties');
 const { productCatalog, catalogLookup } = require('./product-catalog');
 const { designKnowledge } = require('./design-knowledge');
 const { designerAction } = require('./designer-action');
@@ -47,9 +48,12 @@ function readWorkbench(service, businessTool, method, { runId, requestId, pageLa
 }
 
 function createMcpServer(service = createService(), toolset = 'execution') {
+  const yoncode = service.yoncodeCleanup;
   const instructions = {
-    all: 'Browser AI provides YonBuilder queries, ASP workbench operations, durable browser runs and evidence review.',
-    execution: 'Start new work with run_begin; read an existing run with run_get. Use a matched procedure or discover operations using product_tools with the runId. For standalone YonBuilder designer tasks use the MCP designer catalog, not a host Copilot probe.',
+    all: yoncode ? 'Browser AI provides YonBuilder queries, durable browser runs and evidence review.' :
+      'Browser AI provides YonBuilder queries, ASP workbench operations, durable browser runs and evidence review.',
+    execution: yoncode ? 'Start new work with run_begin; read an existing run with run_get. On a procedure miss, use product_tools with the runId. Route by business outcome.' :
+      'Start new work with run_begin; read an existing run with run_get. Use a matched procedure or discover operations using product_tools with the runId. For standalone YonBuilder designer tasks use the MCP designer catalog, not a host Copilot probe.',
     review: 'Review browser run evidence, submit assessments and track improvements.'
   };
   if (!Object.hasOwn(instructions, toolset)) throw new Error('Expected --tools all, execution or review.');
@@ -84,7 +88,8 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   if (toolset !== 'execution') registerEvaluationTools(register, service);
   if (toolset === 'review') return server;
   const catalog = productCatalog(register, service, toolset);
-  catalog.expose('yonbuilder_design_knowledge', '按组件和问题检索本地设计资料。命中属性已回答问题就引用版本和文档 ID。defaultSource:"none" 表示资料未给静态默认值，不能据此判断未配置时的运行时行为。', {
+  const registerProduct = yoncode ? catalog.add : catalog.expose;
+  registerProduct('yonbuilder_design_knowledge', '按组件和问题检索本地设计资料。命中属性已回答问题就引用版本和文档 ID。defaultSource:"none" 表示资料未给静态默认值，不能据此判断未配置时的运行时行为。', {
     query: z.string().trim().min(1).optional(), id: text.optional(), property: text.optional(),
     offset: z.number().int().nonnegative().optional()
   }, async args => {
@@ -100,7 +105,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
         next: '命中属性可直接引用：版本见 version，文档见该项 id。若已覆盖所问，答复即结束。'
       } : {}) };
   });
-  registerYonbuilder(catalog.expose, service);
+  registerYonbuilder(registerProduct, service);
   registerYonbuilderWorkflow(catalog.add);
   catalog.add('yonbuilder_designer_action', '查询页面已注册的 ai.* 动作及参数：外层 runId，args 传新的唯一 requestId，省略内层 action。pageLabel 可选；执行动作才传 action，payload 默认为 {}。此 operation 即便只枚举也会运行浏览器轮次，需要已打开且获授权的设计器。只查入口时给目录示例即可。', {
     ...idempotent, pageLabel: text.optional(), action: z.string().regex(/^ai\.[A-Za-z0-9_.]+$/).optional(),
@@ -110,47 +115,80 @@ function createMcpServer(service = createService(), toolset = 'execution') {
     code: `return await page.evaluate(${designerAction.toString()}, input);`
   }));
 
-  register('asp_workbench_open_node', '按工作台服务名打开 ASP UAT 节点；同名节点可指定 nodeCode。返回执行 ID，通过 run_get 读取结果。', {
-    ...workbenchRound, nodeName: text.describe('工作台中的精确服务名称，例如 UI模板。'),
-    nodeCode: text.optional().describe('同名目录节点可用候选中的服务编码区分。')
-  }, args => readWorkbench(service, 'asp_workbench_open_node', 'openNode', args));
-  register('asp_workbench_query_templates', '按单据和 PC 页面类型查询企业级模板。支持模板 ID、名称和交易类型筛选，通过 run_get 读取候选。', {
-    ...workbenchRound, documentName: text.optional(), documentPath: z.array(text).nonempty().optional(),
-    pageType: text.optional(), templateId: text.optional(), templateName: text.optional(), transactionType: text.optional(),
-    limit: z.number().int().min(1).max(50).optional().describe('最多返回多少条模板定位信息，默认 10 条。')
-  }, args => readWorkbench(service, 'asp_workbench_query_templates', 'queryTemplates', args));
-  register('asp_workbench_query_general_applications', '按完整单号查询 ASP UAT 通用申请单。通过 run_get 读取匹配结果和查询完整性。', {
-    ...workbenchRound, billCode: text.describe('通用申请单的完整单据编号。')
-  }, args => readWorkbench(service, 'asp_workbench_query_general_applications', 'queryGeneralApplications', args, billQueryScript));
-  register('asp_ui_template_update_field', '读写 ASP UAT 的 PC 模板字段。changes={} 读取，changes.properties 设置属性，changes.formula 设置公式。返回候选或保存后的回读结果。', {
-    requestId: text, domain_tag: domainTag, templateId: text.optional(), templateName: text.optional(), transactionType: text.optional(),
-    documentName: text.optional().describe('工作台 UI 模板树中的单据名称。默认通用报销单。'),
-    documentPath: z.array(text).nonempty().optional().describe('从业务域到单据名称的完整目录路径，用于区分同名单据。'),
-    pageType: text.optional().describe('工作台选定单据下的 PC 页面类型名称。省略时使用该单据的默认页面。'),
-    designerUrl: z.string().url().optional(), field: text,
-    fieldScope: z.enum(['header', 'detail']).optional().describe('header 表头，detail 明细列。默认表头。'),
-    detailEntity: text.optional().describe('候选明细表的实体编码，提供后按明细定位。'),
-    fieldId: text.optional().describe('候选中的持久字段 ID，优先用于区分同一实体内的同名字段。'),
-    fieldNid: text.optional().describe('设计器节点 ID。缺少持久字段 ID 时，可用稳定的节点 ID 区分同名字段。'),
-    changes: z.object({
-      required: z.boolean().optional(), visible: z.boolean().optional(), editable: z.boolean().optional(),
-      caption: text.optional(), formula: formula.optional().describe('计算公式表达式或带 display 的对象。null 清空公式。'),
-      properties: z.record(z.unknown()).optional().describe('键为该字段的属性编码或面板上的精确名称，值按设计器元数据填写。下拉选项使用其 value。')
-    }).strict()
-  }, args => updateTemplateField(service, args));
-  register('asp_ui_template_verify_batch', '在原 run 中按 targets 逐字段回读已保存的模板，返回期望值、实际值和验收观察引用。支持 verifiedTargets 和 allSelectedFieldsMatch 条件。', {
-    ...idempotent, targets: z.array(batchTarget).nonempty()
-  }, args => verifyTemplateBatch(service, args));
+  if (!yoncode) {
+    register('asp_workbench_open_node', '按工作台服务名打开 ASP UAT 节点；同名节点可指定 nodeCode。返回执行 ID，通过 run_get 读取结果。', {
+      ...workbenchRound, nodeName: text.describe('工作台中的精确服务名称，例如 UI模板。'),
+      nodeCode: text.optional().describe('同名目录节点可用候选中的服务编码区分。')
+    }, args => readWorkbench(service, 'asp_workbench_open_node', 'openNode', args));
+    register('asp_workbench_query_templates', '按单据和 PC 页面类型查询企业级模板。支持模板 ID、名称和交易类型筛选，通过 run_get 读取候选。', {
+      ...workbenchRound, documentName: text.optional(), documentPath: z.array(text).nonempty().optional(),
+      pageType: text.optional(), templateId: text.optional(), templateName: text.optional(), transactionType: text.optional(),
+      limit: z.number().int().min(1).max(50).optional().describe('最多返回多少条模板定位信息，默认 10 条。')
+    }, args => readWorkbench(service, 'asp_workbench_query_templates', 'queryTemplates', args));
+    register('asp_workbench_query_general_applications', '按完整单号查询 ASP UAT 通用申请单。通过 run_get 读取匹配结果和查询完整性。', {
+      ...workbenchRound, billCode: text.describe('通用申请单的完整单据编号。')
+    }, args => readWorkbench(service, 'asp_workbench_query_general_applications', 'queryGeneralApplications', args, billQueryScript));
+    register('asp_ui_template_update_field', '读写 ASP UAT 的 PC 模板字段。changes={} 读取，changes.properties 设置属性，changes.formula 设置公式。返回候选或保存后的回读结果。', {
+      requestId: text, domain_tag: domainTag, templateId: text.optional(), templateName: text.optional(), transactionType: text.optional(),
+      documentName: text.optional().describe('工作台 UI 模板树中的单据名称。默认通用报销单。'),
+      documentPath: z.array(text).nonempty().optional().describe('从业务域到单据名称的完整目录路径，用于区分同名单据。'),
+      pageType: text.optional().describe('工作台选定单据下的 PC 页面类型名称。省略时使用该单据的默认页面。'),
+      designerUrl: z.string().url().optional(), field: text,
+      fieldScope: z.enum(['header', 'detail']).optional().describe('header 表头，detail 明细列。默认表头。'),
+      detailEntity: text.optional().describe('候选明细表的实体编码，提供后按明细定位。'),
+      fieldId: text.optional().describe('候选中的持久字段 ID，优先用于区分同一实体内的同名字段。'),
+      fieldNid: text.optional().describe('设计器节点 ID。缺少持久字段 ID 时，可用稳定的节点 ID 区分同名字段。'),
+      changes: z.object({
+        required: z.boolean().optional(), visible: z.boolean().optional(), editable: z.boolean().optional(),
+        caption: text.optional(), formula: formula.optional().describe('计算公式表达式或带 display 的对象。null 清空公式。'),
+        properties: z.record(z.unknown()).optional().describe('键为该字段的属性编码或面板上的精确名称，值按设计器元数据填写。下拉选项使用其 value。')
+      }).strict()
+    }, args => updateTemplateField(service, args));
+    register('asp_ui_template_verify_batch', '在原 run 中按 targets 逐字段回读已保存的模板，返回期望值、实际值和验收观察引用。支持 verifiedTargets 和 allSelectedFieldsMatch 条件。', {
+      ...idempotent, targets: z.array(batchTarget).nonempty()
+    }, args => verifyTemplateBatch(service, args));
+  }
   register('run_begin', '登记唯一 requestId、目标 goal、url、验收 criteria 和已知 domain_tag。只查入口用 criteria: []，在 goal 保留“只查入口”；如返回 catalogLookup，按它查一次目录。复核已有 run 不要重新登记。', {
+    catalog: z.literal('fields').optional().describe('只读：登记时同时返回完整字段目录。'),
+    designQuery: z.string().trim().min(1).optional().describe('只读：登记时同时返回带出处的设计资料。'),
     requestId: text, goal: text, url: z.string().url(), context: browserContext.optional(), criteria: z.array(criterion).max(30), recipeIds: z.array(text).optional(),
+    ...(yoncode ? { continueFromRunId: text.optional().describe('YonCode only. Continue a previous run in its retained Ego space in the same application.') } : {}),
     domain_tag: domainTag, improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
-  }, args => {
+  }, async ({ catalog: group, designQuery, ...args }) => {
+    if ((group || designQuery) && (args.criteria.length || (group && designQuery))) {
+      throw Object.assign(new Error('Choose one read-only lookup with criteria: [].'), { code: 'INVALID_ARGUMENT' });
+    }
     const run = service.begin(args);
+    if (group || designQuery) {
+      const edition = run.domain_tag;
+      if (!supportsYonbuilder(edition)) return run;
+      const lookupResult = group ? await catalog.read({ runId: run.runId, action: 'fields' }) :
+        await catalog.read({ runId: run.runId, action: 'designer', operation: 'yonbuilder_design_knowledge', args: { query: designQuery } });
+      return { runId: run.runId, edition, lookupResult };
+    }
     const lookup = catalogLookup(run);
     if (!lookup) return run;
     return { catalogLookup: lookup, ...run, scriptCache: { ...run.scriptCache, productDiscovery: lookup } };
   });
-  catalog.expose('yonbuilder_interaction_rule', 'Read a rule, capture one successful unchanged save in page memory, rename with readback, or release the capture. Use the same designer document for all rounds.', {
+  if (yoncode) {
+    catalog.add('yonbuilder_interaction_rule_get', 'Read one saved interaction rule by exact template, bill, domain and code on the current designer origin.', {
+      ...idempotent, pageLabel: text.optional(), templateId: z.string().regex(/^\d+$/), billNo: text, ownDomain: text, ruleCode: text
+    }, ({ templateId, billNo, ownDomain, ruleCode, ...round }) => service.browserRun({
+      ...round, purpose: 'observe', args: { templateId, billNo, ownDomain, ruleCode },
+      code: `return await page.evaluate(async ({ templateId, billNo, ownDomain, ruleCode }) => {
+        if (!location.pathname.startsWith('/iuap-yonbuilder-designer/')) throw new Error('Expected designer page');
+        const params = new URLSearchParams({ templateId, billNo, ownDomain, caseType: '', pageSize: '1000', pageNumber: '0' });
+        const response = await fetch('/iuap-yonbuilder-designer/iuap-front/hpabillstaterule/new/listRules?' + params, { cache: 'no-store' });
+        const body = await response.json();
+        if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.rules)) throw new Error('Interaction rule query failed');
+        if (body.data.count > body.data.rules.length) throw new Error('Incomplete interaction rule list');
+        const matches = body.data.rules.filter(rule => rule.code === ruleCode && String(rule.templateId) === templateId && rule.billNo === billNo);
+        if (matches.length !== 1) throw new Error('Expected one matching rule, got ' + matches.length);
+        return matches[0];
+      }, input);`
+    }));
+  }
+  registerProduct('yonbuilder_interaction_rule', 'Read a rule, capture one successful unchanged save in page memory, rename with readback, or release the capture. Use the same designer document for all rounds.', {
     ...idempotent, pageLabel: text.optional(), operation: z.enum(['read', 'capture', 'rename', 'release']),
     templateId: text, billNo: text, ownDomain: text, ruleCode: text,
     expectedName: text.optional().describe('Current rule name, required for capture and rename.'),
@@ -187,7 +225,8 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   register('run_get', 'Read saved run results without replaying. For several rounds of one run or its prior acceptance, omit executionId and request view:"status" for results, observation IDs, outcome and sealed readbacks together. If these fields answer the question, reply without re-reading individual rounds. Omit view for full history; evidence_query is for missing or requested event details.', {
     runId: text, executionId: text.optional(), view: z.literal('status').optional(), ...pagination
   }, args => service.get(args));
-  register('run_finish', 'Close a run with its outcome and criterion-to-observation references. Success requires matching independent readbacks after the last write. For unknown, partialHandoff records the primary reason, remaining work and observed steps.', {
+  register('run_finish', 'Close a run with its outcome and criterion-to-observation references. Success requires matching independent readbacks after the last write. For unknown, partialHandoff records the primary reason, remaining work and observed steps.' +
+    (yoncode ? ' In YonCode, the Ego space is retained for 30 seconds after the session ends.' : ''), {
     ...idempotent, outcome: z.enum(['succeeded', 'failed', 'unknown', 'cancelled']),
     partialHandoff: partialHandoff.optional(),
     verification: z.array(z.object({ criterionId: text, observationId: text })).default([]),
@@ -214,8 +253,9 @@ async function main() {
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--data-dir' && args[i + 1]) options.dataDir = args[++i];
     else if (args[i] === '--tools' && args[i + 1]) toolset = args[++i];
+    else if (args[i] === '--yoncode') options.yoncodeCleanup = true;
     else if (args[i] === '--help' || args[i] === '-h') {
-      process.stdout.write(`Usage: node src/mcp.js [--data-dir ABSOLUTE_DIRECTORY] [--tools all|execution|review]\nRequires Node ${packageInfo.engines.node}. Browser execution requires ego-browser. Transport: MCP stdio.\n`);
+      process.stdout.write(`Usage: node src/mcp.js [--data-dir ABSOLUTE_DIRECTORY] [--tools all|execution|review] [--yoncode]\nRequires Node ${packageInfo.engines.node}. Browser execution requires ego-browser. Transport: MCP stdio.\n`);
       return;
     } else throw new Error(`Unknown argument: ${args[i]}`);
   }
@@ -223,6 +263,7 @@ async function main() {
   const server = createMcpServer(service, toolset);
   const transport = new StdioServerTransport();
   server.onclose = () => service.close();
+  if (options.yoncodeCleanup) process.stdin.once('end', () => service.close());
   await server.connect(transport);
 }
 

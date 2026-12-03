@@ -10,6 +10,19 @@ const { Memory } = require('../src/memory');
 
 function directory(prefix) { return fs.mkdtempSync(path.join(os.tmpdir(), prefix)); }
 
+test('run history reads only matching executions in sequence and stable id order', t => {
+  const dir = directory('browser-ai-run-history-');
+  const store = new Store(dir);
+  t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  for (const [kind, id, runId, sequence] of [
+    ['execution', 'z', 'target', 1], ['execution', 'a', 'target', 2],
+    ['execution', 'b', 'target', 1], ['execution', 'other', 'other', 1],
+    ['observation', 'observation', 'target', 1]
+  ]) store.put(kind, id, { id, runId, sequence, result: id });
+  assert.deepEqual(store.executionsForRun('target'), ['b', 'z', 'a'].map(id => store.get('execution', id)));
+  assert.deepEqual(store.executionsForRun('missing'), []);
+});
+
 test('legacy memory, active runs, recordings and workflows import once with provenance and resolvable references', () => {
   const legacy = directory('browser-ai-legacy-');
   const target = directory('browser-ai-import-');

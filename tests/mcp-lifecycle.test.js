@@ -104,13 +104,26 @@ test('main-mode designer catalog and specialist routing use the active run witho
     assert.equal(directory.example, `product_tools(${JSON.stringify(lookup.catalogLookup.arguments)})`);
     assert.ok(directory.catalogAnswer.includes(directory.example));
     assert.match(directory.next, /已找到所需操作时，直接答复/);
+    assert.equal(lookup.lookupResult, undefined);
     if (action === 'designer') {
+      assert.equal(directory.scope, '离线 operation 契约');
+      assert.match(directory.pageActions, /未观察页面/);
       const native = directory.operations.find(op => op.operation === 'yonbuilder_designer_action');
       assert.deepEqual(native.inputSchema.required, ['runId', 'requestId']);
       assert.deepEqual(native.inputSchema.properties.payload.default, {});
       assert.match(directory.catalogAnswer, /yonbuilder_designer_action：必填 runId、requestId/);
     }
   }
+  const explicit = await call('run_begin', { requestId: 'inline-group', goal: '目录', criteria: [],
+    url: 'https://edition.example.test', domain_tag: '超级版和旗舰版', catalog: 'fields' });
+  const full = await call('product_tools', { runId: explicit.runId, action: 'fields' });
+  assert.deepEqual(explicit.lookupResult, full);
+  const mixed = await call('run_begin', { requestId: 'mixed', goal: '目录', criteria: [],
+    url: 'https://edition.example.test', catalog: 'fields', designQuery: 'PC 表格' });
+  assert.equal(mixed.code, 'INVALID_ARGUMENT');
+  const unsupported = await call('run_begin', { requestId: 'unsupported', goal: '目录', criteria: [],
+    url: 'https://edition.example.test', catalog: 'fields' });
+  assert.equal(unsupported.lookupResult, undefined);
   const notCatalog = await call('run_begin', { requestId: 'write', goal: '修改字段，先查入口',
     url: 'https://edition.example.test/app', criteria: [{ id: 'required', path: 'required', equals: true }] });
   assert.equal(notCatalog.catalogLookup, undefined);
