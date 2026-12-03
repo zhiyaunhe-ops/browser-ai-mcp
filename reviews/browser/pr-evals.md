@@ -85,6 +85,10 @@
 
 兼容性依据：[桌面收尾 #22](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/22)、[证据检索 #25](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/25)、[原有直连入口 #26](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/26) 和[显式紧凑回读 #28](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/28)。不带 `--yoncode` 的既有调用保留原工具目录。这组对照验证工具契约及已存证据，不测模型耗时或页面写入。
 
+## 2026-12-03 · 评审与工作流评估共用一个 skill
+
+`mcp-evaluation` 同时支持单次结果复核和工作流比较。发布候选的独立客户端回归覆盖了执行交接、用原回执提交结论、重复提交和读取评审结果；过期交接键被拒绝。Skill 格式与文档链接检查通过。这里验收的是入口迁移，不据此推断模型表现或耗时。
+
 ## Related documents
 
 - [评审操作](../../references/browser-eval.md)

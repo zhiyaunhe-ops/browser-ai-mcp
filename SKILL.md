@@ -34,9 +34,8 @@ description: 用 YonBuilder 查询业务元数据和数据库结构，用 browse
 
 ## Related documents
 
-- [通用工具工作流提效准则](skills/mcp-evaluation/SKILL.md) · [YonCode 回归题与每日复核](references/mcp-evaluation.md)
+- [评估入口：复核结果或比较改法](skills/mcp-evaluation/SKILL.md) · [YonCode 回归题与每日复核](references/mcp-evaluation.md)
 - [浏览器工具、字段操作与批量验收](references/browser-workflows.md)
-- [交接后的独立评审](skills/browser-ai-review/SKILL.md)
 - [安装](install.md) · [项目说明](README.md)
 
 ## 分步验收

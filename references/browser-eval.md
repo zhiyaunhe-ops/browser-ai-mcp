@@ -1,5 +1,7 @@
 # 浏览器评估与改进
 
+评估入口是 [`mcp-evaluation`](../skills/mcp-evaluation/SKILL.md)。已知运行需要提交独立结论时，先看[评审操作指南](../skills/mcp-evaluation/references/browser-ai-review.md)；本文列出协议参数、历史取证及后续改进的具体用法。
+
 独立启动评审 MCP 用 `node src/mcp.js --tools review --data-dir <运行数据目录>`。执行端可用 `--tools execution`；两端指定同一数据目录即可读取原运行及交接。默认启动只提供执行工具；需要旧版完整工具集时显式传入 `--tools all`。评审入口提供评估、改进跟踪和证据查询工具。
 
 ### 执行模型和评估模型交接
