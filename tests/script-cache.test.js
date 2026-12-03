@@ -49,6 +49,9 @@ function makeStore() {
       const prefix = `${kind}:`;
       return [...data.entries()].filter(([key]) => key.startsWith(prefix)).map(([, value]) => value);
     },
+    executionsForRun(runId) {
+      return this.list('execution').filter(e => e.runId === runId).sort((a, b) => a.sequence - b.sequence);
+    },
     transaction(fn) { return fn(); },
     append(record) {
       const saved = { ...record, cursor: records.length + 1 };

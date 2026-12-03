@@ -11,6 +11,8 @@ description: 按用友产品版本和业务域查找流程或工具，执行页�
 2. **用业务域、对象和动作找流程。** 把三者写进 `goal`，例如「供应商管理：查看供应商-集团的导入入口」或「费用管理：核对报销单表头金额」。先看 `run_begin.scriptCache.matches`。任务中途换域或换动作，在同一 run 用 `script_find`，将本步业务意图填入 `intent`。只查目录时可传 `criteria: []`；实际执行业务时登记独立验收条件。
 3. **按动作找工具。** 没有适用流程且需要 YonBuilder 操作时，用 `product_tools` 传当前 `runId` 和 `action`。例如，查费用管理的模板字段选 `fields`，定位供应商业务对象选 `metadata`。页面操作选 `page`，交互规则选 `rule`，平台命令选 `cli`。从返回清单选 `operation`，按其参数结构在同一入口调用。
 
+只问入口时引用目录的操作名、必填参数和示例，不调用具体操作。只查已有验收时，用已有 runId 调用 `run_get(view:"status")` 取回观察与最终引用；不传 view 仍返回完整历史。查询设计资料可用 designer 组的 `yonbuilder_design_knowledge`，引用命中项的版本和文档 ID。离线目录不能证明当前页面已注册哪些动作。
+
 ## 页面操作与验收
 
 1. 用 `run_begin` 登记目标、URL 和可独立读取的验收条件。有原始会话标识时填入 `sessionSource`。
@@ -30,6 +32,8 @@ Windows 上遇到命名服务连接失败、需要隔离登录态，或升级后
 核对单据详情表头总金额时，按本步意图查找表头金额流程并传入预期单号。
 
 ## Related documents
+
+- [工作流提效与模型升级后的复核](../mcp-evaluation/SKILL.md)
 
 - [YonBuilder 页面与业务查询入口](references/yonbuilder.md)
 

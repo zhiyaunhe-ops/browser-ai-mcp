@@ -120,6 +120,12 @@ ego lite 随桌面应用独立更新，更新后用 `ego-browser skill` 阅读�
 
 - [功能概览与使用入口](README.md)
 
+## 在登记时读取字段目录或设计资料
+
+已知 YonBuilder 产品版本、只查不执行时，照常向 `run_begin` 提供 `requestId`、`goal`、`url`、`domain_tag` 和 `criteria: []`。需要字段目录就加 `catalog: "fields"`；需要设计资料就加 `designQuery: "PC 表格 纵向合并"`。两者选一。返回的 `lookupResult` 是目录或带出处的检索结果，不需要重复调用；字段目录与单独调用 `product_tools({runId, action:"fields"})` 相同，保留可引用的目录示例、必填参数和完整 schema。
+
+仅枚举离线设计器目录仍使用 `product_tools({runId, action:"designer"})`。读取实际页面注册的动作是另一项操作，必须打开并获授权的设计器。核对历史结果仍直接使用 `run_get`。
+
 ## 本地设计知识
 
 用 Python 和 PyYAML 运行 `python scripts/import-luban-design.py <luban-docs-版本目录>`，从本机导出的 inventory.json、knowledge-index.yaml 和对应 YAML 安装设计资料。数据保存在本地 .runtime 目录。使用 product_tools 的 designer 分组调用`yonbuilder_design_knowledge`：传 query 搜组件与行为，优先使用命中项的 property 或 excerpt；需要更多上下文才按 id 读全文；已知组件可同时传 id 和 property 查单项属性。

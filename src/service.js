@@ -433,7 +433,7 @@ class BrowserService {
     this.record(previous, cleanup.executionId, 'incident', { type: 'space-continuation', runId: run.runId });
   }
 
-  executions(runId) { return this.store.list('execution').filter(e => e.runId === runId).sort((a, b) => a.sequence - b.sequence); }
+  executions(runId) { return this.store.executionsForRun(runId); }
   async refresh(runId) {
     const executions = this.executions(runId);
     for (const execution of executions) {
@@ -684,6 +684,13 @@ class BrowserService {
     const { code, args, result, pageMemoRead, ...view } = execution;
     return { ...view, result: small(result), resultArtifact: path.join(execution.directory, 'result.json') };
   }
+  executionStatus(execution) {
+    const { purpose, sequence, pageLabel, spaceId, result, observationId, error, recovery,
+      pageMemos, networkCapture, programWarnings, directory } = execution;
+    return { ...executionReference(execution), purpose, sequence, pageLabel, spaceId, result: small(result),
+      observationId, error, recovery, pageMemos, networkCapture, programWarnings,
+      resultArtifact: path.join(directory, 'result.json') };
+  }
   recalledForEdition(run) {
     return run.recalledMemory?.domain_tag === run.domain_tag ? run.recalledMemory : undefined;
   }
@@ -702,11 +709,28 @@ class BrowserService {
       executions = executions.filter(e => e.executionId === args.executionId);
       if (!executions.length) throw problem('EXECUTION_NOT_FOUND', 'Execution does not belong to this run');
     } else executions = executions.slice(-(args.limit || 30));
+    const readbacks = run.feedback ? { readbacks: this.criterionReadbacks(run) } : {};
+    if (args.view === 'status') {
+      let evidence;
+      if (args.cursor !== undefined) {
+        const { records, nextCursor, hasMore } = this.store.query({
+          runId: run.runId, executionId: args.executionId, after: args.cursor, limit: args.limit || 30
+        });
+        evidence = { nextCursor, hasMore, refs: records.map(({ recordId, executionId, kind, cursor }) =>
+          ({ recordId, executionId, kind, cursor })) };
+      }
+      const completeReadback = executionCount === executions.length && !args.executionId && run.outcome === 'succeeded' &&
+        readbacks.readbacks?.length && readbacks.readbacks.every(ref => ref.afterLastWrite && ref.matchesExpected);
+      return { runId: run.runId, state: run.state, ...edition(run.domain_tag), spaceId: run.spaceId,
+        outcome: run.outcome, reviewState: this.reviewState(run), executionCount, acceptanceProgress: progress, ...readbacks,
+        executions: executions.map(e => this.executionStatus(e)), ...(evidence ? { evidence } : {}),
+        ...(completeReadback ? { next: '已有全部轮次结果、观察 ID 和最终验收引用；如果这些字段已回答本题，直接答复，不再逐轮查询。' } : {}) };
+    }
     const records = this.store.query({ runId: run.runId, after: args.cursor || 0, limit: args.limit || 30 });
     const { finishArguments, recalledMemory, ...publicRun } = run;
     return this.scriptResponse(run, { ...publicRun, recalledMemory: this.recalledForEdition(run),
       reviewState: this.reviewState(run), executionCount, acceptanceProgress: progress, executions: executions.map(e => this.executionView(e)),
-      ...(run.feedback ? { readbacks: this.criterionReadbacks(run) } : {}),
+      ...readbacks,
       ...records, records: records.records.map(r => ({ ...edition(run.domain_tag), ...r, payload: small(r.payload) })),
       gaps: this.gaps(run.runId, args.executionId) });
   }

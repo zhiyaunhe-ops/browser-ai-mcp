@@ -8,7 +8,9 @@ const { partialHandoff } = require('./partial-handoff');
 const { createService } = require('./service');
 const { registerEvaluationTools, reviewMemorySchema, sessionSource } = require('./review');
 const { link: improvementLink } = require('./review/improvements');
-const { productCatalog } = require('./product-catalog');
+const { productCatalog, catalogLookup, supportsYonbuilder } = require('./product-catalog');
+const { designerAction } = require('./designer-action');
+const { designKnowledge } = require('./design-knowledge');
 const { interactionRule } = require('./interaction-rule');
 const packageInfo = require('../package.json');
 
@@ -59,16 +61,53 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   if (toolset !== 'execution') registerEvaluationTools(register, service);
   if (toolset === 'review') return server;
   const catalog = productCatalog(register, service, toolset);
-  catalog.add('yonbuilder_design_knowledge', '离线查询页面类型、组件用法及属性。query 返回匹配属性或指南摘录；需要上下文时用 id 读原文，另传 property 只取一个属性。既有字段的脚本联动不必先查。', {
+  catalog.add('yonbuilder_design_knowledge', '按组件和问题检索本地设计资料。命中属性已回答问题就引用版本和文档 ID。defaultSource:"none" 表示资料未给静态默认值，不能据此判断未配置时的运行时行为。', {
     query: z.string().trim().min(1).optional(), id: text.optional(), property: text.optional(),
     offset: z.number().int().nonnegative().optional()
-  }, require('./design-knowledge').designKnowledge);
+  }, async args => {
+    const result = await designKnowledge(args);
+    const hit = result.matches?.[0];
+    const property = hit?.property ?? result.property;
+    return { ...result,
+      ...(property?.defaultSource === 'none' ? { defaultEvidence: {
+        documentId: hit?.id ?? result.id, property: property.name, staticDefault: '本条资料没有静态默认值',
+        whenOmitted: '未记载。给出的启用值只说明设置该值时的效果；不能得出“不配置就关闭”或“必须显式设置才生效”。'
+      } } : {}),
+      ...(hit?.property && hit.sourceFile ? {
+        next: '命中属性可直接引用：版本见 version，文档见该项 id。若已覆盖所问，答复即结束。'
+      } : {}) };
+  });
   require('./yonbuilder').registerYonbuilder(catalog.add, service);
-  register('run_begin', 'Create a run with a goal, URL and observable criteria. Returns runId, matching procedures and script briefings.', {
+  catalog.add('yonbuilder_designer_action', '查询页面已注册的 ai.* 动作及参数：外层 runId，args 传新的唯一 requestId，省略内层 action。pageLabel 可选；执行动作才传 action，payload 默认为 {}。此 operation 即便只枚举也会运行浏览器轮次，需要已打开且获授权的设计器。只查入口时给目录示例即可。', {
+    ...idempotent, pageLabel: text.optional(), action: z.string().regex(/^ai\.[A-Za-z0-9_.]+$/).optional(),
+    payload: z.record(z.unknown()).default({})
+  }, ({ action, payload, ...round }) => service.browserRun({
+    ...round, purpose: !action || action === 'ai.page.info' ? 'observe' : 'execute', args: { action, payload },
+    code: `return await page.evaluate(${designerAction.toString()}, input);`
+  }));
+
+  register('run_begin', '登记唯一 requestId、目标 goal、url、验收 criteria 和已知 domain_tag。只查入口用 criteria: []，在 goal 保留“只查入口”；如返回 catalogLookup，按它查一次目录。复核已有 run 不要重新登记。', {
+    catalog: z.literal('fields').optional().describe('只读：登记时同时返回完整字段目录。'),
+    designQuery: z.string().trim().min(1).optional().describe('只读：登记时同时返回带出处的设计资料。'),
     requestId: text, goal: text, url: z.string().url(), context: browserContext.optional(), criteria: z.array(criterion).max(30), recipeIds: z.array(text).optional(),
     continueFromRunId: text.optional().describe('YonCode only. Explicitly continue a previous run on its still-retained Ego space in the same application.'),
     domain_tag: domainTag, improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
-  }, args => service.begin(args));
+  }, async ({ catalog: group, designQuery, ...args }) => {
+    if ((group || designQuery) && (args.criteria.length || (group && designQuery))) {
+      throw Object.assign(new Error('Choose one read-only lookup with criteria: [].'), { code: 'INVALID_ARGUMENT' });
+    }
+    const run = service.begin(args);
+    if (group || designQuery) {
+      const edition = run.domain_tag;
+      if (!supportsYonbuilder(edition)) return run;
+      const lookupResult = group ? await catalog.read({ runId: run.runId, action: 'fields' }) :
+        await catalog.read({ runId: run.runId, action: 'designer', operation: 'yonbuilder_design_knowledge', args: { query: designQuery } });
+      return { runId: run.runId, edition, lookupResult };
+    }
+    const lookup = catalogLookup(run);
+    if (!lookup) return run;
+    return { catalogLookup: lookup, ...run, scriptCache: { ...run.scriptCache, productDiscovery: lookup } };
+  });
   catalog.add('yonbuilder_interaction_rule', 'Read a rule, capture one successful unchanged save in page memory, rename with readback, or release the capture. Use the same designer document for all rounds.', {
     ...idempotent, pageLabel: text.optional(), operation: z.enum(['read', 'capture', 'rename', 'release']),
     templateId: text, billNo: text, ownDomain: text, ruleCode: text,
@@ -103,8 +142,8 @@ function createMcpServer(service = createService(), toolset = 'execution') {
     resumeAfterUserAction: z.boolean().optional(), memo: z.boolean().optional(),
     resolutions: z.array(z.object({ executionId: text, observationId: text, note: text })).optional()
   }, args => service.browserRun(args));
-  register('run_get', 'Read durable run and execution state without replaying commands. Query the executionId returned by the round or in blockingExecutions. Also reconciles completed result files.', {
-    runId: text, executionId: text.optional(), ...pagination
+  register('run_get', 'Read saved run results without replaying. For several rounds of one run or its prior acceptance, omit executionId and request view:"status" for results, observation IDs, outcome and sealed readbacks together. If these fields answer the question, reply without re-reading individual rounds. Omit view for full history; evidence_query is for missing or requested event details.', {
+    runId: text, executionId: text.optional(), view: z.literal('status').optional(), ...pagination
   }, args => service.get(args));
   register('run_finish', 'Close a run with its outcome and criterion-to-observation references. Success requires matching independent readbacks after the last write. For unknown, partialHandoff records remaining work. In YonCode, deferred cleanup starts its 30-second grace period when the session ends. A follow-on run can continue from this runId.', {
     ...idempotent, outcome: z.enum(['succeeded', 'failed', 'unknown', 'cancelled']),
