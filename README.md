@@ -6,7 +6,7 @@
 
 1. 安装 ego lite 和受支持的 Node.js 版本。
 2. 克隆仓库，在仓库根目录运行 `npm ci`。
-3. 在 MCP 客户端配置 `node <仓库绝对路径>/src/mcp.js`。平台配置和首次验证见[安装指南](install.md)。
+3. 在 YonCode 桌面配置 `node <仓库绝对路径>/src/mcp.js --tools execution --yoncode`；其他客户端可照常使用 `node <仓库绝对路径>/src/mcp.js`。平台配置和首次验证见[安装指南](install.md)。
 
 ## 开发
 

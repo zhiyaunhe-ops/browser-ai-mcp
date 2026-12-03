@@ -1,0 +1,231 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { spawn } = require('node:child_process');
+const { createServer } = require('node:http');
+const { once } = require('node:events');
+const { setTimeout: delay } = require('node:timers/promises');
+const { createService } = require('../src/service');
+const { EgoAdapter } = require('../src/ego');
+const { CLEANUP_GRACE_MS } = require('../src/yoncode-space-cleanup');
+
+function fixture(t) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'yoncode-space-'));
+  const services = [];
+  const scheduled = [];
+  const closedSpaces = [];
+  let now = 1000000;
+  t.after(() => {
+    for (const service of services) service.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  return {
+    dataDir, scheduled, closedSpaces, advance: ms => { now += ms; }, now: () => now,
+    open(yoncodeCleanup = true) {
+      const service = createService({
+        dataDir, yoncodeCleanup, clock: () => now, waitMs: 100,
+        startCleanupWorker: (_, runId) => { scheduled.push(runId); return process.pid; },
+        egoAdapter: {
+          run: async () => ({ state: 'succeeded', spaceId: 41, result: { ready: true }, executionStopped: true }),
+          finish: async cleanup => {
+            closedSpaces.push(cleanup.spaceId);
+            return { state: 'succeeded', executionStopped: true, finishDispatched: true };
+          }
+        }
+      });
+      services.push(service);
+      return service;
+    }
+  };
+}
+
+async function start(service) {
+  const { runId } = service.begin({
+    requestId: 'begin', goal: 'Read', url: 'https://example.test/',
+    criteria: [{ id: 'ready', path: 'ready', equals: true }]
+  });
+  const read = await service.browserRun({
+    runId, requestId: 'read', purpose: 'observe', code: 'return { ready: true };'
+  });
+  return { runId, requestId: 'finish', outcome: 'succeeded',
+    verification: [{ criterionId: 'ready', observationId: read.observationId }] };
+}
+
+test('YonCode starts a 30-second deadline at session end and cleans once across processes', async t => {
+  const f = fixture(t);
+  const original = f.open();
+  const request = await start(original);
+  const result = await original.finish(request);
+  assert.equal(result.state, 'completed');
+  assert.equal(result.cleanup.state, 'deferred');
+  assert.equal(result.cleanup.dueAt, null);
+  await original.finish(request);
+  const unrelated = f.open();
+  const independent = unrelated.begin({ requestId: 'unrelated', goal: 'Another task',
+    url: 'https://example.test/', criteria: [] });
+  assert.equal(independent.spaceId, null);
+  const firstWorker = f.open(false);
+  const secondWorker = f.open(false);
+  f.advance(600000);
+  await firstWorker.flushDeferredCleanup(request.runId);
+  assert.deepEqual(f.closedSpaces, []);
+  original.close();
+  assert.equal(firstWorker.run(request.runId).cleanup.dueAt, null);
+  firstWorker.updateCleanupDeadline(request.runId, { attemptId: 'active', endedAt: null });
+  f.advance(45_000);
+  await firstWorker.flushDeferredCleanup(request.runId);
+  assert.deepEqual(f.closedSpaces, []);
+  // Even a replacement worker that cannot reach Kanban must preserve the linked space.
+  assert.equal(secondWorker.run(request.runId).cleanup.attemptId, 'active');
+  for (const handoff of [null, { unmatched: true }]) {
+    assert.equal(secondWorker.updateCleanupDeadline(request.runId, handoff).dueAt, null);
+  }
+  assert.equal(firstWorker.updateCleanupDeadline(request.runId, { attemptId: 'active', endedAt: f.now() }).dueAt,
+    f.now() + 30_000);
+  f.advance(CLEANUP_GRACE_MS - 1);
+  await firstWorker.flushDeferredCleanup(request.runId);
+  assert.deepEqual(f.closedSpaces, []);
+  f.advance(1);
+  assert.throws(() => unrelated.begin({ requestId: 'past-deadline', goal: 'Continue',
+    continueFromRunId: request.runId, url: 'https://example.test/', criteria: [] }), { code: 'SPACE_UNAVAILABLE' });
+  await Promise.all([firstWorker.flushDeferredCleanup(request.runId), secondWorker.flushDeferredCleanup(request.runId)]);
+  assert.deepEqual(f.closedSpaces, [41]);
+  assert.deepEqual(f.scheduled, [request.runId]);
+  assert.equal(secondWorker.run(request.runId).cleanup.state, 'succeeded');
+});
+
+test('a follow-on run claims the space atomically and a second claimant is refused', async t => {
+  const f = fixture(t);
+  const original = f.open();
+  const request = await start(original);
+  await original.finish(request);
+  original.close();
+
+  const next = f.open();
+  const args = { requestId: 'claim', continueFromRunId: request.runId, goal: 'Continue',
+    url: 'https://example.test/next', criteria: [] };
+  assert.throws(() => next.begin({ ...args, url: 'https://other.test/' }), { code: 'SPACE_SCOPE_MISMATCH' });
+  const successor = next.begin(args);
+  assert.equal(successor.spaceId, 41);
+  assert.equal(successor.continuedFromRunId, request.runId);
+  assert.equal(next.begin(args).runId, successor.runId);
+  assert.throws(() => next.begin({ ...args, requestId: 'claim-again' }), { code: 'SPACE_UNAVAILABLE' });
+  f.advance(CLEANUP_GRACE_MS);
+  await next.flushDeferredCleanup(request.runId);
+  assert.deepEqual(f.closedSpaces, []);
+  assert.equal(next.run(request.runId).cleanup.continuedByRunId, successor.runId);
+  assert.equal(next.run(request.runId).state, 'completed');
+});
+
+test('a quiet run without handoff is parked on graceful disconnect without inventing a business outcome', async t => {
+  const f = fixture(t);
+  const original = f.open();
+  const { runId } = await start(original);
+  original.close();
+  const worker = f.open(false);
+  assert.equal(worker.run(runId).cleanup.state, 'deferred');
+  const disconnectedAt = f.now();
+  f.advance(1000);
+  assert.equal(worker.updateCleanupDeadline(runId, { unmatched: true }).dueAt, disconnectedAt + CLEANUP_GRACE_MS);
+  f.advance(CLEANUP_GRACE_MS);
+  await worker.flushDeferredCleanup(runId);
+  const run = worker.run(runId);
+  assert.equal(run.state, 'needs_verification');
+  assert.equal(run.cleanup.state, 'succeeded');
+  assert.equal(run.feedback, undefined);
+});
+
+test('a real worker follows the linked attempt across a disconnect until Kanban reports completion', async t => {
+  const f = fixture(t);
+  const service = f.open();
+  const request = await start(service);
+  await service.finish(request);
+  const run = service.run(request.runId);
+  const doneAt = Date.now();
+  const stamp = new Date(doneAt).toISOString();
+  const attempt = { id: 'attempt', status: 'RUNNING', createdAt: stamp, updatedAt: stamp };
+  // Keep the fixture timestamps ordered so the child can find the exact handoff.
+  run.createdAt = doneAt - 2000;
+  run.feedback.submittedAt = doneAt - 1000;
+  attempt.createdAt = new Date(doneAt - 3000).toISOString();
+  service.store.put('run', run.runId, run);
+  const home = path.join(f.dataDir, 'home');
+  fs.mkdirSync(path.join(home, '.yoncode'), { recursive: true });
+  const routes = {
+    '/api/projects': [{ id: 'project' }],
+    '/api/projects/project/tasks': [{ id: 'task', updatedAt: stamp }],
+    '/api/tasks/task/attempts': [attempt],
+    '/api/attempts/attempt': attempt,
+    '/api/attempts/attempt/logs': [{ sessionUpdate: 'tool_call', title: 'mcp__browser-ai__run_finish',
+      rawInput: JSON.stringify({ runId: run.runId, requestId: request.requestId }) }]
+  };
+  const server = createServer((req, res) => res.end(JSON.stringify(routes[req.url] ?? null)));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  fs.writeFileSync(path.join(home, '.yoncode', 'kanban-server.json'), JSON.stringify({ port: server.address().port }));
+  const launch = "const [modulePath, dir, id] = process.argv.slice(1);" +
+    "process.stdout.write(String(require(modulePath).startCleanupWorker(dir, id)))";
+  const host = spawn(process.execPath, ['-e', launch, require.resolve('../src/yoncode-space-cleanup'), f.dataDir, run.runId], {
+    env: { ...process.env, HOME: home, USERPROFILE: home }, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
+  });
+  let pidText = '';
+  host.stdout.on('data', chunk => { pidText += chunk; });
+  const [code] = await once(host, 'close');
+  assert.equal(code, 0);
+  const pid = Number(pidText);
+  assert.ok(Number.isSafeInteger(pid) && pid > 0);
+  try {
+    const reader = f.open(false);
+    for (let i = 0; i < 50 && !reader.run(run.runId).cleanup.attemptId; i++) await delay(100);
+    assert.equal(reader.run(run.runId).cleanup.attemptId, 'attempt');
+    service.close();
+    assert.equal(reader.run(run.runId).cleanup.dueAt, null);
+    attempt.status = 'COMPLETED';
+    attempt.updatedAt = new Date(Date.now()).toISOString();
+    for (let i = 0; i < 80 && reader.run(run.runId).cleanup.dueAt == null; i++) await delay(100);
+    assert.equal(reader.run(run.runId).cleanup.dueAt, Date.parse(attempt.updatedAt) + 30_000);
+  } finally {
+    // This isolated child is still waiting on the test's 30-second deadline.
+    try {
+      process.kill(pid);
+      for (let i = 0; i < 100; i++) {
+        await delay(20);
+        process.kill(pid, 0);
+      }
+      throw Error('Test worker did not exit');
+    } catch (error) { if (error.code !== 'ESRCH') throw error; }
+    server.close();
+  }
+});
+
+test('deferred close and continuation check the space identity before attaching', async t => {
+  const f = fixture(t);
+  const adapter = new EgoAdapter({ command: path.join(f.dataDir, 'not-installed.exe') });
+  for (const method of ['finish', 'run']) {
+    const directory = path.join(f.dataDir, method);
+    await adapter[method]({ runId: 'run-guard', executionId: 'execution-guard', spaceId: 41,
+      name: 'browser-ai:run-guard', directory, code: 'return null;', dueAt: method === 'finish' ? 100 : undefined,
+      verifySpaceIdentity: method === 'run' });
+    const source = fs.readFileSync(path.join(directory, 'round.mjs'), 'utf8');
+    assert.match(source, /"verifySpaceIdentity":true/);
+    assert.match(source, /space.id === config.spaceId && space.name === config.name/);
+    assert.match(source, /config.mode === 'finish' && \(original.ownership !== 'agent' \|\| original.pinned === true\)/);
+    assert.ok(source.indexOf('await listTaskSpaces()') < source.indexOf('await taskSpace('));
+  }
+});
+
+test('a shared data directory does not launch a second worker while the recorded worker lives', async t => {
+  const f = fixture(t);
+  const original = f.open();
+  const request = await start(original);
+  await original.finish(request);
+  original.ensureSpaceCleanupWorker(request.runId);
+  const anotherMcp = f.open();
+  anotherMcp.ensureSpaceCleanupWorker(request.runId);
+  assert.equal(original.run(request.runId).cleanup.workerPid, process.pid);
+  assert.deepEqual(f.scheduled, [request.runId]);
+});

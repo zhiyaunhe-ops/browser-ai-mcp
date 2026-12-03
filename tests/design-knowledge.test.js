@@ -25,7 +25,9 @@ test('return the matching property and its polarity, not another field in the co
 test('absent identifiers are distinguished from known terms in incompatible fields', () => {
   assert.equal(rankDocuments([doc], '固定表格列 属性桶 启用值', 0).matches[0].property.name, 'fixed');
   assert.equal(rankDocuments([doc], 'missingFlag 属性桶 启用值', 0).total, 0);
-  assert.deepEqual(rankDocuments([doc], 'pc.control.text ghostFlag', 0).absentFromIndex, ['ghostflag']);
+  const missing = rankDocuments([doc], 'pc.control.text ghostFlag', 0);
+  assert.deepEqual(missing.absentFromIndex, ['ghostflag']);
+  assert.match(missing.finding, /不判断别名、变体或运行时是否支持/);
   const noCooccurrence = rankDocuments([doc], 'fixed placeholder', 0);
   assert.equal(noCooccurrence.total, 0);
   assert.equal(noCooccurrence.absentFromIndex, undefined);
@@ -81,4 +83,13 @@ test('an updated local knowledge export invalidates the warm index in the same p
   const refreshed = await designKnowledge({ query: 'placeholder' });
   assert.equal(refreshed.version, 'v2');
   assert.equal(refreshed.total, 0);
+});
+
+test('axis synonyms keep direction, component and identifier on the same property', () => {
+  const table = { ...doc, id: 'pc.section.table', name: '表格', document: { properties: [
+    { name: 'mergeCells', bucket: 'extProps', desc: 'true 上下相同值的单元格合并显示' }
+  ] } };
+  assert.equal(rankDocuments([table], 'PC 表格 纵向合并 属性桶', 0).matches[0].property.name, 'mergeCells');
+  assert.equal(rankDocuments([table], 'PC 表格 横向合并 属性桶', 0).total, 0);
+  assert.equal(rankDocuments([table], 'PC 表格 纵向合并 unknownFlag', 0).total, 0);
 });

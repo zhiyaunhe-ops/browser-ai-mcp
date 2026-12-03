@@ -41,6 +41,7 @@ class EgoAdapter {
       spaceId: options.spaceId ?? null, name: options.name || `browser-ai:${options.runId}`,
       pageLabel: options.pageLabel || 'p1', args: options.args ?? null, pageMemoRead: options.pageMemoRead,
       preparePage: options.preparePage ?? null,
+      verifySpaceIdentity: options.verifySpaceIdentity === true || options.dueAt != null,
       resumeAfterUserAction: options.resumeAfterUserAction === true,
       keep: options.keep || [], mode: options.mode, directory: directory.replaceAll('\\', '/') };
     // The installed ego runtime supplies taskSpace/Page. This module runs INSIDE
@@ -89,6 +90,16 @@ let pagePreparation = null;
 let finishDispatched = false;
 try {
   await save('started.json', { executionId: config.executionId, pid: process.pid, startedAt: Date.now() });
+  if (config.verifySpaceIdentity) {
+    const spaces = await listTaskSpaces();
+    const original = spaces.find(space => space.id === config.spaceId && space.name === config.name);
+    if (!original) {
+      throw Object.assign(new Error('The original Ego space is no longer present'), { code: 'EGO_TASK_SPACE_IDENTITY_CHANGED' });
+    }
+    if (config.mode === 'finish' && (original.ownership !== 'agent' || original.pinned === true)) {
+      throw Object.assign(new Error('The original Ego space is pinned or no longer agent-controlled'), { code: 'EGO_TASK_SPACE_PROTECTED' });
+    }
+  }
   task = config.resumeAfterUserAction
     ? await takeOverTaskSpace(config.spaceId)
     : await taskSpace(config.spaceId ?? config.name);
@@ -128,11 +139,12 @@ ${options.mode === 'run' ? options.code : ''}
   // already gone satisfies the goal, and a space the user took over must be left
   // with the user — neither is an unknown outcome, and neither dispatched a finish
   // the runtime accepted, so the run may settle instead of waiting for a human.
-  const settledCode = code === 'EGO_TASK_SPACE_USER_IN_CONTROL' || /task space not found/i.test(message);
+  const protectedSpace = ['EGO_TASK_SPACE_USER_IN_CONTROL', 'EGO_TASK_SPACE_PROTECTED'].includes(code);
+  const settledCode = protectedSpace || code === 'EGO_TASK_SPACE_IDENTITY_CHANGED' || /task space not found/i.test(message);
   if (config.mode === 'finish' && !late && settledCode) {
     envelope = { executionId: config.executionId, runId: config.runId,
       spaceId: task?.spaceId ?? config.spaceId ?? null, state: 'skipped',
-      result: { finished: false, reason: code === 'EGO_TASK_SPACE_USER_IN_CONTROL' ? 'user-in-control' : 'already-gone' },
+      result: { finished: false, reason: code === 'EGO_TASK_SPACE_PROTECTED' ? 'protected' : protectedSpace ? 'user-in-control' : 'already-gone' },
       executionStopped: true, executionStarted: true, finishDispatched: false,
       error: { code, message, mayHaveLateEffects: false }, finishedAt: Date.now() };
   } else {

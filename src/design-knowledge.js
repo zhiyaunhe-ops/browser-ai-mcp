@@ -16,7 +16,7 @@ function queryTerms(query) {
   return groups.length ? groups : parts.map(term => ({ term, words: [term] }));
 }
 
-const answerFields = new Set(['属性名', '属性名称', '属性桶', '数据类型', '值类型', '启用值', '静态默认值', '默认值']);
+const answerFields = new Set(['属性名', '属性名称', '属性桶', '数据类型', '值类型', '启用值', '静态默认值', '默认值', '分组', '属性分组', '取值类型', '类型', '取值', '版本', '文档id']);
 
 function rankDocuments(docs, query, offset) {
   return searchIndex(prepareIndex(docs), query, offset);
@@ -28,7 +28,16 @@ function searchIndex(index, query, offset) {
   if (exact.total) return exact;
   // The agent sometimes appends the requested answer columns to its search terms.
   const subject = groups.filter(g => !answerFields.has(g.term));
-  return subject.length && subject.length < groups.length ? rankGroups(index, subject, offset) : exact;
+  const narrowed = subject.length && subject.length < groups.length ? rankGroups(index, subject, offset) : exact;
+  if (narrowed.total) return narrowed;
+  // Expand axis terminology only on a miss. Preserve both direction and operation,
+  // exact identifiers, and the requirement that one property supports all terms.
+  const axes = { '纵向': '上下', '垂直': '上下', '横向': '左右', '水平': '左右' };
+  const expanded = query.replace(/(纵向|垂直|横向|水平)(?=合并)/g, (_, axis) => axes[axis] + ' ')
+    .replace(/(?:内容|文本)?(?:靠|居)(左|右)/g, '$1对齐').replace(/文本对齐/g, '对齐');
+  if (expanded === query) return narrowed;
+  const retry = queryTerms(expanded).filter(g => !answerFields.has(g.term));
+  return rankGroups(index, retry, offset);
 }
 
 function prepareIndex(docs) {
@@ -96,7 +105,7 @@ function rankGroups(index, groups, offset) {
   });
   return { total: hits.length, matches, nextOffset: offset + matches.length < hits.length ? offset + matches.length : null,
     ...(!hits.length && missing.size ? { absentFromIndex: [...missing],
-      finding: `已查本版本全部 ${index.length} 份文档的标识、名称、别名、指南正文和属性检索字段，未找到所列标识。近似名称不能作为这些标识的来源。` } : {}) };
+      finding: `已查本版本全部 ${index.length} 份文档的标识、名称、别名、指南正文和属性检索字段，未找到所列标识。这只证明精确标识未收录，不判断别名、变体或运行时是否支持；只问是否收录，到此即可引用。近似名称不能作为这些标识的来源。` } : {}) };
 }
 
 const file = path.join(__dirname, '../.runtime/luban-design.json');

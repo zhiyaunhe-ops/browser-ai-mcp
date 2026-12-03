@@ -20,11 +20,11 @@ ego-browser skill
 从公开仓库克隆当前版本。
 
 ```sh
-git clone https://github.com/zhiyaunhe-ops/browser-ai-mcp.git
+git clone --branch yoncode --single-branch https://github.com/zhiyaunhe-ops/browser-ai-mcp.git
 cd browser-ai-mcp
 ```
 
-也可以在仓库选择 **Code → Download ZIP** 并解压。已有源代码时，直接在含 `package.json` 和 `package-lock.json` 的目录打开终端。
+也可以先在仓库切到 **yoncode** 分支，再选择 **Code → Download ZIP** 并解压。已有源代码时，直接在含 `package.json` 和 `package-lock.json` 的目录打开终端。
 
 ```sh
 npm ci
@@ -69,6 +69,8 @@ console.log(JSON.stringify({ mcpServers: { 'browser-ai': server } }, null, 2))
 ```
 
 在客户端的 MCP 设置中添加名为 `browser-ai` 的 **stdio** 服务。使用 JSON 的客户端将输出中的 `browser-ai` 条目合并到已有的 `mcpServers` 下，使用表单或其他配置格式的客户端分别填入 `command`、`args` 和 `env`。
+
+在 **YonCode 桌面**复现按需目录模式时，保留上述绝对路径、原有环境变量和服务名，将 `args` 设为 `["<仓库绝对路径>/src/mcp.js", "--tools", "execution", "--yoncode"]`。该入口通过 `product_tools` 发现组件操作；结束运行后按 YonCode 会话状态安排空间清理，保留 30 秒续接窗口。未传 `--yoncode` 的既有入口仍提供原有直连工具和 ASP 工作台操作。
 
 保存后，重启客户端管理的 MCP 服务，让客户端持有 Node 进程。使用默认数据目录即可，通常无需另外配置启动目录。
 
@@ -115,6 +117,12 @@ ego lite 随桌面应用独立更新，更新后用 `ego-browser skill` 阅读�
 ## Related documents
 
 - [功能概览与使用入口](README.md)
+
+## 在登记时读取字段目录或设计资料
+
+已知 YonBuilder 产品版本、只查不执行时，照常向 `run_begin` 提供 `requestId`、`goal`、`url`、`domain_tag` 和 `criteria: []`。需要字段目录就加 `catalog: "fields"`；需要设计资料就加 `designQuery: "PC 表格 纵向合并"`。两者选一。返回的 `lookupResult` 是目录或带出处的检索结果，不需要重复调用；字段目录与单独调用 `product_tools({runId, action:"fields"})` 相同，保留可引用的目录示例、必填参数和完整 schema。
+
+仅枚举离线设计器目录仍使用 `product_tools({runId, action:"designer"})`。读取实际页面注册的动作是另一项操作，必须打开并获授权的设计器。核对历史结果仍直接使用 `run_get`。
 
 ## 本地设计知识
 

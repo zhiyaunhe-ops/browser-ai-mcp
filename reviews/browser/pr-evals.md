@@ -77,6 +77,14 @@
 
 在原 YonCode 项目发起全新会话，使用默认连接和已有的 UAT 登录会话。业务提示未指定测试连接，也未提供脚本名或工具名。DS 自行选用 `bill-detail-header-amount@1.0.0`。一次 run 共两轮，首轮无需手动预热，记录为 `pagePreparation.action=navigated`；次轮继续使用同源执行页，记录为 `kept`。两轮各有独立执行、观察及详情 GET，均返回 HTTP 200，单号与表头金额一致。从首个会话事件至各轮观察完成分别为 18.5 秒和 27.6 秒。执行端交接为 `succeeded`，独立评审通过。具体单据、请求与评审标识保存在本机。
 
+## 2026-12-03 · YonCode 实际启动入口与公开分支
+
+用注册的 Node、`--tools execution --yoncode`、同版设计资料和同一份只读历史样本分别启动桌面源码与发布候选。逐项对照 MCP 响应：34 组记录一致，包括完整的 11 个顶层工具签名、7 组按需操作、工作流选择、普通登记及显式合并查询、8 个设计资料正反例（含来源与默认值），以及已有运行的两轮执行和验收证据。仅新建运行的标识和创建、更新时间按对应关系归一。
+
+另一次锁定实现的 DeepSeek Flash 端到端对照使用八道不提示工具名的题，每组八个新会话。改前到当时实际启用版：总耗时 99.2 → 93.7 秒、非缓存输入 59,402 → 35,238、缓存读取 846,336 → 793,472、实际 MCP 请求 17 → 22；两组均无后台浏览器执行。两组八题都取得核心回执，但完整答案与引用通过 8 → 7 题；另计调用范围的严格验收通过 6 → 7 题。纵向合并题答复退步，因此保留证据检索修正，没有把合并查询推广为默认引导。这是早前新会话的结果，本次发布没有重跑计费模型。
+
+兼容性依据：[桌面收尾 #22](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/22)、[证据检索 #25](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/25)、[原有直连入口 #26](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/26) 和[显式紧凑回读 #28](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/28)。不带 `--yoncode` 的既有调用保留原工具目录。这组对照验证工具契约及已存证据，不测模型耗时或页面写入。
+
 ## Related documents
 
 - [评审操作](../../references/browser-eval.md)
