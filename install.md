@@ -84,7 +84,7 @@ console.log(JSON.stringify({ mcpServers: { 'browser-ai': server } }, null, 2))
 
 Extract the portable CLI archive locally. Set `BROWSER_AI_PORTABLE_ROOT` to its extracted `yon-tools` directory and `BROWSER_AI_YONBUILDER_WORKSPACE` to the authenticated workspace. The server runs the scripts in `iuap-apcom-cli/scripts/` with the Node executable in `bin/`. Existing plugin installations can continue using `BROWSER_AI_YONBUILDER_ROOT`.
 
-Set `BROWSER_AI_PROCEDURES_DIR` to an operator-controlled directory of procedure folders. Each folder has a `SKILL.md` with JSON front matter between `---` lines, containing `id`, `version`, `description`, `nodes`, `goalTerms`, `entry`, and optionally `productVersion`, `node` and `flow`. The entry exports an async `probe({ task, page, input })`. The public checkout ships without deployment-specific procedure packages.
+默认从仓库的[业务脚本库](procedures/README.md)加载脚本。要使用自己的目录，将 `BROWSER_AI_PROCEDURES_DIR` 指向该目录；它会替代默认目录。如果两边的脚本都需要，把所需的完整脚本包放在该目录下，与已有脚本平级。每个包用 `SKILL.md` 的 JSON 前置元数据声明 ID、版本、入口和匹配条件（`goalTerms` 或 `match.goalGroups`）；入口导出异步函数 `probe({ task, page, input })`。
 
 ## 确认安装成功
 
