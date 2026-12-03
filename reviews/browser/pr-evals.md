@@ -108,6 +108,10 @@ YonCode headless 无工具名提示实测：普通 ASK 会话的工具发现需�
 
 两种名称统一进入“超级版和旗舰版”。用超级版检索历史旗舰版评审可以召回同一条经验；同一脚本按两种名称均能匹配。IP 环境继续独立归高级版。发布工作树运行 190 项测试，189 项通过、1 项跳过；文档链接检查通过。
 
+## 2026-12-03 · main 采用共用的只读取证改进
+
+从 [#24](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/24)、[#28](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/28) 和 [#30](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/30) 对齐检索出处、离线目录、显式合并查询与有序的历史回读。沿用 [#23](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/23) 的执行入口：产品操作在目录内发现，原有顶层执行工具保持不变。公开分支回归覆盖目录与完整/紧凑回读的契约。YonCode 的模型实测不作为 DSH 性能数据。
+
 ## Related documents
 
 - [评审操作](../../references/browser-eval.md)

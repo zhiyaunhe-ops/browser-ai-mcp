@@ -90,6 +90,15 @@ test('execution discloses operations only for the selected run edition and actio
   assert.deepEqual((await call('product_tools', { ...fields, runId: advanced })).operations, []);
   assert.deepEqual((await call('product_tools', fields)).operations.map(item => item.operation),
     ['yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set']);
+  const lookupArgs = { requestId: 'catalog', url: 'https://example.test', goal: '只查字段修改入口', domain_tag: '超级版和旗舰版', criteria: [] };
+  const lookup = await call('run_begin', lookupArgs);
+  assert.equal(lookup.lookupResult, undefined);
+  assert.equal(lookup.catalogLookup.arguments.action, 'fields');
+  const inline = await call('run_begin', { ...lookupArgs, requestId: 'inline', catalog: 'fields' });
+  assert.deepEqual(inline.lookupResult, await call('product_tools', { runId: inline.runId, action: 'fields' }));
+  const designer = await call('product_tools', { runId: flagship, action: 'designer' });
+  assert.match(designer.pageActions, /未观察页面/);
+  assert.deepEqual(designer.operations[0].inputSchema.required, ['runId', 'requestId']);
   const rule = { runId: flagship, action: 'rule', operation: 'yonbuilder_interaction_rule',
     args: { requestId: 'r', operation: 'rename', templateId: 't', billNo: 'b', ownDomain: 'd', ruleCode: 'c' } };
   assert.match((await call('product_tools', rule)).message, /expectedName/);
@@ -106,7 +115,7 @@ test('MCP exposes tools and completes a verified memory workflow with idempotent
   const listed = await client.listTools();
   assert.deepEqual(listed.tools.map(item => item.name).sort(), [
     'browser_run', 'eval_packet', 'eval_pending', 'eval_session_context', 'eval_submit', 'evidence_query', 'memory_get', 'memory_search', 'product_tools', 'recipe_draft', 'review_apply', 'review_history', 'review_improve', 'review_improvements', 'review_observe', 'run_begin', 'run_finish', 'run_get', 'run_step', 'run_summary', 'script_find',
-    'yonbuilder_app_get', 'yonbuilder_app_list', 'yonbuilder_bizobj_list', 'yonbuilder_cli', 'yonbuilder_current_page', 'yonbuilder_design_knowledge',
+    'yonbuilder_app_get', 'yonbuilder_app_list', 'yonbuilder_bizobj_list', 'yonbuilder_cli', 'yonbuilder_current_page', 'yonbuilder_design_knowledge', 'yonbuilder_designer_action',
     'yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set', 'yonbuilder_interaction_rule', 'yonbuilder_open', 'yonbuilder_page_list',
   ]);
 
@@ -169,6 +178,25 @@ test('MCP exposes tools and completes a verified memory workflow with idempotent
   const finalObserve = (await client.callTool({ name: 'browser_run', arguments: finalObserveArgs })).structuredContent.data;
   const finalExecution = await waitForExecution(client, begun.runId, finalObserve.executionId);
   assert.equal(finalExecution.state, 'succeeded');
+  const read = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent.data;
+  const getArgs = { runId: begun.runId, executionId: finalObserve.executionId };
+  const full = await read('run_get', getArgs);
+  const status = await read('run_get', { ...getArgs, view: 'status' });
+  assert.ok(full.records.length > 0);
+  assert.equal(status.records, undefined, 'poll does not return historical records');
+  assert.equal(status.evidence, undefined, 'poll does not require an evidence cursor');
+  assert.deepEqual(status.acceptanceProgress, full.acceptanceProgress);
+  assert.deepEqual(status.executions[0].result, finalExecution.result);
+  assert.equal(status.executions[0].observationId, finalExecution.observationId);
+  const page = await read('run_get', { ...getArgs, view: 'status', cursor: 0, limit: 1 });
+  assert.equal(page.evidence.hasMore, true);
+  assert.equal(page.evidence.refs[0].executionId, finalObserve.executionId);
+  assert.equal(page.evidence.refs[0].payload, undefined);
+  const nextPage = await read('run_get', { ...getArgs, view: 'status', cursor: page.evidence.nextCursor, limit: 1 });
+  assert.notEqual(nextPage.evidence.refs[0].recordId, page.evidence.refs[0].recordId);
+  const detail = await read('evidence_query', { ...getArgs, limit: 1 });
+  assert.equal(detail.records[0].recordId, page.evidence.refs[0].recordId);
+  assert.ok(detail.records[0].payload);
   const evidence = await client.callTool({ name: 'evidence_query', arguments: { runId: begun.runId, view: 'records' } });
   assert.ok(evidence.structuredContent.data.gaps.some(gap => gap.kind === 'human-actions-not-captured'));
   assert.ok(evidence.structuredContent.data.gaps.some(gap => gap.kind === 'network-not-captured'));
@@ -190,6 +218,17 @@ test('MCP exposes tools and completes a verified memory workflow with idempotent
   assert.equal(finished.state, 'completed', JSON.stringify(finished));
   assert.equal(finished.cleanup.state, 'succeeded');
   assert.equal(finished.feedback.changedMemoryIds.length, 1);
+  assert.equal(calls.finish.length, 1);
+  const sealed = await read('run_get', { ...getArgs, view: 'status' });
+  assert.equal(sealed.outcome, 'succeeded');
+  assert.deepEqual(sealed.readbacks, (await read('run_get', getArgs)).readbacks);
+  assert.equal(sealed.readbacks[0].observationId, finalExecution.observationId);
+  assert.equal(sealed.next, undefined, 'one round must not be presented as the whole run');
+  const allRounds = await read('run_get', { runId: begun.runId, view: 'status' });
+  assert.equal(allRounds.executions.length, allRounds.executionCount);
+  assert.deepEqual(allRounds.readbacks, sealed.readbacks);
+  assert.match(allRounds.next, /不再逐轮查询/);
+  assert.equal((await read('run_get', { runId: begun.runId, view: 'status', limit: 1 })).next, undefined);
   assert.equal(calls.finish.length, 1);
   const repeatedFinish = (await client.callTool({ name: 'run_finish', arguments: finishArgs })).structuredContent.data;
   assert.equal(repeatedFinish.runId, begun.runId);
