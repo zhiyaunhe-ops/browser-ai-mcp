@@ -112,6 +112,10 @@ YonCode headless 无工具名提示实测：普通 ASK 会话的工具发现需�
 
 从 [#24](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/24)、[#28](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/28) 和 [#30](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/30) 对齐检索出处、离线目录、显式合并查询与有序的历史回读。沿用 [#23](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/23) 的执行入口：产品操作在目录内发现，原有顶层执行工具保持不变。公开分支回归覆盖目录与完整/紧凑回读的契约。YonCode 的模型实测不作为 DSH 性能数据。
 
+## 2026-12-03 · 评审与工作流评估共用一个 skill
+
+`mcp-evaluation` 同时支持单次结果复核和工作流比较。发布候选的独立客户端回归覆盖了执行交接、用原回执提交结论、重复提交和读取评审结果；过期交接键被拒绝。Skill 格式与文档链接检查通过。这里验收的是入口迁移，不据此推断模型表现或耗时。
+
 ## Related documents
 
 - [评审操作](../../references/browser-eval.md)
