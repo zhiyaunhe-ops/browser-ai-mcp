@@ -243,7 +243,7 @@ test("openService resolves query via getServiceForPage and invokes handlers.open
       const src = String(fn);
       if (src.includes("__egoKitNetHooked")) return { hooked: true, count: 0 };
       if (src.includes("__egoKitNetMark =")) return 0;
-      if (src.includes("cas/login")) return { ok: true, url: "https://global.yonyoucloud.com/#/" };
+      if (src.includes("casUrl")) return { ok: true, url: "https://global.yonyoucloud.com/#/" };
       if (src.includes("window.handlers")) {
         openedCodes.push(arg);
         return { ok: true, method: "handlers.openService" };
@@ -268,7 +268,7 @@ test("runSteps executes a batch and stops with compact diag on failure", async (
     url: async () => "https://global.yonyoucloud.com/#/",
     evaluate: async (fn) => {
       const src = String(fn);
-      if (src.includes("cas/login")) return { ok: true, url: "https://global.yonyoucloud.com/#/" };
+      if (src.includes("casUrl")) return { ok: true, url: "https://global.yonyoucloud.com/#/" };
       if (src.includes("spin-spinning")) return true;
       if (src.includes("activeTabs")) {
         return { title: "Demo", activeTabs: [], buttons: [{ text: "Save" }], inputs: [], modals: [], rows: [], toasts: [] };
