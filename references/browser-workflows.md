@@ -1,5 +1,13 @@
 # 浏览器操作与验收
 
+## 多账号测试
+
+同一站点的配置账号和测试账号分别登录不同的 Ego Lite Profile。只换标签页或 TaskSpace 名称仍会共用同一 Profile 的 Cookie。
+
+- **直接使用 Ego Lite SDK：** 在已获授权的多账号任务中，用 `profiles()` 找到目标 Profile 的 ID。创建新任务空间时传 `taskSpace(name, { profileId })`；已有空间不能改绑。
+- **使用 MCP：** 可在 `run_begin` 或首次 `browser_run` 传 `profileId`（如 `"Profile 1"` 配置、`"Profile 2"` 验收，也接受 `profile1`/`profile2`）；仅在新建 Ego 空间时生效，切换 Profile 需另开一个 run。执行写入前仍须核对页面上的当前业务账号，不符或无法确认就停在这一步，不在当前 Profile 里切换登录。
+- **需要新 Profile 时：** 创建或导入前用 `(await profiles()).length` 数全部 Profile。本机上限为 3 个；数量不明或操作后会超过 3 个，就停止。不要删除、覆盖已有 Profile，也不要另开数据目录绕过上限。
+
 ## 读取用友页面
 
 | 场景 | 做法 |

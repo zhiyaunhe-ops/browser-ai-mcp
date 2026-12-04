@@ -1,6 +1,6 @@
 export const workbench = 'https://global.yonyoucloud.com/';
 const tenantTitle = 'All SEASONS PROPERTY CO., LTD';
-const workbenchSearch = 'input[placeholder="人员/服务等"]';
+const workbenchSearch = 'input[placeholder="人员/服务等"], input[placeholder="Personnel/Service, etc."], input[class*="searchInput--"]';
 const nodePath = '/iuap-apcom-workbench/service/getServiceInfoWithDetail';
 const templateNode = { nodeName: 'UI模板', nodeCode: 'GZTTMP011' };
 
@@ -39,7 +39,9 @@ async function openNativeNode({ path, nodeName, nodeCode }) {
     if (!response.ok) return { request, fallbackReason: 'service_request_failed' };
     const body = await response.json();
     if (typeof body.status === 'number') request.businessStatus = body.status;
-    if (body.status !== 1 || body.data?.serviceCode !== nodeCode || body.data?.serviceName !== nodeName) {
+    const isTemplateNode = nodeCode === 'GZTTMP011' && (nodeName === 'UI模板' || nodeName === 'UI Template');
+    if (body.status !== 1 || body.data?.serviceCode !== nodeCode ||
+        (!isTemplateNode && body.data?.serviceName !== nodeName)) {
       return { request, fallbackReason: 'service_identity_unconfirmed' };
     }
     window.jDiwork.openService(nodeCode);
@@ -51,11 +53,17 @@ async function openNativeNode({ path, nodeName, nodeCode }) {
 
 export async function observeOpenNode(_task, page, { nodeName, nodeCode }) {
   const rendered = await page.evaluate(({ nodeName, nodeCode }) => {
+    const content = nodeCode ? document.getElementById(nodeCode) : null;
+    if ((nodeCode === 'GZTTMP011' || nodeCode === 'GZTTMP012') && content?.getClientRects().length) {
+      const activeTab = [...document.querySelectorAll('[class*="navLi--"].active > p[title]')]
+        .find(tab => tab.getClientRects().length);
+      if (!activeTab) return true;
+      if (activeTab.title === nodeName || (nodeCode === 'GZTTMP011' && /UI\s*Template|UI模板/i.test(activeTab.title))) return true;
+    }
     const active = [...document.querySelectorAll('[class*="navLi--"].active > p[title]')]
       .find(tab => tab.title === nodeName && tab.getClientRects().length);
     if (!active) return false;
     if (!nodeCode) return true;
-    const content = document.getElementById(nodeCode);
     if (nodeCode === 'GZTTMP011' || nodeCode === 'GZTTMP012') return !!content?.getClientRects().length;
     if (content?.getClientRects().length) return true;
     // The workbench's active tab model carries the service code separately from its label.
@@ -189,7 +197,7 @@ export async function openTemplateList(task, page, input, nodeReady = false) {
     const opened = await openNode(task, page, { nodeName: 'UI模板' });
     if (opened.status !== 'opened') return opened;
   }
-  const keyword = '#GZTTMP011 input[placeholder="请输入关键字"]';
+  const keyword = '#GZTTMP011 input[placeholder="请输入关键字"], #GZTTMP011 .search-tree-out-container input';
   await until(() => page.evaluate(s => !!document.querySelector(s) &&
     !!document.querySelector('#GZTTMP011 .wui-tree .tree-node-title[title]'), keyword), 'template tree');
   const documentName = input.documentName ?? input.documentPath?.at(-1) ?? defaultDocument;

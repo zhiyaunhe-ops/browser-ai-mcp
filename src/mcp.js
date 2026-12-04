@@ -32,7 +32,8 @@ const browserContext = z.object({
 });
 const criterion = z.object({ id: text, path: z.string(), equals: z.unknown() });
 const formula = z.union([text, z.object({ expression: text, display: z.string().optional() }).strict(), z.null()]);
-const workbenchRound = { ...idempotent, pageLabel: text.optional(), domain_tag: domainTag };
+const profileIdField = text.optional().describe('Ego Lite Profile ID（如 "Profile 1" 用于配置、"Profile 2" 用于验收，也接受 profile1/profile2）。仅在首次创建 Ego 空间时生效。');
+const workbenchRound = { ...idempotent, pageLabel: text.optional(), profileId: profileIdField, domain_tag: domainTag };
 const batchTarget = z.object({
   templateId: text, templateName: text.optional(),
   designerUrl: z.string().url().describe('从目标模板工作台或保存步骤取得的 PC 设计器地址。'),
@@ -42,9 +43,9 @@ const batchTarget = z.object({
     'Provide at least one expected property.').describe('按实际属性编码填写期望值，例如 {"bShowIt":false}。')
 }).strict();
 
-function readWorkbench(service, businessTool, method, { runId, requestId, pageLabel, domain_tag, ...input }, script = workbenchScript) {
+function readWorkbench(service, businessTool, method, { runId, requestId, pageLabel, profileId, domain_tag, ...input }, script = workbenchScript) {
   const code = 'const workflow = await import(' + JSON.stringify(script) + '); return await workflow.' + method + '(task, page, input);';
-  return service.browserRun({ runId, requestId, pageLabel, domain_tag, businessTool, args: input, purpose: 'observe', timeoutMs: 120000, code });
+  return service.browserRun({ runId, requestId, pageLabel, profileId, domain_tag, businessTool, args: input, purpose: 'observe', timeoutMs: 120000, code });
 }
 
 function createMcpServer(service = createService(), toolset = 'execution') {
@@ -52,7 +53,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   const instructions = {
     all: yoncode ? 'Browser AI provides YonBuilder queries, durable browser runs and evidence review.' :
       'Browser AI provides YonBuilder queries, ASP workbench operations, durable browser runs and evidence review.',
-    execution: yoncode ? 'Start new work with run_begin; read an existing run with run_get. On a procedure miss, use product_tools with the runId. Route by business outcome.' :
+    execution: yoncode ? 'Start new work with run_begin (minimal: {requestId, goal, url, domain_tag, profileId?, criteria:[]}); read an existing run with run_get. For 旗舰版/超级版 (domain_tag:"超级版和旗舰版"), use product_tools(action:"workbench"|"template"|"fields"|"designer"|"rule"|"page"). Route by business outcome.' :
       'Start new work with run_begin; read an existing run with run_get. Use a matched procedure or discover operations using product_tools with the runId. For standalone YonBuilder designer tasks use the MCP designer catalog, not a host Copilot probe.',
     review: 'Review browser run evidence, submit assessments and track improvements.'
   };
@@ -115,43 +116,41 @@ function createMcpServer(service = createService(), toolset = 'execution') {
     code: `return await page.evaluate(${designerAction.toString()}, input);`
   }));
 
-  if (!yoncode) {
-    register('asp_workbench_open_node', '按工作台服务名打开 ASP UAT 节点；同名节点可指定 nodeCode。返回执行 ID，通过 run_get 读取结果。', {
-      ...workbenchRound, nodeName: text.describe('工作台中的精确服务名称，例如 UI模板。'),
-      nodeCode: text.optional().describe('同名目录节点可用候选中的服务编码区分。')
-    }, args => readWorkbench(service, 'asp_workbench_open_node', 'openNode', args));
-    register('asp_workbench_query_templates', '按单据和 PC 页面类型查询企业级模板。支持模板 ID、名称和交易类型筛选，通过 run_get 读取候选。', {
-      ...workbenchRound, documentName: text.optional(), documentPath: z.array(text).nonempty().optional(),
-      pageType: text.optional(), templateId: text.optional(), templateName: text.optional(), transactionType: text.optional(),
-      limit: z.number().int().min(1).max(50).optional().describe('最多返回多少条模板定位信息，默认 10 条。')
-    }, args => readWorkbench(service, 'asp_workbench_query_templates', 'queryTemplates', args));
-    register('asp_workbench_query_general_applications', '按完整单号查询 ASP UAT 通用申请单。通过 run_get 读取匹配结果和查询完整性。', {
-      ...workbenchRound, billCode: text.describe('通用申请单的完整单据编号。')
-    }, args => readWorkbench(service, 'asp_workbench_query_general_applications', 'queryGeneralApplications', args, billQueryScript));
-    register('asp_ui_template_update_field', '读写 ASP UAT 的 PC 模板字段。changes={} 读取，changes.properties 设置属性，changes.formula 设置公式。返回候选或保存后的回读结果。', {
-      requestId: text, domain_tag: domainTag, templateId: text.optional(), templateName: text.optional(), transactionType: text.optional(),
-      documentName: text.optional().describe('工作台 UI 模板树中的单据名称。默认通用报销单。'),
-      documentPath: z.array(text).nonempty().optional().describe('从业务域到单据名称的完整目录路径，用于区分同名单据。'),
-      pageType: text.optional().describe('工作台选定单据下的 PC 页面类型名称。省略时使用该单据的默认页面。'),
-      designerUrl: z.string().url().optional(), field: text,
-      fieldScope: z.enum(['header', 'detail']).optional().describe('header 表头，detail 明细列。默认表头。'),
-      detailEntity: text.optional().describe('候选明细表的实体编码，提供后按明细定位。'),
-      fieldId: text.optional().describe('候选中的持久字段 ID，优先用于区分同一实体内的同名字段。'),
-      fieldNid: text.optional().describe('设计器节点 ID。缺少持久字段 ID 时，可用稳定的节点 ID 区分同名字段。'),
-      changes: z.object({
-        required: z.boolean().optional(), visible: z.boolean().optional(), editable: z.boolean().optional(),
-        caption: text.optional(), formula: formula.optional().describe('计算公式表达式或带 display 的对象。null 清空公式。'),
-        properties: z.record(z.unknown()).optional().describe('键为该字段的属性编码或面板上的精确名称，值按设计器元数据填写。下拉选项使用其 value。')
-      }).strict()
-    }, args => updateTemplateField(service, args));
-    register('asp_ui_template_verify_batch', '在原 run 中按 targets 逐字段回读已保存的模板，返回期望值、实际值和验收观察引用。支持 verifiedTargets 和 allSelectedFieldsMatch 条件。', {
-      ...idempotent, targets: z.array(batchTarget).nonempty()
-    }, args => verifyTemplateBatch(service, args));
-  }
-  register('run_begin', '登记唯一 requestId、目标 goal、url、验收 criteria 和已知 domain_tag。只查入口用 criteria: []，在 goal 保留“只查入口”；如返回 catalogLookup，按它查一次目录。复核已有 run 不要重新登记。', {
+  registerProduct('asp_workbench_open_node', '按工作台服务名打开旗舰版/超级版工作台节点；同名节点可指定 nodeCode。返回执行 ID，通过 run_get 读取结果。', {
+    ...workbenchRound, nodeName: text.describe('工作台中的精确服务名称，例如 UI模板。'),
+    nodeCode: text.optional().describe('同名目录节点可用候选中的服务编码区分。')
+  }, args => readWorkbench(service, 'asp_workbench_open_node', 'openNode', args));
+  registerProduct('asp_workbench_query_templates', '按单据和 PC 页面类型查询企业级模板。支持模板 ID、名称和交易类型筛选，通过 run_get 读取候选。', {
+    ...workbenchRound, documentName: text.optional(), documentPath: z.array(text).nonempty().optional(),
+    pageType: text.optional(), templateId: text.optional(), templateName: text.optional(), transactionType: text.optional(),
+    limit: z.number().int().min(1).max(50).optional().describe('最多返回多少条模板定位信息，默认 10 条。')
+  }, args => readWorkbench(service, 'asp_workbench_query_templates', 'queryTemplates', args));
+  registerProduct('asp_workbench_query_general_applications', '按完整单号查询旗舰版/超级版通用申请单。通过 run_get 读取匹配结果和查询完整性。', {
+    ...workbenchRound, billCode: text.describe('通用申请单的完整单据编号。')
+  }, args => readWorkbench(service, 'asp_workbench_query_general_applications', 'queryGeneralApplications', args, billQueryScript));
+  registerProduct('asp_ui_template_update_field', '读写旗舰版/超级版 PC 模板字段。changes={} 读取，changes.properties 设置属性，changes.formula 设置公式。返回候选或保存后的回读结果。配置修改可传 profileId:"Profile 1"。', {
+    requestId: text, domain_tag: domainTag, profileId: profileIdField, templateId: text.optional(), templateName: text.optional(), transactionType: text.optional(),
+    documentName: text.optional().describe('工作台 UI 模板树中的单据名称。默认通用报销单。'),
+    documentPath: z.array(text).nonempty().optional().describe('从业务域到单据名称的完整目录路径，用于区分同名单据。'),
+    pageType: text.optional().describe('工作台选定单据下的 PC 页面类型名称。省略时使用该单据的默认页面。'),
+    designerUrl: z.string().url().optional(), field: text,
+    fieldScope: z.enum(['header', 'detail']).optional().describe('header 表头，detail 明细列。默认表头。'),
+    detailEntity: text.optional().describe('候选明细表的实体编码，提供后按明细定位。'),
+    fieldId: text.optional().describe('候选中的持久字段 ID，优先用于区分同一实体内的同名字段。'),
+    fieldNid: text.optional().describe('设计器节点 ID。缺少持久字段 ID 时，可用稳定的节点 ID 区分同名字段。'),
+    changes: z.object({
+      required: z.boolean().optional(), visible: z.boolean().optional(), editable: z.boolean().optional(),
+      caption: text.optional(), formula: formula.optional().describe('计算公式表达式或带 display 的对象。null 清空公式。'),
+      properties: z.record(z.unknown()).optional().describe('键为该字段的属性编码或面板上的精确名称，值按设计器元数据填写。下拉选项使用其 value。')
+    }).strict()
+  }, args => updateTemplateField(service, args));
+  registerProduct('asp_ui_template_verify_batch', '在原 run 中按 targets 逐字段回读已保存的模板，返回期望值、实际值和验收观察引用。支持 verifiedTargets 和 allSelectedFieldsMatch 条件。', {
+    ...idempotent, targets: z.array(batchTarget).nonempty()
+  }, args => verifyTemplateBatch(service, args));
+  register('run_begin', '登记唯一 requestId、目标 goal、url、可选 profileId、验收 criteria（默认 []，每项 {id, path, equals}）和已知 domain_tag。最小示例：{"requestId":"r1","goal":"...","url":"https://global.yonyoucloud.com/","domain_tag":"超级版和旗舰版","profileId":"Profile 1","criteria":[]}。只查入口用 criteria: []，在 goal 保留“只查入口”；复核已有 run 不要重新登记。', {
     catalog: z.literal('fields').optional().describe('只读：登记时同时返回完整字段目录。'),
     designQuery: z.string().trim().min(1).optional().describe('只读：登记时同时返回带出处的设计资料。'),
-    requestId: text, goal: text, url: z.string().url(), context: browserContext.optional(), criteria: z.array(criterion).max(30), recipeIds: z.array(text).optional(),
+    requestId: text, goal: text, url: z.string().url(), profileId: profileIdField, context: browserContext.optional(), criteria: z.array(criterion).max(30).default([]), recipeIds: z.array(text).optional(),
     ...(yoncode ? { continueFromRunId: text.optional().describe('YonCode only. Continue a previous run in its retained Ego space in the same application.') } : {}),
     domain_tag: domainTag, improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
   }, async ({ catalog: group, designQuery, ...args }) => {
@@ -213,11 +212,12 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   register('script_find', 'Find a reusable procedure for the current business step in this run.', {
     runId: text, intent: text.max(500), context: browserContext.optional()
   }, args => service.findScript(args));
-  register('browser_run', '在已有 run 中执行一个 ego 轮次。传 code（可用 task、page、input）或缓存脚本简报中的 invoke.script。args 作为 input。用返回的 executionId 查询状态、结果和网络记录。', {
+  register('browser_run', '在已有 run 中执行一个 ego 轮次。传 code（可用 task、page、input）或缓存脚本简报中的 invoke.script。args 作为 input。多账号测试可在 run_begin 或首次 browser_run 时传 profileId（如 "Profile 1" 配置、"Profile 2" 验收；仅新建 Ego 空间时生效，切换 Profile 请另开 run）。创建或导入 Profile 前先计数，本机总数不得超过 3 个。用返回的 executionId 查询状态、结果和网络记录。', {
     ...idempotent, purpose: z.enum(['execute', 'observe']), code: text.optional(),
     script: z.object({ id: text, version: text, briefingId: text.optional() }).optional(),
     scriptBriefingId: text.optional(), fallbackReason: text.optional(), context: browserContext.optional(),
     args: z.unknown().optional(), timeoutMs: z.number().int().min(1000).max(120000).optional(),
+    profileId: profileIdField,
     pageLabel: text.optional().describe('Ego 托管页标签（如 p1）；省略时使用 run 默认页。不是 context.pageLabel 的业务页面名。'),
     resumeAfterUserAction: z.boolean().optional(), memo: z.boolean().optional(),
     resolutions: z.array(z.object({ executionId: text, observationId: text, note: text })).optional()

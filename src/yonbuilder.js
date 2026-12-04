@@ -25,7 +25,7 @@ async function cli(entry, argv) {
   const root = portable || process.env.BROWSER_AI_YONBUILDER_ROOT;
   const cwd = process.env.BROWSER_AI_YONBUILDER_WORKSPACE;
   if (!root || !cwd) throw new Error('Configure BROWSER_AI_PORTABLE_ROOT and BROWSER_AI_YONBUILDER_WORKSPACE.');
-  const node = portable ? path.resolve(portable, 'bin', process.platform === 'win32' ? 'node.exe' : 'node') : process.execPath;
+  const node = process.execPath;
   const scriptsRoot = portable ? root : path.resolve(root, 'skills');
   const program = path.resolve(scriptsRoot, 'iuap-apcom-cli', 'scripts', entry + '.js');
   return runScript(node, program, cwd, entry, argv);
