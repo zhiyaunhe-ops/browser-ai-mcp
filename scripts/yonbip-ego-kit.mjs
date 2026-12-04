@@ -4,8 +4,9 @@
  * Usage inside any Ego Lite `.mjs` script:
  *   import {
  *     ensureSpace, installNetHook, markNet, readNet, waitForCondition, waitIdle,
- *     clickVisible, openExpenseMenuAndNew, setHeaderField, pickRefer,
- *     fillGridCell, saveAndReadback, inspectFormCompact
+ *     clickVisible, openService, openExpenseMenuAndNew, setHeaderField, pickRefer,
+ *     fillGridCell, saveAndReadback, reopenDraft, inspectFormCompact,
+ *     inspectPageCompact, runSteps, checkSession
  *   } from "file:///D:/Yoncode/tools/yonbip-ego-kit.mjs";
  *
  * Design rules:
@@ -1085,4 +1086,232 @@ export async function inspectFormCompact(page, {
   );
 
   return { sessionOk: sess.ok, url: sess.url, ...state };
+}
+
+/**
+ * Open any YonBIP flagship service directly by `serviceCode` or by searching `query`
+ * against `/iuap-apcom-workbench/manager/service/getServiceForPage` (avoids 10+ menu-probing scripts).
+ */
+export async function openService(page, {
+  serviceCode = null,
+  query = null,
+  baseUrl = "https://global.yonyoucloud.com/",
+  timeout = 25000,
+} = {}) {
+  const t0 = Date.now();
+  await installNetHook(page);
+
+  const curUrl = await page.url();
+  if (!curUrl || !curUrl.includes("yonyoucloud.com")) {
+    await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout });
+    await waitIdle(page, { timeout: 15000 });
+  }
+
+  const sess = await checkSession(page);
+  if (!sess.ok) {
+    return { ok: false, blocker: "session_expired", ...sess, elapsedMs: Date.now() - t0 };
+  }
+
+  let resolvedCode = serviceCode;
+  let matches = [];
+  if (!resolvedCode && query) {
+    const resp = await page.fetch(
+      `${baseUrl.replace(/\/$/, "")}/iuap-apcom-workbench/manager/service/getServiceForPage?pageSize=2000&pageIndex=0`,
+      { method: "GET" }
+    );
+    if (resp && resp.status === 200 && resp.body) {
+      try {
+        const j = JSON.parse(typeof resp.body === "string" ? resp.body : JSON.stringify(resp.body));
+        const arr = j.data?.recordList || j.data?.rows || (Array.isArray(j.data) ? j.data : []);
+        const rx = query instanceof RegExp ? query : new RegExp(String(query).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+        matches = arr
+          .filter((x) => rx.test([x.serviceCode, x.name, x.serviceName, x.label, x.enName].filter(Boolean).join(" ")))
+          .slice(0, 10)
+          .map((x) => ({ serviceCode: x.serviceCode || x.code, name: x.serviceName || x.name || x.label }));
+        if (matches.length) resolvedCode = matches[0].serviceCode;
+      } catch {}
+    }
+  }
+
+  if (!resolvedCode) {
+    return { ok: false, error: "service_not_found", query: String(query || ""), matches, elapsedMs: Date.now() - t0 };
+  }
+
+  await markNet(page);
+  const viaHandler = await page.evaluate((code) => {
+    try {
+      if (window.handlers && typeof window.handlers.openService === "function") {
+        window.handlers.openService({ serviceCode: code, type: { needSkipFilter: true } });
+        return { ok: true, method: "handlers.openService" };
+      }
+      return { ok: false, reason: "no_handlers" };
+    } catch (e) {
+      return { ok: false, reason: String(e) };
+    }
+  }, resolvedCode);
+
+  if (!viaHandler.ok) {
+    const targetUrl = `${baseUrl.replace(/\/$/, "")}/#/service/${encodeURIComponent(resolvedCode)}`;
+    await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout });
+  }
+
+  await waitIdle(page, { timeout: Math.min(timeout, 15000), quietMs: 600 });
+  const ready = await waitForCondition(
+    page,
+    (code) => {
+      const hasBtns = document.querySelectorAll("button").length > 0;
+      const hasContent = (document.body?.innerText || "").trim().length > 40;
+      return hasBtns && hasContent ? { url: location.href, code } : null;
+    },
+    resolvedCode,
+    { timeout: Math.min(timeout, 15000), interval: 300 }
+  );
+
+  return {
+    ok: !!ready,
+    serviceCode: resolvedCode,
+    method: viaHandler.ok ? viaHandler.method : "goto_hash",
+    matches,
+    url: await page.url(),
+    net: await readNet(page, { limit: 8 }),
+    elapsedMs: Date.now() - t0,
+  };
+}
+
+/**
+ * Generic compact snapshot for ANY YonBIP page (admin rules, lists, dialogs, forms) —
+ * replaces one-off DOM probe scripts (`dom.mjs`, `cols.mjs`, `panes.mjs`) and screenshot polling.
+ */
+export async function inspectPageCompact(page, { maxRows = 10, maxButtons = 25, maxInputs = 30 } = {}) {
+  const sess = await checkSession(page);
+  const snap = await page.evaluate(
+    ({ maxRows, maxButtons, maxInputs }) => {
+      const vis = (el) => {
+        if (!el) return false;
+        if (el.offsetParent === null && getComputedStyle(el).position !== "fixed") return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 4 && r.height > 4;
+      };
+      const clean = (s, n = 100) => String(s || "").trim().replace(/\s+/g, " ").slice(0, n);
+
+      const activeTabs = [...document.querySelectorAll(".wui-tabs-tab, [role='tab']")]
+        .filter(vis)
+        .map((t) => ({
+          text: clean(t.innerText, 40),
+          active: /active/i.test(t.className || "") || t.getAttribute("aria-selected") === "true",
+        }))
+        .slice(0, 12);
+
+      const buttons = [...document.querySelectorAll("button, [role='button']")]
+        .filter(vis)
+        .map((b) => ({ text: clean(b.innerText, 40), fieldid: b.getAttribute("fieldid") || undefined }))
+        .filter((b) => b.text)
+        .slice(0, maxButtons);
+
+      const inputs = [...document.querySelectorAll("input, textarea, select")]
+        .filter((i) => vis(i) && i.type !== "hidden")
+        .map((i) => ({
+          tag: i.tagName,
+          type: i.type || undefined,
+          fieldid: i.getAttribute("fieldid") || undefined,
+          placeholder: clean(i.placeholder, 40) || undefined,
+          value: clean(i.value, 60) || undefined,
+        }))
+        .slice(0, maxInputs);
+
+      const modals = [...document.querySelectorAll(".wui-modal-content, .wui-dialog, [class*='drawer-body']")]
+        .filter((m) => vis(m) && m.getBoundingClientRect().width > 160)
+        .map((m) => ({
+          text: clean(m.innerText, 240),
+          buttons: [...m.querySelectorAll("button")].filter(vis).map((b) => clean(b.innerText, 30)).filter(Boolean).slice(0, 8),
+          rows: [...m.querySelectorAll("[role='row'], tbody tr")].filter(vis).map((r) => clean(r.innerText, 120)).filter(Boolean).slice(0, 6),
+        }))
+        .slice(0, 3);
+
+      const rows = [...document.querySelectorAll("[role='row'], tbody tr, .wui-table-row")]
+        .filter((r) => vis(r) && !r.closest(".wui-modal-content, .wui-dialog") && !r.querySelector("th"))
+        .map((r) => clean(r.innerText, 160))
+        .filter(Boolean)
+        .slice(0, maxRows);
+
+      const toasts = [...document.querySelectorAll(".wui-message, .wui-notification, .wui-form-item-error, [class*='error-tip']")]
+        .filter(vis)
+        .map((e) => clean(e.innerText, 120))
+        .filter(Boolean)
+        .slice(0, 8);
+
+      return { title: document.title, activeTabs, buttons, inputs, modals, rows, toasts };
+    },
+    { maxRows, maxButtons, maxInputs }
+  );
+
+  return { sessionOk: sess.ok, url: sess.url, ...snap };
+}
+
+/**
+ * Execute a declarative batch of steps inside one `.mjs` invocation, stopping immediately on
+ * failure and attaching `inspectPageCompact(page)` so one script replaces 5–15 micro-scripts.
+ *
+ * Supported step `do` values:
+ *   "service" | "openNew" | "click" | "header" | "refer" | "grid" |
+ *   "save" | "reopenDraft" | "waitIdle" | "inspect" | "inspectForm" | "screenshot"
+ */
+export async function runSteps(page, steps, { stopOnError = true } = {}) {
+  const trace = [];
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i];
+    const t0 = Date.now();
+    let result;
+    try {
+      switch (step.do) {
+        case "service":
+          result = await openService(page, step);
+          break;
+        case "openNew":
+          result = await openExpenseMenuAndNew(page, step);
+          break;
+        case "click":
+          result = await clickVisible(page, step);
+          break;
+        case "header":
+          result = await setHeaderField(page, step);
+          break;
+        case "refer":
+          result = await pickRefer(page, step);
+          break;
+        case "grid":
+          result = await fillGridCell(page, step);
+          break;
+        case "save":
+          result = await saveAndReadback(page, step);
+          break;
+        case "reopenDraft":
+          result = await reopenDraft(page, step);
+          break;
+        case "waitIdle":
+          result = { ok: await waitIdle(page, step) };
+          break;
+        case "inspect":
+          result = { ok: true, page: await inspectPageCompact(page, step) };
+          break;
+        case "inspectForm":
+          result = { ok: true, form: await inspectFormCompact(page, step) };
+          break;
+        case "screenshot":
+          result = { ok: true, path: await page.screenshot({ path: step.path }) };
+          break;
+        default:
+          result = { ok: false, error: `unknown_step:${step.do}` };
+      }
+    } catch (err) {
+      result = { ok: false, error: String(err) };
+    }
+    const entry = { index: i, do: step.do, elapsedMs: Date.now() - t0, ...result };
+    trace.push(entry);
+    if (stopOnError && result && result.ok === false) {
+      const diag = await inspectPageCompact(page).catch(() => null);
+      return { ok: false, failedAt: i, trace, diag };
+    }
+  }
+  return { ok: true, trace };
 }

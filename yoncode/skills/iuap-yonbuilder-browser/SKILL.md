@@ -24,8 +24,8 @@ description: 在 YonBIP 目标环境登录、导航、编辑设计器模板并�
 
 ## 高效点击与表单操作（Ego Lite）
 
-1. **优先复用共享原语库**：在 Ego Lite（`ego-browser nodejs`）里操作 YonBIP 费用菜单、新建向导、参照弹窗、明细表格、保存回读、草稿重开与表单状态检查时，优先导入共享原语库（`scripts/yonbip-ego-kit.mjs`，或工作区同步副本 `D:/Yoncode/tools/yonbip-ego-kit.mjs`），直接调用 `ensureSpace`、`openExpenseMenuAndNew`、`setHeaderField`、`pickRefer`、`fillGridCell`、`saveAndReadback`、`reopenDraft`、`inspectFormCompact`、`clickVisible`、`waitForCondition`、`waitIdle`、`installNetHook`、`markNet`、`readNet`、`checkSession`，不要从零手写坐标探测和网络拦截样板。
-2. **批处理动作，禁止单步微循环**：把当前已明确的连续动作、条件等待（`waitForCondition` / `waitIdle` / `waitForSelector`）和末尾结构化状态输出（`inspectFormCompact` 或 `page.snapshot()`）合在一个 `.mjs` 脚本内完成；不要每点一个按钮或每探一次 DOM 就新建一个 `.mjs`。
+1. **优先复用共享原语库**：在 Ego Lite（`ego-browser nodejs`）里操作 YonBIP 费用菜单、后台服务页、新建向导、参照弹窗、明细表格、保存回读、草稿重开与页面状态检查时，优先导入共享原语库（`scripts/yonbip-ego-kit.mjs`，或工作区同步副本 `D:/Yoncode/tools/yonbip-ego-kit.mjs`），直接调用 `ensureSpace`、`openService`、`openExpenseMenuAndNew`、`setHeaderField`、`pickRefer`、`fillGridCell`、`saveAndReadback`、`reopenDraft`、`inspectFormCompact`、`inspectPageCompact`、`runSteps`、`clickVisible`、`waitForCondition`、`waitIdle`、`installNetHook`、`markNet`、`readNet`、`checkSession`，不要从零手写坐标探测和网络拦截样板。
+2. **批处理动作，禁止单步微循环**：把当前已明确的连续动作、条件等待（`waitForCondition` / `waitIdle` / `waitForSelector`）和末尾结构化状态输出（单据页用 `inspectFormCompact`，任意后台/列表/弹窗页用 `inspectPageCompact`，或用 `runSteps(page, [...])` 批量编排）合在一个 `.mjs` 脚本内完成；不要每点一个按钮或每探一次 DOM 就新建一个 `.mjs`。
 3. **结构化状态优先，克制截屏与死等**：常规步骤用 `inspectFormCompact(page)` 检查表头、明细行、弹窗和报错，只在关键验收节点或视觉排版核对时才 `screenshot()` 并读图；禁止用大段 `waitForTimeout` 替代条件等待。检测到登录态失效（`checkSession(page).ok === false`）立刻停止并报告阻塞。
 4. **禁止后台轮询**：`ego-browser nodejs` 默认前台同步执行（直接给足 `timeout`），不要为普通点击脚本开后台再用 `Start-Sleep` 轮询输出文件。模板字段可见性、必填、多语标签配置先走 `browser-ai` MCP，不要在浏览器里打开设计器盲点右侧属性面板坐标。
 

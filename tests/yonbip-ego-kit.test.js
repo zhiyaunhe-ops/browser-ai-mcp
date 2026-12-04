@@ -11,7 +11,7 @@ async function loadKit() {
   return import(KIT_URL);
 }
 
-test("yonbip-ego-kit exports all 15 expected primitives", async () => {
+test("yonbip-ego-kit exports all 18 expected primitives", async () => {
   const kit = await loadKit();
   const expected = [
     "checkSession",
@@ -19,12 +19,15 @@ test("yonbip-ego-kit exports all 15 expected primitives", async () => {
     "ensureSpace",
     "fillGridCell",
     "inspectFormCompact",
+    "inspectPageCompact",
     "installNetHook",
     "markNet",
     "openExpenseMenuAndNew",
+    "openService",
     "pickRefer",
     "readNet",
     "reopenDraft",
+    "runSteps",
     "saveAndReadback",
     "setHeaderField",
     "waitForCondition",
@@ -223,4 +226,65 @@ test("waitForCondition returns truthy value from predicate", async () => {
   const res = await kit.waitForCondition(fakePage, () => true, undefined, { timeout: 2000, interval: 20 });
   assert.deepEqual(res, { ready: true });
   assert.equal(tries, 2);
+});
+
+test("openService resolves query via getServiceForPage and invokes handlers.openService", async () => {
+  const kit = await loadKit();
+  const openedCodes = [];
+  const fakePage = {
+    url: async () => "https://global.yonyoucloud.com/#/",
+    fetch: async () => ({
+      status: 200,
+      body: JSON.stringify({
+        data: { recordList: [{ serviceCode: "znbzbx_busimemo_comrulelist", serviceName: "Expense Item Allocation" }] },
+      }),
+    }),
+    evaluate: async (fn, arg) => {
+      const src = String(fn);
+      if (src.includes("__egoKitNetHooked")) return { hooked: true, count: 0 };
+      if (src.includes("__egoKitNetMark =")) return 0;
+      if (src.includes("casUrl")) return { ok: true, url: "https://global.yonyoucloud.com/#/" };
+      if (src.includes("window.handlers")) {
+        openedCodes.push(arg);
+        return { ok: true, method: "handlers.openService" };
+      }
+      if (src.includes("spin-spinning")) return true;
+      if (src.includes("hasBtns")) return { url: "https://global.yonyoucloud.com/#/service/znbzbx_busimemo_comrulelist", code: arg };
+      if (src.includes("window.__egoKitNet || []")) return [];
+      return null;
+    },
+  };
+
+  const res = await kit.openService(fakePage, { query: "Allocation", timeout: 3000 });
+  assert.equal(res.ok, true);
+  assert.equal(res.serviceCode, "znbzbx_busimemo_comrulelist");
+  assert.equal(res.method, "handlers.openService");
+  assert.deepEqual(openedCodes, ["znbzbx_busimemo_comrulelist"]);
+});
+
+test("runSteps executes a batch and stops with compact diag on failure", async () => {
+  const kit = await loadKit();
+  const fakePage = {
+    url: async () => "https://global.yonyoucloud.com/#/",
+    evaluate: async (fn) => {
+      const src = String(fn);
+      if (src.includes("casUrl")) return { ok: true, url: "https://global.yonyoucloud.com/#/" };
+      if (src.includes("spin-spinning")) return true;
+      if (src.includes("activeTabs")) {
+        return { title: "Demo", activeTabs: [], buttons: [{ text: "Save" }], inputs: [], modals: [], rows: [], toasts: [] };
+      }
+      return null;
+    },
+  };
+
+  const okRes = await kit.runSteps(fakePage, [{ do: "waitIdle", quietMs: 0 }, { do: "inspect" }]);
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.trace.length, 2);
+  assert.equal(okRes.trace[1].page.title, "Demo");
+
+  const failRes = await kit.runSteps(fakePage, [{ do: "unknown_op" }, { do: "inspect" }]);
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.failedAt, 0);
+  assert.equal(failRes.trace.length, 1);
+  assert.equal(failRes.diag.title, "Demo");
 });
