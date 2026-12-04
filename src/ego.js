@@ -21,6 +21,14 @@ function notStarted(error) {
     error: { code: error?.code || 'EGO_PREPARATION_FAILED', message: String(error?.message || error), executionStarted: false } };
 }
 
+function normalizeProfileId(value) {
+  if (value == null) return null;
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  const match = /^profile\s*(\d+)$/i.exec(trimmed);
+  return match ? `Profile ${match[1]}` : trimmed;
+}
+
 class EgoAdapter {
   constructor(options = {}) {
     this.command = options.command || process.env.BROWSER_AI_EGO_BIN || 'ego-browser';
@@ -38,7 +46,8 @@ class EgoAdapter {
     fs.mkdirSync(directory, { recursive: true });
     const script = path.join(directory, 'round.mjs');
     const configuration = { runId: options.runId, executionId: options.executionId,
-      spaceId: options.spaceId ?? null, name: options.name || `browser-ai:${options.runId}`,
+      spaceId: options.spaceId ?? null, profileId: normalizeProfileId(options.profileId),
+      name: options.name || `browser-ai:${options.runId}`,
       pageLabel: options.pageLabel || 'p1', args: options.args ?? null, pageMemoRead: options.pageMemoRead,
       preparePage: options.preparePage ?? null,
       verifySpaceIdentity: options.verifySpaceIdentity === true || options.dueAt != null,
@@ -102,7 +111,10 @@ try {
   }
   task = config.resumeAfterUserAction
     ? await takeOverTaskSpace(config.spaceId)
-    : await taskSpace(config.spaceId ?? config.name);
+    : await taskSpace(
+        config.spaceId ?? config.name,
+        config.spaceId == null && config.profileId ? { profileId: config.profileId } : undefined
+      );
   await save('context.json', { executionId: config.executionId, spaceId: task.spaceId });
   let result;
   if (config.mode === 'finish') {
@@ -329,4 +341,4 @@ await save('result.json', envelope);
   }
 }
 
-module.exports = { EgoAdapter };
+module.exports = { EgoAdapter, normalizeProfileId };

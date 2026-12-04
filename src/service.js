@@ -9,7 +9,7 @@ const { CLEANUP_GRACE_MS, startCleanupWorker, hostAlive } = require('./yoncode-s
 const { bindImprovement } = require('./review/improvements');
 const { Store } = require('./storage');
 const { Memory, matchesScope } = require('./memory');
-const { EgoAdapter } = require('./ego');
+const { EgoAdapter, normalizeProfileId } = require('./ego');
 const { supportsYonbuilder } = require('./yonbuilder-specialties');
 const { routeIntent } = require('./business-routing');
 const { ScriptCache, nodeFromUrl, SAME_ORIGIN_PAGE_PREPARATION } = require('./script-cache');
@@ -400,9 +400,11 @@ class BrowserService {
         }
       }
       const runId = this.id();
+      const profileId = normalizeProfileId(args.profileId);
       const run = { runId, goal: args.goal, url: url.href, criteria: json(criteria),
         state: 'active', createdAt: this.now(), updatedAt: this.now(), sequence: 0,
         spaceId: null, pageLabel: 'p1', name: `browser-ai:${runId}`,
+        ...(profileId ? { profileId } : {}),
         ...edition(domainTag),
         ...(reviewMemory ? { reviewMemory } : {}),
         ...bindImprovement(this, args, domainTag),
@@ -420,8 +422,9 @@ class BrowserService {
   continueSpace(run, previousRunId) {
     if (!this.yoncodeCleanup) throw problem('INVALID_ARGUMENT', 'Space continuation requires the YonCode MCP mode');
     const previous = this.run(previousRunId);
-    if (new URL(previous.url).origin !== new URL(run.url).origin || previous.domain_tag !== run.domain_tag) {
-      throw problem('SPACE_SCOPE_MISMATCH', 'Continue in the same application origin and product edition');
+    if (new URL(previous.url).origin !== new URL(run.url).origin || previous.domain_tag !== run.domain_tag ||
+        (run.profileId && previous.profileId && run.profileId !== previous.profileId)) {
+      throw problem('SPACE_SCOPE_MISMATCH', 'Continue in the same application origin, product edition and Ego profile');
     }
     const cleanup = previous.cleanup;
     if (previous.spaceId == null || cleanup.state !== 'deferred' ||
@@ -429,6 +432,7 @@ class BrowserService {
       throw problem('SPACE_UNAVAILABLE', 'The previous Ego space is no longer eligible for continuation');
     }
     Object.assign(run, { spaceId: previous.spaceId, name: previous.name, pageLabel: previous.pageLabel, spaceOwnerId: this.ownerId,
+      ...(previous.profileId ? { profileId: previous.profileId } : {}),
       continuedFromRunId: previous.runId });
     Object.assign(cleanup, { state: 'continued', continuedByRunId: run.runId, finishedAt: this.now() });
     this.store.put('run', previous.runId, previous);
@@ -554,13 +558,23 @@ class BrowserService {
       const pageRules = args.memo === false ? [] : this.memory.pageRules(new URL(run.url), run.domain_tag);
       run.spaceOwnerId = this.ownerId;
       if (this.yoncodeCleanup) this.yoncodeRuns.add(run.runId);
+      const requestedProfileId = normalizeProfileId(args.profileId);
+      if (requestedProfileId) {
+        if (run.spaceId != null && run.profileId !== requestedProfileId) {
+          throw problem('PROFILE_IMMUTABLE', `profileId "${requestedProfileId}" cannot change after Ego space ${run.spaceId} is created; start a separate run for another profile.`);
+        }
+        if (run.spaceId == null && run.profileId && run.profileId !== requestedProfileId) {
+          throw problem('PROFILE_MISMATCH', `Run ${run.runId} is pinned to profile "${run.profileId}", not "${requestedProfileId}".`);
+        }
+        if (run.spaceId == null) run.profileId = requestedProfileId;
+      }
       const execution = { executionId, runId: run.runId, requestId: args.requestId, state: 'queued',
         sequence: ++run.sequence, purpose: args.purpose, code, ...(usedScript ? { scriptCache: usedScript } : {}),
         ...(preparePage ? { preparePage } : {}), args: args.args ?? null,
         ...(previous.length ? { previousExecutionId: previous.at(-1).executionId } : {}),
         ...edition(run.domain_tag),
         ...(args.businessTool ? { businessTool: args.businessTool } : {}),
-        timeoutMs: args.timeoutMs || 30000, spaceId: run.spaceId, name: run.name,
+        timeoutMs: args.timeoutMs || 30000, spaceId: run.spaceId, profileId: run.profileId ?? null, name: run.name,
         ...(run.continuedFromRunId ? { verifySpaceIdentity: true } : {}),
         pageLabel, resumeAfterUserAction: args.resumeAfterUserAction === true,
         memo: args.memo !== false,

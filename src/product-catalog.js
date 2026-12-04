@@ -30,9 +30,14 @@ function catalogLookup(run) {
 
 function productCatalog(register, service, toolset) {
   const groups = service.yoncodeCleanup
-    ? { ...defaultGroups, rule: [...defaultGroups.rule, 'yonbuilder_interaction_rule_get'] } : defaultGroups;
+    ? {
+        ...defaultGroups,
+        rule: [...defaultGroups.rule, 'yonbuilder_interaction_rule_get'],
+        workbench: ['asp_workbench_open_node', 'asp_workbench_query_templates', 'asp_workbench_query_general_applications'],
+        template: ['asp_ui_template_update_field', 'asp_ui_template_verify_batch'],
+      } : defaultGroups;
   const operations = new Map();
-  register('product_tools', '只查目录：传 {runId, action}，字段选 fields，原生动作选 designer；拿到操作与参数即答，不调用具体操作或 run_finish。查设计资料：传 {runId, action:"designer", operation:"yonbuilder_design_knowledge", args:{query:"组件与问题"}}。', {
+  register('product_tools', '只查目录：传 {runId, action}，字段选 fields，原生动作选 designer，旗舰版/超级版工作台选 workbench，UI 模板读写/回读选 template；拿到操作与参数即答，不调用具体操作或 run_finish。查设计资料：传 {runId, action:"designer", operation:"yonbuilder_design_knowledge", args:{query:"组件与问题"}}。', {
     runId: z.string().min(1), action: z.enum(Object.keys(groups)).optional(),
     specialist: z.enum(Object.keys(specialties)).optional(),
     operation: z.string().optional(), args: z.record(z.unknown()).optional()

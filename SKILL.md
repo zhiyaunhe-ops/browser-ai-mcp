@@ -26,6 +26,8 @@ description: 用 YonBuilder 查询业务元数据和数据库结构，用 browse
 
 ## 页面操作与验收
 
+配置账号和测试账号分别使用已有的 Ego Lite Profile，可同时登录同一站点。新建或导入前先数，本机最多 3 个；已满时只复用匹配的 Profile。[如何核对本轮账号](references/browser-workflows.md#多账号测试)
+
 1. 用 `run_begin` 登记目标、URL 和可独立读取的验收条件。有原始会话标识时填入 `sessionSource`。
 2. 查看返回的流程与适用条件。匹配的流程可把 `invoke.script` 直接传给 `browser_run`。自定义脚本按当前 ego-browser 的 Page 与 TaskSpace API 编写。
 3. 在同一 run 中按顺序执行，用 `run_get` 查看该轮的 `executionId`。定位用友控件时，按页面、表格行和字段缩小范围。核对业务请求时，用 `evidence_query` 读取该轮的 API 记录。

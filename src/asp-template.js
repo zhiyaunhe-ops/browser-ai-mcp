@@ -45,7 +45,9 @@ async function updateTemplateField(service, input) {
   if (templateId) criteria.push({ id: 'template', path: 'templateId', equals: templateId });
   if (templateName) criteria.push({ id: 'template-name', path: 'templateName', equals: templateName });
   if (transactionType && !useModel) criteria.push({ id: 'transaction', path: 'transactionType', equals: transactionType });
+  const profileId = input.profileId ?? process.env.BROWSER_AI_CONFIG_PROFILE;
   const run = service.begin({ requestId: 'asp-template:' + requestId, url: workbench,
+    ...(profileId ? { profileId } : {}),
     ...edition(input.domain_tag),
     goal: JSON.stringify(useModel ? { templateId, templateName, transactionType, field, directUrl, desired, ...selection }
       : { templateId, templateName, transactionType, field, required, ...selection }), criteria },
