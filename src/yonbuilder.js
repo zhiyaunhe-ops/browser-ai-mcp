@@ -162,15 +162,16 @@ return info;` });
   register('workflow_bill_predict', '预测已有单据的审批路线和参与人，不保存单据、不提交审批。', {
     runId: word, billType: word, billNo: word, businessObject: word, billId: word,
     initiatorUserId: word, startProcessOrg: word, category: word, source: word,
-    variables: z.record(z.union([z.string(), z.number(), z.boolean()])), sessionId: optional
+    variables: z.record(z.union([z.string(), z.number(), z.boolean()])).optional().default({}),
+    sessionId: optional, targetTenantId: optional
   }, async a => {
     const selected = await session({ baseUrl: new URL(service.run(a.runId).url).origin,
-      sessionId: a.sessionId, preferDefault: true });
+      sessionId: a.sessionId, targetTenantId: a.targetTenantId, preferDefault: !a.targetTenantId });
     const result = await invoke('bip-cli', ['workflow', 'bill', 'submit-predict',
       '--business-key', randomUUID(), '--bill-type-id', a.billType, '--bill-no', a.billNo,
       '--busi-obj-code', a.businessObject, '--bill-id', a.billId, '--initiator-user-id', a.initiatorUserId,
       '--start-process-org', a.startProcessOrg, '--category', a.category, '--source', a.source,
-      '--variables', JSON.stringify(a.variables), '--session-id', selected.sessionId, '--raw', '--format', 'json']);
+      '--variables', JSON.stringify(a.variables ?? {}), '--session-id', selected.sessionId, '--raw', '--format', 'json']);
     if (result?.errcode !== 0 || !Array.isArray(result.data) || !result.data.length) {
       fail('PREDICTION_UNAVAILABLE', result?.errmsg || '未取得审批路线。');
     }

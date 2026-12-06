@@ -99,6 +99,27 @@ test('ready accepts hash routes on the workbench origin without forcing reload',
   assert.equal(gotoCalls, 0);
 });
 
+test('ready navigates back to workbench when page is currently on a designer subpath', async () => {
+  const { openNode, isWorkbenchRoute } = await import('../scripts/asp-workbench.mjs');
+  assert.equal(isWorkbenchRoute('https://global.yonyoucloud.com/'), true);
+  assert.equal(isWorkbenchRoute('https://global.yonyoucloud.com/#/index'), true);
+  assert.equal(isWorkbenchRoute('https://global.yonyoucloud.com/iuap-yonbuilder-designer/ucf-wh/designer/apps/quickdev/index.html#/onepage/design/x/PT1/ysmdd'), false);
+  let gotoUrl = null;
+  const page = {
+    async url() { return 'https://global.yonyoucloud.com/iuap-yonbuilder-designer/ucf-wh/designer/apps/quickdev/index.html#/onepage/design/x/PT1/ysmdd'; },
+    async goto(u) { gotoUrl = u; },
+    async fill() {},
+    async evaluate(fn) {
+      if (fn.name === 'nodeCodes') return ['GZTTMP011'];
+      if (fn.name === 'openNativeNode') return { request: { method: 'GET', httpStatus: 200 } };
+      return true;
+    },
+  };
+  const result = await openNode({}, page, { nodeName: 'UI模板' });
+  assert.equal(result.status, 'opened');
+  assert.equal(gotoUrl, 'https://global.yonyoucloud.com/');
+});
+
 test('matchesTemplateFilterTags accepts both Chinese and English workbench filter tags', async () => {
   const { matchesTemplateFilterTags } = await import('../scripts/asp-workbench.mjs');
   assert.equal(matchesTemplateFilterTags({

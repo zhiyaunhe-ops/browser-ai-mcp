@@ -75,10 +75,11 @@ async function updateTemplateField(service, input) {
     }
     return execution;
   }
+  let wrote = false;
   const finish = (outcome, note, verification = []) => service.finish({ runId, requestId: 'finish-' + outcome,
     outcome, decision: 'no-change', note, verification }, {
-    // A failed read is a completed child operation; another lookup creates a new run.
-    startContinuationWindow: outcome === 'failed' && Object.keys(changes).length === 0
+    // Expire any failed read-only or pre-write lookup space cleanly; another attempt starts a fresh run.
+    startContinuationWindow: outcome === 'failed' && !wrote
   });
   async function interrupted(execution) {
     if (execution.state === 'failed') await finish('failed', execution.error.message);
@@ -96,6 +97,7 @@ async function updateTemplateField(service, input) {
     const target = { ...identity, designerUrl, desired, fieldNid };
     let write;
     if (!matches) {
+      wrote = true;
       write = await round('updateModel', 'execute', target, pageLabel);
       if (write.state === 'outcome_unknown' && !write.executionStopped) return interrupted(write);
     }
@@ -124,6 +126,7 @@ async function updateTemplateField(service, input) {
   const target = { ...identity, designerUrl, fieldNid };
   let write;
   if (before !== required) {
+    wrote = true;
     write = await round('update', 'execute', { ...target, desired: required }, pageLabel);
     if (write.state === 'outcome_unknown' && !write.executionStopped) return interrupted(write);
   }

@@ -1,9 +1,14 @@
 export const workbench = 'https://global.yonyoucloud.com/';
 const workbenchOrigin = 'https://global.yonyoucloud.com';
+const workbenchRoutePattern = /^https:\/\/global\.yonyoucloud\.com\/(?:$|index\.html(?:[?#]|$)|[?#])/;
 const tenantTitle = 'All SEASONS PROPERTY CO., LTD';
 const workbenchSearch = 'input[placeholder="人员/服务等"], input[placeholder="Personnel/Service, etc."], input[class*="searchInput--"]';
 const nodePath = '/iuap-apcom-workbench/service/getServiceInfoWithDetail';
 const templateNode = { nodeName: 'UI模板', nodeCode: 'GZTTMP011' };
+
+export function isWorkbenchRoute(url) {
+  return typeof url === 'string' && workbenchRoutePattern.test(url);
+}
 
 async function waitFor(read, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
@@ -17,12 +22,12 @@ async function waitFor(read, timeoutMs) {
 
 async function ready(page) {
   const currentUrl = await page.url();
-  const onWorkbench = typeof currentUrl === 'string' && currentUrl.startsWith(workbenchOrigin);
-  if (!onWorkbench) await page.goto(workbench);
+  if (!isWorkbenchRoute(currentUrl)) await page.goto(workbench);
   const matches = await waitFor(() => page.evaluate(({ search, origin, title }) => {
     const sameOrigin = location.origin === origin || location.href.startsWith(origin + '/');
+    const onRoot = location.pathname === '/' || location.pathname === '/index.html';
     const titleOk = document.title === title || document.title.trim().toLowerCase().includes('all seasons property');
-    return sameOrigin && titleOk && !!document.querySelector(search);
+    return sameOrigin && onRoot && titleOk && !!document.querySelector(search);
   }, { search: workbenchSearch, origin: workbenchOrigin, title: tenantTitle }), 45000);
   if (!matches) {
     let diag = '';
@@ -150,9 +155,9 @@ async function until(read, description) {
 function documentNodes(input) {
   const list = document.querySelector('#GZTTMP011');
   const nodes = [...list.querySelectorAll('.wui-tree .tree-node-title[title]')];
-  const empty = list.querySelector('.search-tree-out-container .wui-empty-description');
+  const empty = list.querySelector('.search-tree-out-container .wui-empty-description, .search-tree-out-container .wui-empty');
   const emptyText = empty?.textContent.trim() ?? '';
-  if (/^(?:搜索无结果|No\s+(?:search\s+)?results?|No\s+Data|暂无数据)$/i.test(emptyText)) {
+  if (/^(?:搜索无结果|No\s+(?:search\s+)?results?|No\s+Data|暂无数据)$/i.test(emptyText) || (empty && nodes.length === 0)) {
     return input.openPosition === undefined ? [] : false;
   }
   const query = input.documentName.toLowerCase();
@@ -259,7 +264,25 @@ export async function openTemplateList(task, page, input, nodeReady = false) {
   const documentName = input.documentName ?? input.documentPath?.at(-1) ?? defaultDocument;
   const documentQuery = { documentName, documentPath: input.documentPath };
   await page.fill(keyword, documentName);
-  const documents = await until(() => page.evaluate(documentNodes, documentQuery), 'filtered template tree');
+  if (typeof page.press === 'function') {
+    await page.press(keyword, 'Enter').catch(() => {});
+  }
+  const documents = await waitFor(() => page.evaluate(documentNodes, documentQuery), 45000);
+  if (documents === null) {
+    let diag = '';
+    try {
+      const state = await page.evaluate(s => {
+        const list = document.querySelector('#GZTTMP011');
+        const kw = list?.querySelector(s)?.value ?? null;
+        const leaves = [...(list?.querySelectorAll('.wui-tree .wui-tree-treenode-leaf .tree-node-title[title]') || [])]
+          .slice(0, 10).map(n => n.title);
+        const emptyText = list?.querySelector('.search-tree-out-container .wui-empty-description, .search-tree-out-container .wui-empty')?.textContent?.trim() ?? null;
+        return { keywordValue: kw, leafCount: leaves.length, sampleLeaves: leaves, emptyText };
+      }, keyword);
+      if (state && typeof state === 'object') diag = ` (observed ${JSON.stringify(state)})`;
+    } catch { /* best-effort diagnostic */ }
+    throw new Error('Timed out waiting for filtered template tree' + diag);
+  }
   if (documents.length !== 1) {
     return { status: documents.length ? 'ambiguous_document' : 'document_not_found',
       candidates: documents.map(({ documentName, documentPath }) => ({ documentName, documentPath })) };
@@ -268,8 +291,24 @@ export async function openTemplateList(task, page, input, nodeReady = false) {
   try {
     await until(() => page.evaluate(documentNodes, { ...documentQuery, openPosition: position }),
       'document selection for ' + documentName);
-    const selection = await until(() => page.evaluate(templateListState, { position, pageType: input.pageType }),
-      'enterprise PC templates for ' + documentName);
+    const selection = await waitFor(() => page.evaluate(templateListState, { position, pageType: input.pageType }), 45000);
+    if (selection === null) {
+      let diag = '';
+      try {
+        const state = await page.evaluate(() => {
+          const list = document.querySelector('#GZTTMP011');
+          const tag = k => list?.querySelector('[fieldid="mdd_templatelist|showSearchCommon|' + k + '"] .wui-tag-text')?.textContent?.trim() ?? null;
+          const view = list?.querySelector('[fieldid^="GZTTMP011|viewtype|"].wui-tag-selected')?.textContent?.trim() ?? null;
+          return {
+            selectedPos: list?.querySelector('.wui-tree-treenode-selected > div > a')?.getAttribute('pos') ?? null,
+            terminaltype: tag('terminaltype'), org: tag('org'), viewtype: tag('viewtype'), selectedView: view,
+            gridCells: list?.querySelectorAll('.columnkey-tplId[role=gridcell]').length ?? 0,
+          };
+        });
+        if (state && typeof state === 'object') diag = ` (observed ${JSON.stringify(state)})`;
+      } catch { /* best-effort diagnostic */ }
+      throw new Error('Timed out waiting for enterprise PC templates for ' + documentName + diag);
+    }
     return { documentName, documentPath, ...selection };
   } finally {
     await page.evaluate(() => {
