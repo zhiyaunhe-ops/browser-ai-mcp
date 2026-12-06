@@ -751,7 +751,7 @@ class BrowserService {
       gaps: this.gaps(run.runId, args.executionId) });
   }
 
-  async finish(args) {
+  async finish(args, { startContinuationWindow = false } = {}) {
     args = { decision: 'no-change', note: 'Execution handoff', ...args };
     await this.refresh(args.runId);
     const run = this.store.transaction(() => {
@@ -851,7 +851,8 @@ class BrowserService {
         const executionId = this.id();
         run.cleanup = { executionId, runId: run.runId, spaceId: run.spaceId, name: run.name,
           state: defer ? 'deferred' : 'pending', keep: args.keepPages || [],
-          ...(defer ? { hostId: this.ownerId, hostPid: process.pid, dueAt: null } : {}),
+          ...(defer ? { hostId: this.ownerId, hostPid: process.pid,
+            dueAt: startContinuationWindow ? this.now() + CLEANUP_GRACE_MS : null } : {}),
           directory: path.join(this.store.directory, 'executions', executionId),
           requestedAt: this.now(), executionStopped: false };
       }

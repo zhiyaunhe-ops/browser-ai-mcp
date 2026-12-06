@@ -55,6 +55,20 @@ async function start(service) {
     verification: [{ criterionId: 'ready', observationId: read.observationId }] };
 }
 
+test('a finished child lookup can expire while the YonCode session stays open', async t => {
+  const f = fixture(t);
+  const service = f.open();
+  const { runId } = await start(service);
+  const result = await service.finish({ runId, requestId: 'failed-read', outcome: 'failed' },
+    { startContinuationWindow: true });
+  assert.equal(result.cleanup.dueAt, f.now() + CLEANUP_GRACE_MS);
+  await service.flushDeferredCleanup(runId);
+  assert.deepEqual(f.closedSpaces, []);
+  f.advance(CLEANUP_GRACE_MS);
+  await service.flushDeferredCleanup(runId);
+  assert.deepEqual(f.closedSpaces, [41]);
+});
+
 test('YonCode starts a 30-second deadline at session end and cleans once across processes', async t => {
   const f = fixture(t);
   const original = f.open();

@@ -76,7 +76,10 @@ async function updateTemplateField(service, input) {
     return execution;
   }
   const finish = (outcome, note, verification = []) => service.finish({ runId, requestId: 'finish-' + outcome,
-    outcome, decision: 'no-change', note, verification });
+    outcome, decision: 'no-change', note, verification }, {
+    // A failed read is a completed child operation; another lookup creates a new run.
+    startContinuationWindow: outcome === 'failed' && Object.keys(changes).length === 0
+  });
   async function interrupted(execution) {
     if (execution.state === 'failed') await finish('failed', execution.error.message);
     return { ...runScope, status: execution.state, error: execution.error, executionId: execution.executionId };
