@@ -284,8 +284,16 @@ export async function openTemplateList(task, page, input, nodeReady = false) {
     throw new Error('Timed out waiting for filtered template tree' + diag);
   }
   if (documents.length !== 1) {
-    return { status: documents.length ? 'ambiguous_document' : 'document_not_found',
-      candidates: documents.map(({ documentName, documentPath }) => ({ documentName, documentPath })) };
+    let candidates = documents.map(({ documentName, documentPath }) => ({ documentName, documentPath }));
+    if (documents.length === 0) {
+      try {
+        const leaves = await page.evaluate(fetchLeftTreeLeaves, { serviceCode: templateNode.nodeCode });
+        if (Array.isArray(leaves) && leaves.length) {
+          candidates = rankDocumentCandidates(leaves, { documentName });
+        }
+      } catch { /* best-effort candidate hints */ }
+    }
+    return { status: documents.length ? 'ambiguous_document' : 'document_not_found', documentName, candidates };
   }
   const [{ position, documentPath }] = documents;
   try {
@@ -322,6 +330,91 @@ export async function openTemplateList(task, page, input, nodeReady = false) {
   }
 }
 
+const documentSynonymGroups = [
+  ['通用', '一般', 'general'],
+  ['报销', '费用', 'expense', 'reimbursement', 'claim'],
+  ['差旅', '出差', 'travel', 'trip', 'business trip'],
+  ['借款', '借支', 'loan', 'borrow'],
+  ['还款', 'repay', 'repayment'],
+  ['预付', 'advance', 'prepay', 'prepayment'],
+  ['付款', '支付', 'payment', 'pay'],
+  ['招待', '业务招待', 'entertainment', 'hospitality'],
+  ['福利', 'welfare', 'benefit'],
+  ['押金', '保证金', 'deposit'],
+  ['佣金', 'commission'],
+  ['申请', 'application', 'request'],
+  ['凭证', 'voucher'],
+  ['合同', 'contract'],
+  ['采购', 'purchase', 'procurement'],
+  ['销售', 'sales', 'order'],
+  ['资产', 'asset'],
+  ['发票', 'invoice'],
+];
+
+export function rankDocumentCandidates(leaves, { documentName, limit = 15 } = {}) {
+  if (!Array.isArray(leaves) || !leaves.length) return [];
+  const rawQuery = String(documentName || '').trim().toLowerCase();
+  const queryTokens = new Set();
+  for (const token of rawQuery.split(/[\s\-_/()（）【】[\]:：,，.]+/).filter(t => t.length >= 2)) {
+    queryTokens.add(token);
+  }
+  const activeGroups = documentSynonymGroups.filter(group =>
+    group.some(term => rawQuery.includes(term) || queryTokens.has(term)));
+  const scored = [];
+  for (const leaf of leaves) {
+    const name = String(leaf?.documentName || '');
+    const path = Array.isArray(leaf?.documentPath) ? leaf.documentPath : [name];
+    if (!name) continue;
+    const lowerName = name.toLowerCase();
+    const lowerPath = path.join(' / ').toLowerCase();
+    let score = 0;
+    if (rawQuery && lowerName.includes(rawQuery)) score += 20;
+    if (rawQuery && rawQuery.includes(lowerName) && lowerName.length >= 2) score += 12;
+    for (const token of queryTokens) {
+      if (lowerName.includes(token)) score += 6;
+      else if (lowerPath.includes(token)) score += 2;
+    }
+    for (const group of activeGroups) {
+      if (group.some(term => lowerName.includes(term))) score += 4;
+      else if (group.some(term => lowerPath.includes(term))) score += 1;
+    }
+    scored.push({ documentName: name, documentPath: path, score });
+  }
+  const matched = scored.filter(item => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.documentName.length - b.documentName.length || a.documentName.localeCompare(b.documentName));
+  const selected = matched.length ? matched : scored;
+  return selected.slice(0, limit).map(({ documentName: name, documentPath }) => ({ documentName: name, documentPath }));
+}
+
+async function fetchLeftTreeLeaves({ serviceCode }) {
+  const rest = window.cb?.rest;
+  if (typeof rest?.ajax !== 'function') return [];
+  const tree = await new Promise(resolve => {
+    const timer = setTimeout(() => resolve(null), 6000);
+    try {
+      rest.ajax('/tpl/mgmt/getLeftTree?serviceCode=' + serviceCode, { method: 'POST', domainKey: 'ucf-mdf', diworkCode: serviceCode, params: { orgId: '666666' },
+        callback(error, data) {
+          clearTimeout(timer);
+          resolve(error ? null : data);
+        } });
+    } catch {
+      clearTimeout(timer);
+      resolve(null);
+    }
+  });
+  if (!Array.isArray(tree)) return [];
+  const leaves = [];
+  const visit = (nodes, parents) => {
+    for (const node of nodes) {
+      const path = [...parents, node.name];
+      if (node.children?.length) visit(node.children, path);
+      else if (node.name) leaves.push({ documentName: node.name, documentPath: path });
+    }
+  };
+  visit(tree, []);
+  return leaves;
+}
+
 const listUrl = '/template/manage/listTenantTemplates';
 const listPath = '/iuap-metadata-ui' + listUrl;
 
@@ -349,21 +442,34 @@ async function queryNativeTemplates(input) {
   const terminalType = '1';
   const tree = await post('/tpl/mgmt/getLeftTree', { orgId });
   if (!Array.isArray(tree)) return { fallbackReason: 'document_tree_request_failed' };
-  const matches = [];
+  const exactMatches = [];
+  const ciMatches = [];
+  const allLeaves = [];
+  const lowerQuery = String(documentName || '').toLowerCase();
+  const pathMatches = (path, ci) => !documentPath ||
+    (documentPath.length === path.length && documentPath.every((name, index) =>
+      ci ? String(name).toLowerCase() === String(path[index]).toLowerCase() : name === path[index]));
   const visit = (nodes, parents) => {
     for (const node of nodes) {
       const path = [...parents, node.name];
       if (node.children?.length) visit(node.children, path);
-      else if (node.name === documentName && (!documentPath ||
-        documentPath.length === path.length && documentPath.every((name, index) => name === path[index]))) {
-        matches.push({ node, documentPath: path });
+      else {
+        if (node.name) allLeaves.push({ documentName: node.name, documentPath: path });
+        if (node.name === documentName && pathMatches(path, false)) {
+          exactMatches.push({ node, documentPath: path });
+        } else if (String(node.name || '').toLowerCase() === lowerQuery && pathMatches(path, true)) {
+          ciMatches.push({ node, documentPath: path });
+        }
       }
     }
   };
   visit(tree, []);
+  const matches = exactMatches.length ? exactMatches : ciMatches;
   if (matches.length !== 1) return { status: matches.length ? 'ambiguous_document' : 'document_not_found', documentName,
-    candidates: matches.map(match => ({ documentName, documentPath: match.documentPath })) };
+    candidates: matches.map(match => ({ documentName: match.node.name, documentPath: match.documentPath })),
+    ...(matches.length === 0 ? { allLeaves } : {}) };
   const [{ node, documentPath: actualPath }] = matches;
+  const resolvedDocumentName = node.name;
   const { appCode, serviceCode: wbServiceCode } = node;
   if (!appCode || !wbServiceCode) return { fallbackReason: 'document_context_unavailable' };
   const group = await post('/tpl/mgmt/getTplGroupType', { appCode, wbServiceCode });
@@ -371,7 +477,7 @@ async function queryNativeTemplates(input) {
   if (!Array.isArray(terminal?.bills)) return { fallbackReason: 'page_type_request_failed' };
   const pages = terminal.bills.filter(bill => bill.billType === 'Voucher' && bill.billName &&
     !/[(（](?:移动端|Mobile)[)）]$/i.test(bill.billName));
-  const requested = pageType ?? documentName;
+  const requested = pageType ?? resolvedDocumentName;
   const types = pages.filter(bill => bill.billName === requested);
   const bill = types.length === 1 ? types[0] : !pageType && pages.length === 1 ? pages[0] : null;
   if (!bill || !bill.billNo || !bill.ownDomain || !bill.domainKey || !bill.billUiType || !bill.regType ||
@@ -396,7 +502,7 @@ async function queryNativeTemplates(input) {
         (templateName && row.templateName !== templateName) || (transactionType && row.transactionType !== transactionType)) continue;
     rows.push(row);
   }
-  return { status: 'queried', documentName, documentPath: actualPath, pageType: bill.billName, billNo: bill.billNo,
+  return { status: 'queried', documentName: resolvedDocumentName, documentPath: actualPath, pageType: bill.billName, billNo: bill.billNo,
     rows: rows.slice(0, limit), matchCount: rows.length, scannedRows: data.length, truncated: rows.length > limit, request };
 }
 
@@ -424,7 +530,13 @@ export async function queryTemplates(task, page, input) {
   const opened = await openNode(task, page, { nodeName: templateNode.nodeName });
   if (opened.status !== 'opened') return opened;
   const native = await page.evaluate(queryNativeTemplates, { ...args, serviceCode: templateNode.nodeCode, listUrl, listPath });
-  if (!native.fallbackReason) return { ...native, transport: 'api' };
+  if (!native.fallbackReason) {
+    if (native.status === 'document_not_found' && Array.isArray(native.allLeaves)) {
+      const { allLeaves, ...rest } = native;
+      return { ...rest, candidates: rankDocumentCandidates(allLeaves, args), totalLeaves: allLeaves.length, transport: 'api' };
+    }
+    return { ...native, transport: 'api' };
+  }
   const document = await openTemplateList(task, page, args, true);
   const path = { transport: 'ui', fallbackReason: native.fallbackReason };
   if (document.status) return { ...document, ...path };
