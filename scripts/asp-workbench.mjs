@@ -1,4 +1,5 @@
 export const workbench = 'https://global.yonyoucloud.com/';
+const workbenchOrigin = 'https://global.yonyoucloud.com';
 const tenantTitle = 'All SEASONS PROPERTY CO., LTD';
 const workbenchSearch = 'input[placeholder="人员/服务等"], input[placeholder="Personnel/Service, etc."], input[class*="searchInput--"]';
 const nodePath = '/iuap-apcom-workbench/service/getServiceInfoWithDetail';
@@ -15,11 +16,28 @@ async function waitFor(read, timeoutMs) {
 }
 
 async function ready(page) {
-  if (await page.url() !== workbench) await page.goto(workbench);
-  const matches = await waitFor(() => page.evaluate(({ search, title }) =>
-    location.href === 'https://global.yonyoucloud.com/' && document.title === title && !!document.querySelector(search),
-  { search: workbenchSearch, title: tenantTitle }), 45000);
-  if (!matches) throw new Error('Expected the All Seasons Property workbench');
+  const currentUrl = await page.url();
+  const onWorkbench = typeof currentUrl === 'string' && currentUrl.startsWith(workbenchOrigin);
+  if (!onWorkbench) await page.goto(workbench);
+  const matches = await waitFor(() => page.evaluate(({ search, origin, title }) => {
+    const sameOrigin = location.origin === origin || location.href.startsWith(origin + '/');
+    const titleOk = document.title === title || document.title.trim().toLowerCase().includes('all seasons property');
+    return sameOrigin && titleOk && !!document.querySelector(search);
+  }, { search: workbenchSearch, origin: workbenchOrigin, title: tenantTitle }), 45000);
+  if (!matches) {
+    let diag = '';
+    try {
+      const state = await page.evaluate(search => ({
+        url: location.href,
+        title: document.title,
+        hasSearch: !!document.querySelector(search),
+      }), workbenchSearch);
+      if (state && typeof state === 'object') {
+        diag = ` (observed url=${state.url}, title=${state.title}, hasSearch=${state.hasSearch})`;
+      }
+    } catch { /* best-effort diagnostic */ }
+    throw new Error('Expected the All Seasons Property workbench' + diag);
+  }
 }
 
 function nodeCodes({ nodeName, nodeCode }) {
@@ -83,7 +101,8 @@ export async function openNode(task, page, input) {
   await ready(page);
   const codes = await page.evaluate(nodeCodes, input);
   if (codes.length > 1) return { status: 'ambiguous_node', nodeName, candidates: codes, rendered: false };
-  const nodeCode = codes[0] ?? input.nodeCode ?? (nodeName === templateNode.nodeName ? templateNode.nodeCode : undefined);
+  const isTemplateName = nodeName === templateNode.nodeName || /^UI\s*Template$/i.test(nodeName);
+  const nodeCode = codes[0] ?? input.nodeCode ?? (isTemplateName ? templateNode.nodeCode : undefined);
   const target = { nodeName, ...(nodeCode ? { nodeCode } : {}) };
   const observe = async () => {
     const result = await observeOpenNode(task, page, target);
@@ -132,14 +151,20 @@ function documentNodes(input) {
   const list = document.querySelector('#GZTTMP011');
   const nodes = [...list.querySelectorAll('.wui-tree .tree-node-title[title]')];
   const empty = list.querySelector('.search-tree-out-container .wui-empty-description');
-  if (empty?.textContent.trim() === '搜索无结果') return input.openPosition === undefined ? [] : false;
+  const emptyText = empty?.textContent.trim() ?? '';
+  if (/^(?:搜索无结果|No\s+(?:search\s+)?results?|No\s+Data|暂无数据)$/i.test(emptyText)) {
+    return input.openPosition === undefined ? [] : false;
+  }
   const query = input.documentName.toLowerCase();
-  const filtered = nodes.some(node => node.querySelector('.high-light')?.textContent.toLowerCase() === query);
+  const kwInput = list.querySelector('input[placeholder="请输入关键字"], input[placeholder*="keyword" i], .search-tree-out-container input');
+  const kwMatches = kwInput?.value?.trim().toLowerCase() === query;
+  const filtered = nodes.some(node => node.querySelector('.high-light')?.textContent.toLowerCase() === query) ||
+    (kwMatches && nodes.some(node => node.title.toLowerCase() === query));
   if (!filtered) return false;
   const matches = [];
   for (const node of nodes) {
     const leaf = node.closest('li');
-    if (!leaf.classList.contains('wui-tree-treenode-leaf') || node.title !== input.documentName) continue;
+    if (!leaf.classList.contains('wui-tree-treenode-leaf') || node.title.toLowerCase() !== query) continue;
     const documentPath = [];
     for (let li = leaf; li; li = li.parentElement.closest('li')) {
       documentPath.unshift(li.querySelector(':scope > div .tree-node-title').title);
@@ -164,6 +189,15 @@ function documentNodes(input) {
   return input.openPosition === undefined ? matches : false;
 }
 
+export function matchesTemplateFilterTags({ terminalTag, orgTag, viewTag, view }) {
+  if (!terminalTag || !orgTag || !viewTag || !view) return false;
+  const pcOk = /^(?:终端类型|Terminal\s*Type)\s*[:：]\s*PC$/i.test(terminalTag);
+  const orgOk = /^(?:组织管理|Org(?:anization)?(?:\s*Management)?)\s*[:：]\s*(?:企业账号级|Enterprise(?:\s*Account)?(?:\s*Level)?|Tenant(?:\s*Level)?)$/i.test(orgTag);
+  const escapedView = view.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const viewOk = new RegExp('^(?:页面类型|Page\\s*Type)\\s*[:：]\\s*' + escapedView + '$', 'i').test(viewTag);
+  return pcOk && orgOk && viewOk;
+}
+
 function templateListState({ position, pageType }) {
   const list = document.querySelector('#GZTTMP011');
   const selected = list.querySelector('.wui-tree-treenode-selected > div > a');
@@ -174,12 +208,18 @@ function templateListState({ position, pageType }) {
   const tag = key => list.querySelector('[fieldid="mdd_templatelist|showSearchCommon|' + key + '"] .wui-tag-text')?.textContent.trim();
   const selector = '[fieldid^="GZTTMP011|viewtype|"]';
   const view = list.querySelector(selector + '.wui-tag-selected')?.textContent.trim();
-  if (tag('terminaltype') !== '终端类型:PC' || tag('org') !== '组织管理:企业账号级' ||
-      !view || tag('viewtype') !== '页面类型:' + view) return false;
+  const terminalTag = tag('terminaltype') ?? '';
+  const orgTag = tag('org') ?? '';
+  const viewTag = tag('viewtype') ?? '';
+  const pcOk = /^(?:终端类型|Terminal\s*Type)\s*[:：]\s*PC$/i.test(terminalTag);
+  const orgOk = /^(?:组织管理|Org(?:anization)?(?:\s*Management)?)\s*[:：]\s*(?:企业账号级|Enterprise(?:\s*Account)?(?:\s*Level)?|Tenant(?:\s*Level)?)$/i.test(orgTag);
+  const escapedView = (view ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const viewOk = Boolean(view) && new RegExp('^(?:页面类型|Page\\s*Type)\\s*[:：]\\s*' + escapedView + '$', 'i').test(viewTag);
+  if (!pcOk || !orgOk || !viewOk) return false;
   if (!list.querySelector('.columnkey-tplId[role=gridcell], .noDataHelper .wui-empty')) return false;
   // The PC terminal also offers options explicitly labeled as mobile pages.
   const options = [...list.querySelectorAll(selector)].map(element => ({ element, name: element.textContent.trim() }))
-    .filter(({ name }) => !/[(（]移动端[)）]$/.test(name));
+    .filter(({ name }) => !/[(（](?:移动端|Mobile)[)）]$/i.test(name));
   const requested = pageType ?? view;
   const option = options.find(({ name }) => name === requested);
   if (!option) return { status: 'page_type_not_found', candidates: options.map(({ name }) => name) };
@@ -194,12 +234,28 @@ function templateListState({ position, pageType }) {
 
 export async function openTemplateList(task, page, input, nodeReady = false) {
   if (!nodeReady) {
-    const opened = await openNode(task, page, { nodeName: 'UI模板' });
+    const opened = await openNode(task, page, { nodeName: 'UI模板', nodeCode: templateNode.nodeCode });
     if (opened.status !== 'opened') return opened;
   }
-  const keyword = '#GZTTMP011 input[placeholder="请输入关键字"], #GZTTMP011 .search-tree-out-container input';
-  await until(() => page.evaluate(s => !!document.querySelector(s) &&
-    !!document.querySelector('#GZTTMP011 .wui-tree .tree-node-title[title]'), keyword), 'template tree');
+  const keyword = '#GZTTMP011 input[placeholder="请输入关键字"], #GZTTMP011 input[placeholder*="keyword" i], #GZTTMP011 .search-tree-out-container input';
+  const treeReady = await waitFor(() => page.evaluate(s => !!document.querySelector(s) &&
+    !!document.querySelector('#GZTTMP011 .wui-tree .tree-node-title[title]'), keyword), 45000);
+  if (!treeReady) {
+    let diag = '';
+    try {
+      const state = await page.evaluate(s => ({
+        url: location.href,
+        hasContainer: !!document.querySelector('#GZTTMP011'),
+        hasInput: !!document.querySelector(s),
+        treeCount: document.querySelectorAll('#GZTTMP011 .wui-tree .tree-node-title[title]').length,
+        activeTab: [...document.querySelectorAll('[class*="navLi--"].active > p[title]')].map(e => e.title),
+      }), keyword);
+      if (state && typeof state === 'object') {
+        diag = ` (observed ${JSON.stringify(state)})`;
+      }
+    } catch { /* best-effort diagnostic */ }
+    throw new Error('Timed out waiting for template tree' + diag);
+  }
   const documentName = input.documentName ?? input.documentPath?.at(-1) ?? defaultDocument;
   const documentQuery = { documentName, documentPath: input.documentPath };
   await page.fill(keyword, documentName);
@@ -275,7 +331,7 @@ async function queryNativeTemplates(input) {
   const terminal = group?.terminalTypes?.find(item => item.terminalType === terminalType);
   if (!Array.isArray(terminal?.bills)) return { fallbackReason: 'page_type_request_failed' };
   const pages = terminal.bills.filter(bill => bill.billType === 'Voucher' && bill.billName &&
-    !/[(（]移动端[)）]$/.test(bill.billName));
+    !/[(（](?:移动端|Mobile)[)）]$/i.test(bill.billName));
   const requested = pageType ?? documentName;
   const types = pages.filter(bill => bill.billName === requested);
   const bill = types.length === 1 ? types[0] : !pageType && pages.length === 1 ? pages[0] : null;

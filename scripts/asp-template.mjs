@@ -12,6 +12,12 @@ async function until(read, description) {
   throw new Error('Timed out waiting for ' + description);
 }
 
+const designerTitleSuffix = /\s*-\s*(?:单据设计器|(?:Page|Bill|Document|Form)\s+Designer)$/i;
+
+function stripDesignerTitle(title) {
+  return String(title || '').replace(designerTitleSuffix, '');
+}
+
 function templateRows(input) {
   const matches = new Map();
   for (const row of document.querySelectorAll('#GZTTMP011 [role=row]')) {
@@ -57,7 +63,7 @@ async function locateDesigner(task, page, input) {
   }
   const tab = await until(async () => (await task.tabs()).find(tab => tab.label && !previous.includes(tab.label) &&
     tab.url.startsWith(workbench + 'iuap-yonbuilder-designer/') &&
-    tab.title.replace(/\s*-\s*单据设计器$/, '') === target.templateName), 'designer for ' + target.templateName);
+    stripDesignerTitle(tab.title) === target.templateName), 'designer for ' + target.templateName);
   return { ...document, ...target, designerUrl: tab.url, pageLabel: tab.label };
 }
 
@@ -68,7 +74,7 @@ async function designerModel(input) {
   const tools = scene?.yonCodePanelModel?._aiTools;
   if (!tree?.children || !tools?.get('ai.page.save') || typeof scene.aiPageSave !== 'function') return false;
 
-  const templateName = document.title.replace(/\s*-\s*单据设计器$/, '');
+  const templateName = document.title.replace(/\s*-\s*(?:单据设计器|(?:Page|Bill|Document|Form)\s+Designer)$/i, '');
   const billNo = tree.cBillNo;
   if (!billNo || (input.billNo && input.billNo !== billNo) ||
       (input.templateName && input.templateName !== templateName)) {

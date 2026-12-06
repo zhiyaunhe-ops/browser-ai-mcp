@@ -11,13 +11,18 @@ async function loadKit() {
   return import(KIT_URL);
 }
 
-test("yonbip-ego-kit exports all 18 expected primitives", async () => {
+test("yonbip-ego-kit exports all expected v1.3 primitives", async () => {
   const kit = await loadKit();
   const expected = [
+    "DEFAULT_SITE_ALLOW_CATEGORIES",
     "checkSession",
+    "clearDialogs",
     "clickVisible",
     "ensureSpace",
     "fillGridCell",
+    "getDialogState",
+    "grantSitePermissions",
+    "handleDialog",
     "inspectFormCompact",
     "inspectPageCompact",
     "installNetHook",
@@ -28,8 +33,12 @@ test("yonbip-ego-kit exports all 18 expected primitives", async () => {
     "readNet",
     "reopenDraft",
     "runSteps",
+    "safeClose",
+    "safeGoto",
+    "safeReload",
     "saveAndReadback",
     "setHeaderField",
+    "suppressBeforeUnload",
     "waitForCondition",
     "waitIdle",
   ];
