@@ -141,3 +141,66 @@ test('matchesTemplateFilterTags accepts both Chinese and English workbench filte
     view: 'List',
   }), false);
 });
+
+test('rankDocumentCandidates ranks localized bilingual matches and avoids empty candidates', async () => {
+  const { rankDocumentCandidates } = await import('../scripts/asp-workbench.mjs');
+  const leaves = [
+    { documentName: 'Sales Order', documentPath: ['Supply Chain', 'Sales Order'] },
+    { documentName: 'General Expense Reimbursement', documentPath: ['Finance', 'Expense', 'General Expense Reimbursement'] },
+    { documentName: 'Travel Reimbursement', documentPath: ['Finance', 'Expense', 'Travel Reimbursement'] },
+    { documentName: 'Loan Application', documentPath: ['Finance', 'Expense', 'Loan Application'] },
+  ];
+  const travel = rankDocumentCandidates(leaves, { documentName: '差旅报销单' });
+  assert.equal(travel[0].documentName, 'Travel Reimbursement');
+  const general = rankDocumentCandidates(leaves, { documentName: '通用报销单' });
+  assert.equal(general[0].documentName, 'General Expense Reimbursement');
+  const partial = rankDocumentCandidates(leaves, { documentName: 'Travel Claim (ASP)' });
+  assert.equal(partial[0].documentName, 'Travel Reimbursement');
+  const unrelated = rankDocumentCandidates(leaves, { documentName: 'NonexistentXYZ', limit: 2 });
+  assert.equal(unrelated.length, 2);
+});
+
+test('queryTemplates attaches ranked candidates and strips allLeaves on document_not_found', async () => {
+  const { queryTemplates } = await import('../scripts/asp-workbench.mjs');
+  const page = queryPage({
+    status: 'document_not_found',
+    documentName: '差旅费报销单',
+    candidates: [],
+    allLeaves: [
+      { documentName: 'Purchase Contract', documentPath: ['Supply', 'Purchase Contract'] },
+      { documentName: 'Travel Reimbursement', documentPath: ['Finance', 'Expense', 'Travel Reimbursement'] },
+      { documentName: 'General Reimbursement', documentPath: ['Finance', 'Expense', 'General Reimbursement'] },
+    ],
+  });
+  const result = await queryTemplates({}, page, { documentName: '差旅费报销单' });
+  assert.equal(result.status, 'document_not_found');
+  assert.equal(result.transport, 'api');
+  assert.equal('allLeaves' in result, false);
+  assert.equal(result.totalLeaves, 3);
+  assert.equal(result.candidates[0].documentName, 'Travel Reimbursement');
+});
+
+test('openTemplateList populates fallback candidates via fetchLeftTreeLeaves when tree filter misses', async () => {
+  const { openTemplateList } = await import('../scripts/asp-workbench.mjs');
+  const page = {
+    async url() { return 'https://global.yonyoucloud.com/'; },
+    async fill() {},
+    async press() {},
+    async evaluate(fn) {
+      if (fn.name === 'nodeCodes') return ['GZTTMP011'];
+      if (fn.name === 'openNativeNode') return { request: { method: 'GET', httpStatus: 200 } };
+      if (fn.name === 'documentNodes') return [];
+      if (fn.name === 'fetchLeftTreeLeaves') {
+        return [
+          { documentName: 'Fixed Asset Card', documentPath: ['Assets', 'Fixed Asset Card'] },
+          { documentName: 'Business Entertainment Reimbursement', documentPath: ['Finance', 'Business Entertainment Reimbursement'] },
+        ];
+      }
+      return true;
+    },
+  };
+  const result = await openTemplateList({}, page, { documentName: '业务招待报销单' });
+  assert.equal(result.status, 'document_not_found');
+  assert.equal(result.documentName, '业务招待报销单');
+  assert.equal(result.candidates[0].documentName, 'Business Entertainment Reimbursement');
+});
