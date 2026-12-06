@@ -52,7 +52,7 @@ function registerYonbuilder(register, service, invoke = cli) {
       (!a.baseUrl || endpoint(s.baseUrl) === endpoint(a.baseUrl)));
     if (!matches.length) fail('SESSION_NOT_FOUND', 'No session matches the selected environment.');
     if (matches.length === 1) return matches[0];
-    if (!a.targetTenantId && !a.baseUrl && !a.sessionId) {
+    if (a.preferDefault || (!a.targetTenantId && !a.baseUrl && !a.sessionId)) {
       const preferred = matches.find(s => s.sessionId === defaultSessionId || s.isDefault);
       if (preferred) return preferred;
     }
@@ -159,6 +159,24 @@ return info;` });
       }
       return entry === 'schema' ? readSchema(argv) : invoke(entry, argv);
     });
+  register('workflow_bill_predict', '预测已有单据的审批路线和参与人，不保存单据、不提交审批。', {
+    runId: word, billType: word, billNo: word, businessObject: word, billId: word,
+    initiatorUserId: word, startProcessOrg: word, category: word, source: word,
+    variables: z.record(z.union([z.string(), z.number(), z.boolean()])), sessionId: optional
+  }, async a => {
+    const selected = await session({ baseUrl: new URL(service.run(a.runId).url).origin,
+      sessionId: a.sessionId, preferDefault: true });
+    const result = await invoke('bip-cli', ['workflow', 'bill', 'submit-predict',
+      '--business-key', randomUUID(), '--bill-type-id', a.billType, '--bill-no', a.billNo,
+      '--busi-obj-code', a.businessObject, '--bill-id', a.billId, '--initiator-user-id', a.initiatorUserId,
+      '--start-process-org', a.startProcessOrg, '--category', a.category, '--source', a.source,
+      '--variables', JSON.stringify(a.variables), '--session-id', selected.sessionId, '--raw', '--format', 'json']);
+    if (result?.errcode !== 0 || !Array.isArray(result.data) || !result.data.length) {
+      fail('PREDICTION_UNAVAILABLE', result?.errmsg || '未取得审批路线。');
+    }
+    return { status: 'predicted', nodes: result.data.map(n => ({ name: n.name, type: n.type,
+      participants: (n.operators || n.participants || []).map(p => ({ name: p.name || p.realName, id: p.id || p.userId })) })) };
+  });
   const target = { ...environment, microservice: word, bill: word, template: word, field: word };
   const fields = a => ({ 'microservice-code': a.microservice, 'bill-no': a.bill, 'tpl-id': a.template, field: a.field });
   register('yonbuilder_field_get', 'Read all exact-name field matches on a template.', target, async a => {

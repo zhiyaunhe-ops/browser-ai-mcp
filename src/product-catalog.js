@@ -12,7 +12,7 @@ const defaultGroups = {
   page: ['yonbuilder_open', 'yonbuilder_current_page'],
   designer: ['yonbuilder_designer_action', 'yonbuilder_design_knowledge'],
   rule: ['yonbuilder_interaction_rule'],
-  workflow: ['yonbuilder_workflow'],
+  workflow: ['yonbuilder_workflow', 'workflow_bill_predict'],
   cli: ['yonbuilder_cli']
 };
 

@@ -3,7 +3,7 @@
 // CLI discovery is read-only. The host acts only after resolving the target and authorization.
 const specialties = {
   workflow: {
-    match: /审批流|逐级审批|审批节点|审批人|加签|转.{0,8}审批/,
+    match: /审批流|逐级审批|审批节点|审批人|加签|转.{0,8}审批|审批.{0,8}预测|预测.{0,8}审批|submit-predict/i,
     scope: '配置审批路径、参与人和条件分支。',
     instructions: '先读取目标业务对象及已有流程，确认触发条件、审批人、分支和退回规则。草稿与发布分开确认；按已保存版本复核节点、顺序和审批人。',
     command: ['workflow'],
@@ -38,13 +38,20 @@ const specialties = {
 function specialistBrief(key, yoncode = false) {
   const { scope, instructions, command, discovery } = specialties[key];
   return { specialty: key, scope, instructions, ...(discovery && !yoncode ? { productOperation: discovery } : {
-    cliDiscovery: { entry: 'bip-cli', argv: [...command, '--help'] }
+    cliDiscovery: { entry: 'bip-cli', argv: [...command, '--help'] },
+    productOperation: { action: 'cli', operation: 'yonbuilder_cli', args: { entry: 'bip-cli', argv: [...command, '--help'] } }
   }) };
 }
 
 function routeIntent(intent, yoncode = false) {
   const routes = Object.keys(specialties).filter(key => specialties[key].match.test(intent)).map(key => specialistBrief(key, yoncode));
-  return routes.length ? { routes, guidance: yoncode ? '按本步业务结果采用适用步骤。CLI 参数是只读帮助查询；不代表已授权修改或发布。' :
+  const workflow = routes.find(r => r.specialty === 'workflow');
+  if (workflow && /审批预测|预测.{0,8}审批|审批.{0,8}预测|submit-predict/i.test(intent)) {
+    workflow.productOperation = { action: 'workflow', operation: 'workflow_bill_predict' };
+    workflow.instructions = '通过 product_tools 查询 workflow 入参并调用 workflow_bill_predict。不要提交审批。';
+    delete workflow.cliDiscovery;
+  }
+  return routes.length ? { routes, guidance: yoncode ? '把 productOperation 和本次 runId 传给 product_tools。CLI 帮助参数也由 MCP 执行，不是 Shell 命令。' :
     '按本步业务结果采用适用步骤。给出的发现调用只读，不代表已授权修改或发布。' } : {};
 }
 

@@ -44,6 +44,12 @@ test('the YonCode stdio entry discovers operations without duplicating their sig
     assert.deepEqual(profiled.criteria, []);
     const workflow = await call('product_tools', { runId: first.runId, specialist: 'workflow' });
     assert.deepEqual(workflow.cliDiscovery.argv, ['workflow', '--help']);
+    assert.equal(workflow.productOperation.operation, 'yonbuilder_cli');
+    const forecast = await call('run_begin', { ...begin, requestId: 'predict', goal: '预测本单审批路线' });
+    assert.deepEqual(forecast.scriptCache.routes[0].productOperation,
+      { action: 'workflow', operation: 'workflow_bill_predict' });
+    const catalog = await call('product_tools', { runId: forecast.runId, action: 'workflow' });
+    assert(catalog.operations.find(op => op.operation === 'workflow_bill_predict').inputSchema.required.includes('billNo'));
     assert.equal((await call('run_begin', { ...begin, goal: 'ASP 费控', requestId: 'known-edition', domain_tag: '高级版' })).domain_tag, '超级版和旗舰版');
   } finally {
     await client.close();
