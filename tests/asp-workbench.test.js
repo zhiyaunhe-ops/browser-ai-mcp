@@ -78,3 +78,45 @@ test('template query falls back to the UI and reports incomplete visible rows', 
   assert.equal(result.truncated, true);
   assert.ok(page.calls.some(call => call.method === 'fill' && call.value === '报销单'));
 });
+
+test('ready accepts hash routes on the workbench origin without forcing reload', async () => {
+  const { openNode } = await import('../scripts/asp-workbench.mjs');
+  let gotoCalls = 0;
+  const page = {
+    calls: [],
+    async url() { return 'https://global.yonyoucloud.com/#/index'; },
+    async goto() { gotoCalls++; },
+    async fill() {},
+    async evaluate(fn) {
+      if (fn.name === 'nodeCodes') return ['GZTTMP011'];
+      if (fn.name === 'openNativeNode') return { request: { method: 'GET', httpStatus: 200 } };
+      return true;
+    },
+  };
+  const result = await openNode({}, page, { nodeName: 'UI Template' });
+  assert.equal(result.status, 'opened');
+  assert.equal(result.nodeCode, 'GZTTMP011');
+  assert.equal(gotoCalls, 0);
+});
+
+test('matchesTemplateFilterTags accepts both Chinese and English workbench filter tags', async () => {
+  const { matchesTemplateFilterTags } = await import('../scripts/asp-workbench.mjs');
+  assert.equal(matchesTemplateFilterTags({
+    terminalTag: '终端类型:PC',
+    orgTag: '组织管理:企业账号级',
+    viewTag: '页面类型:通用报销单',
+    view: '通用报销单',
+  }), true);
+  assert.equal(matchesTemplateFilterTags({
+    terminalTag: 'Terminal Type: PC',
+    orgTag: 'Organization Management: Enterprise Account Level',
+    viewTag: 'Page Type: General Reimbursement',
+    view: 'General Reimbursement',
+  }), true);
+  assert.equal(matchesTemplateFilterTags({
+    terminalTag: 'Terminal Type: Mobile',
+    orgTag: 'Organization: Enterprise',
+    viewTag: 'Page Type: List',
+    view: 'List',
+  }), false);
+});

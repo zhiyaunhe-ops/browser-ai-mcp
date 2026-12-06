@@ -3,7 +3,9 @@
  *
  * Usage inside any Ego Lite `.mjs` script:
  *   import {
- *     ensureSpace, installNetHook, markNet, readNet, waitForCondition, waitIdle,
+ *     ensureSpace, suppressBeforeUnload, getDialogState, handleDialog, clearDialogs,
+ *     safeGoto, safeReload, safeClose, grantSitePermissions,
+ *     installNetHook, markNet, readNet, waitForCondition, waitIdle,
  *     clickVisible, openService, openExpenseMenuAndNew, setHeaderField, pickRefer,
  *     fillGridCell, saveAndReadback, reopenDraft, inspectFormCompact,
  *     inspectPageCompact, runSteps, checkSession
@@ -17,6 +19,39 @@
  */
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const _suppressedNewDocPages = new WeakSet();
+
+const BEFOREUNLOAD_SUPPRESS_SCRIPT = `(() => {
+  const suppressWin = (win) => {
+    try {
+      if (!win || win.__egoKitBeforeUnloadSuppressed) return;
+      const proto = win.EventTarget && win.EventTarget.prototype;
+      if (proto && !proto.__egoKitAddEventWrapped) {
+        const origAdd = proto.addEventListener;
+        proto.addEventListener = function (type, listener, options) {
+          if (String(type).toLowerCase() === "beforeunload") return;
+          return origAdd.call(this, type, listener, options);
+        };
+        proto.__egoKitAddEventWrapped = true;
+      }
+      try { win.onbeforeunload = null; } catch {}
+      try {
+        Object.defineProperty(win, "onbeforeunload", {
+          configurable: true,
+          get() { return null; },
+          set() {},
+        });
+      } catch {}
+      win.__egoKitBeforeUnloadSuppressed = true;
+    } catch {}
+  };
+  suppressWin(window);
+  try {
+    for (let i = 0; i < window.frames.length; i += 1) {
+      suppressWin(window.frames[i]);
+    }
+  } catch {}
+})();`;
 
 function toRegexSpec(v) {
   if (v instanceof RegExp) return { source: v.source, flags: v.flags };
@@ -25,9 +60,319 @@ function toRegexSpec(v) {
 }
 
 /**
- * Reuse or create a TaskSpace by numeric ID or exact name, and return its active managed Page.
+ * Return the currently open native JavaScript dialog state from `page.info()`, or `null`.
  */
-export async function ensureSpace(nameOrId, { profileId } = {}) {
+export async function getDialogState(page) {
+  try {
+    const info = await page.info();
+    return info?.dialog || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Handle one or more currently open native JavaScript dialogs (`beforeunload`, `alert`, `confirm`, `prompt`).
+ * Returns `{ handled, dialogs }` without throwing if no dialog is present.
+ */
+export async function handleDialog(page, {
+  action = "accept",
+  promptText,
+  maxDialogs = 5,
+  acceptTypes = null,
+  dismissTypes = null,
+} = {}) {
+  const dialogs = [];
+  for (let i = 0; i < maxDialogs; i += 1) {
+    const dialog = await getDialogState(page);
+    if (!dialog) break;
+
+    const dtype = String(dialog.type || "").toLowerCase();
+    let shouldAccept = action !== "dismiss";
+    if (Array.isArray(dismissTypes) && dismissTypes.map((t) => String(t).toLowerCase()).includes(dtype)) {
+      shouldAccept = false;
+    } else if (Array.isArray(acceptTypes) && acceptTypes.map((t) => String(t).toLowerCase()).includes(dtype)) {
+      shouldAccept = true;
+    }
+
+    let ok = false;
+    let method = shouldAccept ? "acceptDialog" : "dismissDialog";
+    try {
+      ok = shouldAccept
+        ? await page.acceptDialog(promptText !== undefined ? String(promptText) : undefined)
+        : await page.dismissDialog();
+    } catch {
+      ok = false;
+    }
+
+    if (!ok) {
+      method = "cdp:Page.handleJavaScriptDialog";
+      try {
+        const params = shouldAccept
+          ? (promptText !== undefined ? { accept: true, promptText: String(promptText) } : { accept: true })
+          : { accept: false };
+        await page.cdp("Page.handleJavaScriptDialog", params);
+        ok = true;
+      } catch {
+        ok = false;
+      }
+    }
+
+    dialogs.push({
+      type: dialog.type || "unknown",
+      message: dialog.message || "",
+      action: shouldAccept ? "accept" : "dismiss",
+      method,
+      ok,
+    });
+    if (!ok) break;
+    await sleep(120);
+  }
+  return { handled: dialogs.length, dialogs };
+}
+
+/**
+ * Convenience wrapper that accepts any currently open native JS dialog(s).
+ */
+export async function clearDialogs(page, options = {}) {
+  return handleDialog(page, { action: "accept", ...options });
+}
+
+/**
+ * Prevent `beforeunload` ("Leave site? Changes you made may not be saved.") dialogs
+ * on both the current document (plus accessible same-origin iframes) and all future
+ * documents/iframes loaded in this Page via `Page.addScriptToEvaluateOnNewDocument`.
+ */
+export async function suppressBeforeUnload(page, { installOnNewDocument = true } = {}) {
+  let newDocIdentifier = null;
+  if (installOnNewDocument && !_suppressedNewDocPages.has(page)) {
+    try {
+      const res = await page.cdp("Page.addScriptToEvaluateOnNewDocument", {
+        source: BEFOREUNLOAD_SUPPRESS_SCRIPT,
+      });
+      newDocIdentifier = res?.identifier ?? true;
+      _suppressedNewDocPages.add(page);
+    } catch {
+      // Ignore if target does not accept CDP at this instant.
+    }
+  }
+
+  let currentCleared = false;
+  const openDialog = await getDialogState(page);
+  if (!openDialog) {
+    try {
+      await page.evaluate(BEFOREUNLOAD_SUPPRESS_SCRIPT);
+      currentCleared = true;
+    } catch {
+      currentCleared = false;
+    }
+  }
+
+  return { ok: !!(newDocIdentifier || currentCleared || _suppressedNewDocPages.has(page)), currentCleared, newDocIdentifier };
+}
+
+async function runWithDialogAutoAccept(page, fn, { acceptDialog = true, pollMs = 200 } = {}) {
+  if (!acceptDialog) {
+    const value = await fn();
+    return { value, dialogsHandled: [] };
+  }
+
+  let done = false;
+  const dialogsHandled = [];
+  const watcher = (async () => {
+    while (!done) {
+      await sleep(pollMs);
+      if (done) break;
+      const res = await handleDialog(page, { action: "accept", maxDialogs: 3 }).catch(() => ({ handled: 0, dialogs: [] }));
+      if (res.handled > 0) dialogsHandled.push(...res.dialogs);
+    }
+  })();
+
+  try {
+    const value = await fn();
+    return { value, dialogsHandled };
+  } finally {
+    done = true;
+    await watcher.catch(() => {});
+  }
+}
+
+/**
+ * Navigate safely without hanging on `beforeunload` or stale native JS dialogs.
+ */
+export async function safeGoto(page, url, {
+  waitUntil = "domcontentloaded",
+  timeout = 25000,
+  acceptDialog = true,
+  suppress = true,
+  referer,
+} = {}) {
+  const dialogsHandled = [];
+  if (acceptDialog) {
+    const pre = await clearDialogs(page);
+    dialogsHandled.push(...pre.dialogs);
+  }
+  if (suppress) {
+    await suppressBeforeUnload(page);
+  }
+  const opts = { waitUntil, timeout };
+  if (referer !== undefined) opts.referer = referer;
+  const { dialogsHandled: mid } = await runWithDialogAutoAccept(
+    page,
+    () => page.goto(url, opts),
+    { acceptDialog }
+  );
+  dialogsHandled.push(...mid);
+  return {
+    ok: true,
+    url: await page.url().catch(() => url),
+    dialogsHandled,
+  };
+}
+
+/**
+ * Reload safely without hanging on `beforeunload` or stale native JS dialogs.
+ */
+export async function safeReload(page, {
+  waitUntil = "domcontentloaded",
+  timeout = 25000,
+  acceptDialog = true,
+  suppress = true,
+} = {}) {
+  const dialogsHandled = [];
+  if (acceptDialog) {
+    const pre = await clearDialogs(page);
+    dialogsHandled.push(...pre.dialogs);
+  }
+  if (suppress) {
+    await suppressBeforeUnload(page);
+  }
+  const { dialogsHandled: mid } = await runWithDialogAutoAccept(
+    page,
+    () => page.reload({ waitUntil, timeout }),
+    { acceptDialog }
+  );
+  dialogsHandled.push(...mid);
+  return {
+    ok: true,
+    url: await page.url().catch(() => ""),
+    dialogsHandled,
+  };
+}
+
+/**
+ * Close a Page safely without hanging on `beforeunload` or open native JS dialogs.
+ */
+export async function safeClose(page, { acceptDialog = true, suppress = true } = {}) {
+  const dialogsHandled = [];
+  if (acceptDialog) {
+    const pre = await clearDialogs(page);
+    dialogsHandled.push(...pre.dialogs);
+  }
+  if (suppress) {
+    await suppressBeforeUnload(page, { installOnNewDocument: false });
+  }
+  const { dialogsHandled: mid } = await runWithDialogAutoAccept(
+    page,
+    () => page.close(),
+    { acceptDialog }
+  );
+  dialogsHandled.push(...mid);
+  return { ok: true, dialogsHandled };
+}
+
+export const DEFAULT_SITE_ALLOW_CATEGORIES = [
+  "multiple-automatic-downloads",
+  "popups",
+  "clipboard",
+  "local-network",
+  "loopback-network",
+  "location",
+  "notifications",
+  "window-management",
+  "local-fonts",
+  "idle-detection",
+  "auto-picture-in-picture",
+  "captured-surface-control",
+  "web-app-installation",
+];
+
+/**
+ * Persistently grant Chrome site permissions for one or more origins in the current Profile
+ * via `chrome://settings/content/siteDetails` (works even while Ego Lite is running).
+ */
+export async function grantSitePermissions(page, {
+  origins = [
+    "https://global.yonyoucloud.com",
+    "https://c1.yonyoucloud.com",
+    "https://c2.yonyoucloud.com",
+    "https://c4.yonyoucloud.com",
+    "https://design.yonyoucloud.com",
+    "https://euc.yonyoucloud.com",
+  ],
+  categories = DEFAULT_SITE_ALLOW_CATEGORIES,
+} = {}) {
+  const results = {};
+  for (const origin of origins) {
+    const url = `chrome://settings/content/siteDetails?site=${encodeURIComponent(origin)}`;
+    await safeGoto(page, url, { waitUntil: "domcontentloaded", timeout: 15000, suppress: false });
+    await page.waitForFunction(
+      () => {
+        let found = 0;
+        const walk = (root) => {
+          if (!root || !root.querySelectorAll) return;
+          for (const el of root.querySelectorAll("*")) {
+            if (el.tagName && el.tagName.toLowerCase() === "site-details-permission") found += 1;
+            if (el.shadowRoot) walk(el.shadowRoot);
+          }
+        };
+        walk(document);
+        return found >= 10;
+      },
+      undefined,
+      { timeout: 10000, polling: 150 }
+    );
+    await sleep(250);
+    results[origin] = await page.evaluate((cats) => {
+      const wanted = new Set(cats);
+      const changed = {};
+      const walk = (root) => {
+        if (!root || !root.querySelectorAll) return;
+        for (const el of root.querySelectorAll("*")) {
+          if (el.tagName && el.tagName.toLowerCase() === "site-details-permission") {
+            const cat = el.category || el.getAttribute("category") || "";
+            if (wanted.has(cat)) {
+              const sel = el.shadowRoot?.querySelector("select");
+              if (sel && [...sel.options].some((o) => o.value === "allow" && !o.disabled)) {
+                const prev = sel.value;
+                if (prev !== "allow") {
+                  sel.value = "allow";
+                  sel.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+                }
+                changed[cat] = { prev, now: sel.value };
+              }
+            }
+          }
+          if (el.shadowRoot) walk(el.shadowRoot);
+        }
+      };
+      walk(document);
+      return changed;
+    }, categories);
+    await sleep(250);
+  }
+  return { ok: true, results };
+}
+
+/**
+ * Reuse or create a TaskSpace by numeric ID or exact name, and return its active managed Page.
+ * By default, clears any stale native JS dialogs and suppresses future `beforeunload` prompts.
+ */
+export async function ensureSpace(nameOrId, {
+  profileId,
+  autoSuppressBeforeUnload = true,
+  autoClearDialogs = true,
+} = {}) {
   const spaces = await globalThis.listTaskSpaces();
   const entry =
     typeof nameOrId === "number"
@@ -62,13 +407,20 @@ export async function ensureSpace(nameOrId, { profileId } = {}) {
     }
   }
 
+  const dialogsCleared = autoClearDialogs ? await clearDialogs(page) : { handled: 0, dialogs: [] };
+  const beforeUnloadSuppressed = autoSuppressBeforeUnload
+    ? await suppressBeforeUnload(page)
+    : { ok: false, currentCleared: false, newDocIdentifier: null };
+
   return {
     task,
     page,
     spaceId: task.spaceId,
     label: page.label,
     url: await page.url(),
-    title: await page.title(),
+    title: await page.title().catch(() => ""),
+    dialogsCleared,
+    beforeUnloadSuppressed,
     tabs: (await task.tabs()).map((t) => ({
       label: t.label,
       title: t.title,
@@ -274,8 +626,25 @@ export async function clickVisible(page, {
 
 /**
  * Detect whether the current page has dropped to CAS login or a session-expired mask.
+ * Checks native JS dialog state first so an open dialog does not throw `PageDialogOpenedError`.
  */
-export async function checkSession(page) {
+export async function checkSession(page, { autoAcceptDialog = false } = {}) {
+  let nativeDialog = await getDialogState(page);
+  if (nativeDialog && autoAcceptDialog) {
+    await clearDialogs(page);
+    nativeDialog = await getDialogState(page);
+  }
+  if (nativeDialog) {
+    return {
+      ok: true,
+      blockedByDialog: true,
+      nativeDialog,
+      casUrl: false,
+      expiredText: false,
+      loginForm: false,
+      url: nativeDialog.url || (await page.url().catch(() => "")),
+    };
+  }
   return page.evaluate(() => {
     const href = location.href || "";
     const body = (document.body?.innerText || "").slice(0, 1500);
@@ -308,7 +677,7 @@ export async function openExpenseMenuAndNew(page, {
 
   const curUrl = await page.url();
   if (!curUrl || !curUrl.includes("yonyoucloud.com")) {
-    await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout });
+    await safeGoto(page, baseUrl, { waitUntil: "domcontentloaded", timeout });
     await waitIdle(page, { timeout: 15000 });
   }
 
@@ -1008,8 +1377,12 @@ export async function inspectFormCompact(page, {
   headerFields = [],
   gridField = null,
   maxRows = 10,
+  autoAcceptDialog = false,
 } = {}) {
-  const sess = await checkSession(page);
+  const sess = await checkSession(page, { autoAcceptDialog });
+  if (sess.blockedByDialog) {
+    return { sessionOk: true, blockedByDialog: true, nativeDialog: sess.nativeDialog, url: sess.url };
+  }
   const state = await page.evaluate(
     ({ billNo, headerFields, gridField, maxRows }) => {
       const activeTabs = [...document.querySelectorAll(".wui-tabs-tab, [role='tab']")]
@@ -1103,7 +1476,7 @@ export async function openService(page, {
 
   const curUrl = await page.url();
   if (!curUrl || !curUrl.includes("yonyoucloud.com")) {
-    await page.goto(baseUrl, { waitUntil: "domcontentloaded", timeout });
+    await safeGoto(page, baseUrl, { waitUntil: "domcontentloaded", timeout });
     await waitIdle(page, { timeout: 15000 });
   }
 
@@ -1152,7 +1525,7 @@ export async function openService(page, {
 
   if (!viaHandler.ok) {
     const targetUrl = `${baseUrl.replace(/\/$/, "")}/#/service/${encodeURIComponent(resolvedCode)}`;
-    await page.goto(targetUrl, { waitUntil: "domcontentloaded", timeout });
+    await safeGoto(page, targetUrl, { waitUntil: "domcontentloaded", timeout });
   }
 
   await waitIdle(page, { timeout: Math.min(timeout, 15000), quietMs: 600 });
@@ -1182,8 +1555,11 @@ export async function openService(page, {
  * Generic compact snapshot for ANY YonBIP page (admin rules, lists, dialogs, forms) —
  * replaces one-off DOM probe scripts (`dom.mjs`, `cols.mjs`, `panes.mjs`) and screenshot polling.
  */
-export async function inspectPageCompact(page, { maxRows = 10, maxButtons = 25, maxInputs = 30 } = {}) {
-  const sess = await checkSession(page);
+export async function inspectPageCompact(page, { maxRows = 10, maxButtons = 25, maxInputs = 30, autoAcceptDialog = false } = {}) {
+  const sess = await checkSession(page, { autoAcceptDialog });
+  if (sess.blockedByDialog) {
+    return { sessionOk: true, blockedByDialog: true, nativeDialog: sess.nativeDialog, url: sess.url };
+  }
   const snap = await page.evaluate(
     ({ maxRows, maxButtons, maxInputs }) => {
       const vis = (el) => {
@@ -1253,6 +1629,7 @@ export async function inspectPageCompact(page, { maxRows = 10, maxButtons = 25, 
  * failure and attaching `inspectPageCompact(page)` so one script replaces 5–15 micro-scripts.
  *
  * Supported step `do` values:
+ *   "goto" | "reload" | "clearDialogs" | "suppressBeforeUnload" |
  *   "service" | "openNew" | "click" | "header" | "refer" | "grid" |
  *   "save" | "reopenDraft" | "waitIdle" | "inspect" | "inspectForm" | "screenshot"
  */
@@ -1264,6 +1641,18 @@ export async function runSteps(page, steps, { stopOnError = true } = {}) {
     let result;
     try {
       switch (step.do) {
+        case "goto":
+          result = await safeGoto(page, step.url, step);
+          break;
+        case "reload":
+          result = await safeReload(page, step);
+          break;
+        case "clearDialogs":
+          result = { ok: true, ...(await clearDialogs(page, step)) };
+          break;
+        case "suppressBeforeUnload":
+          result = await suppressBeforeUnload(page, step);
+          break;
         case "service":
           result = await openService(page, step);
           break;
