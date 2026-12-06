@@ -39,6 +39,12 @@ node src/mcp.js --help
 
 升级时用新版 Browser MCP 打开一次原数据目录。它为已有评估提供 `browser_review_attempts_v1` 和 `browser_review_evidence_v1` 两个只读日志视图，供 Toolkit 读取原评估、验收条件和证据引用。
 
+## 在 YonCode 业务工作区启用 Shell 入口检查（Windows）
+
+审批预测由 `product_tools` 的 `workflow_bill_predict` 执行，无需启动浏览器。要让 YonCode 拒绝已识别的业务 CLI 和直接 Ego 命令，同时保留普通 PowerShell，可把 [业务入口钩子](yoncode/hooks/yoncode-business-entry.ps1) 注册为业务工作区 PowerShell、Bash 的 `PreToolUse` 命令。
+
+已经为这两个工具注册了 `require-ego-lite.ps1` 的工作区，可以将 [安装脚本](yoncode/hooks/install-yoncode-business-entry.ps1) 和业务入口钩子一起复制到该工作区的 `tools` 目录，然后用 PowerShell 7 运行安装脚本。它在原钩子上接入检查，仅对这个工作区生效。这是工具调用检查，不是操作系统网络隔离。
+
 ## 生成本机的 MCP 配置
 
 保持终端在同一目录。先按系统找到 ego 可执行文件。
