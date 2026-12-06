@@ -7,7 +7,7 @@ description: 在 YonBIP 目标环境登录、导航、编辑设计器模板并�
 
 ## 预测审批路线
 
-用 `run_begin` 登记目标单据所在环境和“预测审批路线”。随后在同一 run 调用 `product_tools(action="workflow")` 查看参数，再调用 `operation="workflow_bill_predict"`。传单据号 `billNo` 和单据主键 `billId`，返回 `nodes` 中的节点和参与人。它不提交单据，也不打开浏览器；CLI 文档里的参数由 MCP 服务端使用，不要复制到 PowerShell。
+用 `run_begin` 登记目标单据所在环境和“预测审批路线”。随后在同一 run 调用 `product_tools(action="workflow")` 查看完整参数契约，再调用 `operation="workflow_bill_predict"`（必填 `billType`、`billNo`、`businessObject`、`billId`、`initiatorUserId`、`startProcessOrg`、`category`、`source`，可选 `variables` / `sessionId` / `targetTenantId`），返回 `nodes` 中的节点和参与人。它不提交单据，也不打开浏览器；CLI 文档里的参数由 MCP 服务端使用，不要复制到 PowerShell。
 
 ## 主驾设计器
 
