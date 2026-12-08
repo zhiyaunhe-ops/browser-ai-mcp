@@ -75,6 +75,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
         ...(error.cli ? { cli: error.cli } : {}),
         ...(error.currentRevision === undefined ? {} : { currentRevision: error.currentRevision }),
         ...(error.runId === undefined ? {} : { runId: error.runId }),
+        ...(error.existingRequest === undefined ? {} : { existingRequest: error.existingRequest }),
         ...(error.blockingExecutions === undefined ? {} : { blockingExecutions: error.blockingExecutions }),
         ...(error.readbacks === undefined ? {} : { readbacks: error.readbacks }),
         ...(error.executionStarted === undefined ? {} : { executionStarted: error.executionStarted }),
@@ -212,8 +213,9 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   register('script_find', 'Find a reusable procedure for the current business step in this run.', {
     runId: text, intent: text.max(500), context: browserContext.optional()
   }, args => service.findScript(args));
-  register('browser_run', '在已有 run 中执行一个 ego 轮次。传 code（可用 task、page、input）或缓存脚本简报中的 invoke.script。args 作为 input。多账号测试可在 run_begin 或首次 browser_run 时传 profileId（如 "Profile 1" 配置、"Profile 2" 验收；仅新建 Ego 空间时生效，切换 Profile 请另开 run）。创建或导入 Profile 前先计数，本机总数不得超过 3 个。用返回的 executionId 查询状态、结果和网络记录。', {
+  register('browser_run', '在已有 run 中执行一个 ego 轮次。code、codeFile、缓存脚本简报中的 invoke.script 三选一；codeFile 是 MCP 服务所在机器的绝对 UTF-8 文件路径（最多 1 MiB），code 可用 task、page、input。args 作为 input。多账号测试可在 run_begin 或首次 browser_run 时传 profileId（如 "Profile 1" 配置、"Profile 2" 验收；仅新建 Ego 空间时生效，切换 Profile 请另开 run）。创建或导入 Profile 前先计数，本机总数不得超过 3 个。用返回的 executionId 查询状态、结果和网络记录。', {
     ...idempotent, purpose: z.enum(['execute', 'observe']), code: text.optional(),
+    codeFile: text.optional().describe('Absolute UTF-8 source file on the MCP host, up to 1 MiB; alternative to code or script. Contents participate in requestId deduplication.'),
     script: z.object({ id: text, version: text, briefingId: text.optional() }).optional(),
     scriptBriefingId: text.optional(), fallbackReason: text.optional(), context: browserContext.optional(),
     args: z.unknown().optional(), timeoutMs: z.number().int().min(1000).max(120000).optional(),
@@ -222,8 +224,9 @@ function createMcpServer(service = createService(), toolset = 'execution') {
     resumeAfterUserAction: z.boolean().optional(), memo: z.boolean().optional(),
     resolutions: z.array(z.object({ executionId: text, observationId: text, note: text })).optional()
   }, args => service.browserRun(args));
-  register('run_get', 'Read saved run results without replaying. For several rounds of one run or its prior acceptance, omit executionId and request view:"status" for results, observation IDs, outcome and sealed readbacks together. If these fields answer the question, reply without re-reading individual rounds. Omit view for full history; evidence_query is for missing or requested event details.', {
-    runId: text, executionId: text.optional(), view: z.literal('status').optional(), ...pagination
+  register('run_get', 'Read saved run results without replaying. Poll with view:"summary" and executionId for states, errors and result locators without result bodies. Without executionId, summary returns the latest round by default plus counts for all states. Pass its changeToken as ifChangedSince to suppress an unchanged summary; then read view:"status" once for result/acceptance details. A succeeded execution alone does not establish business success. For several rounds of one run or its prior acceptance, omit executionId and request view:"status" for results, observation IDs, outcome and sealed readbacks together. If these fields answer the question, reply without re-reading individual rounds. Omit view for full history; evidence_query is for missing or requested event details.', {
+    runId: text, executionId: text.optional(), view: z.enum(['status', 'summary']).optional(), ...pagination,
+    ifChangedSince: text.optional().describe('Only for view:summary. Return notModified when the visible summary is unchanged.')
   }, args => service.get(args));
   register('run_finish', 'Close a run with its outcome and criterion-to-observation references. Success requires matching independent readbacks after the last write. For unknown, partialHandoff records the primary reason, remaining work and observed steps.' +
     (yoncode ? ' In YonCode, the Ego space is retained for 30 seconds after the session ends.' : ''), {

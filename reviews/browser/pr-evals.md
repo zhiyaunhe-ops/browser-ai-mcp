@@ -108,3 +108,16 @@
 ## Related documents
 
 - [评审操作](../../references/browser-eval.md)
+
+
+## 2026-12-08 — Scoped MCP diagnostics and evidence export
+
+Problem IDs: MCP-20261208-CODE-SOURCE, MCP-20261208-POLLING, MCP-20261208-EVIDENCE.
+
+A private, redacted four-session export contained 236 calls / 944 events. Browser-targeted calls numbered 227; 141 run_get calls already used view:status and accounted for 353,431 of 492,211 transcript output bytes. These are scoped observations, not host-wide failure rates, network byte counts or tokens. Repeated terminal entries and unsupported codeFile arguments motivate this change. Raw logs remain private; no business payloads are committed.
+
+Changes: optional host-local UTF-8 codeFile with byte-sensitive request deduplication; view:summary with conditional ifChangedSince and explicit status-detail locators; conflict pointers; nonblocking page.evaluate closure warnings; selected-run read-only SQLite export with credential projection, SQL/coverage/SHA256 manifest and no payload truncation. Existing status responses, Profile support, authorization and execution-state controls are retained.
+
+Validation: Node 24.22.3; 260 passed, 1 skipped, 0 failed in both the yoncode-based candidate and an isolated copy of the actual on-device b259b129 source with the same narrow edits. The skip requires an unavailable external Toolkit checkout. New tests use real MCP Client/InMemoryTransport, controllable adapters and temporary SQLite files; export tests include an active WAL and unchanged DB/WAL bytes. Documentation link checks pass on the complete repository candidate. Independent source review found no blocking correctness issue.
+
+Limits: no live browser/UAT action was replayed, no live server was replaced, and no end-to-end business speed or token improvement is claimed. The lightweight query is opt-in; the caller must switch polling to summary and read status when it needs actual results. A closure warning does not block execution because same-named page globals can be valid. Export redacts credentials, retains business/personal content and cannot recover calls the server never stored.

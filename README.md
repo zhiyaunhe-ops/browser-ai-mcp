@@ -13,6 +13,28 @@
 
 ## 开发
 
+### 脚本文件与轻量轮询
+
+`browser_run` 的 `code`、`codeFile`、缓存简报中的 `script` 三选一。`codeFile` 是 **MCP 服务所在机器**上的绝对 UTF-8 文件路径，最多 1 MiB；服务读入文件后仍执行同一套脚本检查和浏览器生命周期。文件内容参与 `requestId` 幂等比较：相同请求重复调用不会再执行，文件内容变更后应为有意的新动作使用新的 `requestId`。读取结果用 `run_get`，不用重发执行请求。
+
+```json
+{"runId":"RUN_ID","requestId":"inspect-1","purpose":"observe","codeFile":"C:/work/inspect.mjs"}
+```
+
+轮询使用 `run_get({runId, executionId, view:"summary"})`。它返回执行状态、错误、告警、观察 ID 和完整结果的查询指针，不重复返回结果正文。不传 `executionId` 时默认只返回最新一轮，并提供全部轮次的状态计数和 `hasMoreExecutions`。需要多个摘要时可传 `limit`。
+
+后续轮询可把返回的 `changeToken` 放入 `ifChangedSince`；摘要没有变化时只返回 `notModified:true`。这个 token 表示摘要内容未变，不代表完整证据或业务内容没有变化。终态后按 `details.arguments` 查询 `view:"status"` 取得结果和验收依据。一次脚本执行成功不等于业务验收成功。现有 `status` 和不传 `view` 的返回行为保持兼容。
+
+### 按运行导出证据
+
+```sh
+node scripts/export-run-evidence.mjs --db /absolute/path/browser-ai.sqlite --run-id RUN_ID --output-dir /absolute/path/new-export
+```
+
+`--run-id` 可重复。导出器只读取显式数据库和所选运行，使用参数化 SELECT 和同一个只读 SQLite 快照，不启动浏览器。输出 `entities.jsonl`、`evidence.jsonl` 和含 SQL、绑定参数、条数、缺口及 SHA256 的 `manifest.json`。输出目录必须尚不存在。
+
+导出不裁剪长 payload，并替换凭据值；它保留业务正文，外发前仍需按接收范围处理个人资料。服务端未入库的参数拒绝、宿主确认失败等，需同时提供调用方原始 tool-call/result JSONL。数据库导出不能恢复采集前缺失或已截断的内容。
+
 运行 `npm test`；文档链接用 `npm run check:docs` 检查。已安装 Ego Lite 时可运行 `npm run test:e2e`。
 
 ## Related documents

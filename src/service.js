@@ -15,6 +15,7 @@ const { routeIntent } = require('./business-routing');
 const { ScriptCache, nodeFromUrl, SAME_ORIGIN_PAGE_PREPARATION } = require('./script-cache');
 const { MEMO_SHORT } = require('./memo');
 const { assertProgram } = require('./program-contract');
+const { resolveCodeFile } = require('./browser-source');
 const { callReviewToolkit, resolveDomainTag, resolveDomainTags } = require('./review/review-toolkit');
 
 const problem = (code, message, details = {}) => Object.assign(new Error(message), { code, ...details });
@@ -203,7 +204,9 @@ class BrowserService {
     const key = `${tool}:${runId || ''}:${args.requestId}`;
     const hash = fingerprint(args);
     const previous = this.store.get('request', key);
-    if (previous && previous.hash !== hash) throw problem('REQUEST_CONFLICT', 'requestId already has a different payload');
+    if (previous && previous.hash !== hash) throw problem('REQUEST_CONFLICT',
+      'requestId already has a different payload. Read the saved run with run_get; use a new requestId only for an intentional new action.',
+      { existingRequest: { tool, runId: previous.runId || runId, executionId: previous.executionId } });
     return { key, hash, previous };
   }
   saveRequest(request, result) {
@@ -468,6 +471,7 @@ class BrowserService {
   }
 
   async browserRun(args, { lastWriteSequence } = {}) {
+    args = resolveCodeFile(args);
     await this.refresh(args.runId);
     const execution = this.store.transaction(() => {
       const run = this.run(args.runId);
@@ -514,7 +518,9 @@ class BrowserService {
           }
         }
       }
-      required(code, 'code');
+      if (typeof code !== 'string' || !code.trim()) throw problem('INVALID_ARGUMENT',
+        'Provide code (inline JavaScript), codeFile (an absolute UTF-8 file on the MCP host), or script from the current briefing.',
+        { executionStarted: false });
       if (!['execute', 'observe'].includes(args.purpose)) throw problem('INVALID_ARGUMENT', 'purpose must be execute or observe');
       if (args.timeoutMs !== undefined && (!Number.isInteger(args.timeoutMs) || args.timeoutMs < 1000 || args.timeoutMs > 120000)) throw problem('INVALID_ARGUMENT', 'timeoutMs must be between 1000 and 120000');
       const previous = this.executions(run.runId);
@@ -570,6 +576,7 @@ class BrowserService {
       }
       const execution = { executionId, runId: run.runId, requestId: args.requestId, state: 'queued',
         sequence: ++run.sequence, purpose: args.purpose, code, ...(usedScript ? { scriptCache: usedScript } : {}),
+        ...(args.codeFile ? { codeSource: { kind: 'file', path: args.codeFile, sha256: args.codeFileSha256 } } : {}),
         ...(preparePage ? { preparePage } : {}), args: args.args ?? null,
         ...(previous.length ? { previousExecutionId: previous.at(-1).executionId } : {}),
         ...edition(run.domain_tag),
@@ -707,6 +714,14 @@ class BrowserService {
       observationId, error, recovery, pageMemos, networkCapture, programWarnings,
       resultArtifact: path.join(directory, 'result.json') };
   }
+  executionSummary(execution) {
+    return { ...executionReference(execution), purpose: execution.purpose, sequence: execution.sequence,
+      observationId: execution.observationId, error: execution.error, recovery: execution.recovery,
+      programWarnings: execution.programWarnings,
+      resultAvailable: execution.result !== undefined && execution.result !== null,
+      details: { tool: 'run_get', arguments: { runId: execution.runId,
+        executionId: execution.executionId, view: 'status' } } };
+  }
   recalledForEdition(run) {
     return run.recalledMemory?.domain_tag === run.domain_tag ? run.recalledMemory : undefined;
   }
@@ -717,14 +732,30 @@ class BrowserService {
     clearTimeout(timer);
   }
   async get(args) {
+    if (args.ifChangedSince !== undefined && args.view !== 'summary') throw problem('INVALID_ARGUMENT',
+      'ifChangedSince is only supported with view:"summary".');
+    if (args.view === 'summary' && args.cursor !== undefined) throw problem('INVALID_ARGUMENT',
+      'Use executionId or limit with view:"summary"; cursor is for evidence pagination in view:"status" or evidence_query.');
     const run = await this.refresh(args.runId);
     let executions = this.executions(run.runId);
+    const allExecutions = executions;
     const executionCount = executions.length;
     const progress = acceptanceProgress(run.criteria || [], executions, run.lastWriteSequence, run.steps);
     if (args.executionId) {
       executions = executions.filter(e => e.executionId === args.executionId);
       if (!executions.length) throw problem('EXECUTION_NOT_FOUND', 'Execution does not belong to this run');
-    } else executions = executions.slice(-(args.limit || 30));
+    } else executions = executions.slice(-(args.limit || (args.view === 'summary' ? 1 : 30)));
+    if (args.view === 'summary') {
+      const executionStates = {};
+      for (const execution of allExecutions) executionStates[execution.state] = (executionStates[execution.state] || 0) + 1;
+      const summary = { runId: run.runId, view: 'summary', state: run.state, ...edition(run.domain_tag),
+        outcome: run.outcome, reviewState: this.reviewState(run), executionCount, executionStates,
+        returnedExecutionCount: executions.length, hasMoreExecutions: executions.length < executionCount,
+        acceptanceProgress: progress, executions: executions.map(e => this.executionSummary(e)) };
+      const changeToken = fingerprint(summary);
+      if (args.ifChangedSince === changeToken) return { runId: run.runId, view: 'summary', notModified: true, changeToken };
+      return { ...summary, changeToken };
+    }
     const readbacks = run.feedback ? { readbacks: this.criterionReadbacks(run) } : {};
     if (args.view === 'status') {
       let evidence;
