@@ -259,6 +259,53 @@ test('run_finish measures the actual long JSON-RPC id, not a placeholder', async
   assert.equal(full.executions.length, 2);
 });
 
+test('run_finish marks an id-only budget impossibility instead of claiming a fit', async t => {
+  const adapter = {
+    async run(options) {
+      const marker = options.code.match(/marker:\s*"([^"]+)"/)?.[1] ?? null;
+      return { state: 'succeeded', result: marker === null ? null : { marker }, spaceId: 41, executionStopped: true };
+    },
+    async finish() { return { state: 'succeeded', executionStopped: true }; },
+    async recover() { return null; }
+  };
+  const service = createService({ dataDir: temporaryDirectory(), egoAdapter: adapter, waitMs: 5 });
+  const client = await withMcp(t, service);
+  const begin = (await client.callTool({ name: 'run_begin', arguments: {
+    requestId: 'budget-impossible-id-begin', goal: 'Check an id that cannot fit the finish budget',
+    url: 'http://127.0.0.1:43127/customers',
+    criteria: [
+      { id: 'case10-slow-readonly', path: 'marker', equals: 'slow-ok' },
+      { id: 'case11-idempotent-readonly', path: 'marker', equals: 'idem-a' }
+    ]
+  } })).structuredContent.data;
+  const observe = async (requestId, marker) => {
+    const result = (await client.callTool({ name: 'browser_run', arguments: {
+      runId: begin.runId, requestId, purpose: 'observe', code: `return { marker: "${marker}" };`
+    } })).structuredContent.data;
+    return waitForExecution(client, begin.runId, result.executionId);
+  };
+  const slow = await observe('observe-slow', 'slow-ok');
+  const idem = await observe('observe-idem', 'idem-a');
+  const finishArgs = {
+    runId: begin.runId, requestId: 'finish-impossible-id', outcome: 'succeeded', decision: 'no-change',
+    note: 'The id alone exceeds the budget', verification: [
+      { criterionId: 'case10-slow-readonly', observationId: slow.observationId },
+      { criterionId: 'case11-idempotent-readonly', observationId: idem.observationId }
+    ], usedMemoryIds: [], updates: [], keepPages: []
+  };
+  // No JSON-RPC envelope can fit this id plus even the irreducible receipt.
+  const envelopeId = 'i'.repeat(9000);
+  const data = await service.finish(finishArgs, { envelopeId });
+  assert.equal(data.state, 'completed');
+  assert.equal(data.outcome, 'succeeded');
+  assert.equal(data.feedback, undefined, 'unfitting detail is left to run_get');
+  assert.deepEqual(data.details, { tool: 'run_get', arguments: { runId: begin.runId } });
+  assert.equal(data.budget.reason, 'request-id');
+  assert.ok(data.budget.requestIdBytes > 8192);
+  assert.ok(data.budget.minimumLineBytes > 8192);
+  assert.equal(data.budget.limit, 8192);
+});
+
 test('run_finish collapses repeated verification bindings while run_get keeps all of them', async t => {
   const adapter = {
     async run(options) {
