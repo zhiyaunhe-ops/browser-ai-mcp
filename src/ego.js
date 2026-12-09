@@ -143,8 +143,17 @@ ${options.mode === 'run' ? options.code : ''}
   // Serialize before saving so non-JSON return values become a captured error.
   JSON.stringify(envelope);
 } catch (error) {
-  const message = String(error?.message || error);
+  let message = String(error?.message || error);
   const code = error?.code || error?.error_code || 'EGO_EXECUTION_FAILED';
+  if (!task && config.spaceId == null && config.profileId && code === 'EGO_PROFILE_NOT_FOUND') {
+    message += '; requested profileId=' + JSON.stringify(config.profileId);
+    try {
+      const available = (await profiles()).map(({ id, name }) => ({ id, name }));
+      message += '; available profiles (use id, not display name): ' + JSON.stringify(available);
+    } catch {
+      message += '; this Ego instance could not list its available profile IDs';
+    }
+  }
   pagePreparation = error?.pagePreparation || pagePreparation;
   const late = error?.mayHaveLateEffects === true || error?.executionStopped === false;
   // Cleanup (mode 'finish') has no verification step of its own. A space that is
