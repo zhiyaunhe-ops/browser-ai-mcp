@@ -79,7 +79,7 @@ async function updateTemplateField(service, input) {
   const finish = (outcome, note, verification = []) => service.finish({ runId, requestId: 'finish-' + outcome,
     outcome, decision: 'no-change', note, verification }, {
     // Expire any failed read-only or pre-write lookup space cleanly; another attempt starts a fresh run.
-    startContinuationWindow: outcome === 'failed' && !wrote
+    startContinuationWindow: (outcome === 'failed' || outcome === 'cancelled') && !wrote
   });
   async function interrupted(execution) {
     if (execution.state === 'failed') await finish('failed', execution.error.message);

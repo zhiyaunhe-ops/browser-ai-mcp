@@ -73,7 +73,7 @@ test("ensureSpace reuses agent-owned space, claims user space, and takes over de
   try {
     globalThis.listTaskSpaces = async () => [
       { id: 1, name: "agent-space", ownership: "agent" },
-      { id: 2, name: "user-space", ownership: "user" },
+      { id: 2, name: "user-space", profileId: "Profile 2", ownership: "user" },
       { id: 3, name: "delegated-space", ownership: "agentDelegatedToUser" },
     ];
     globalThis.taskSpace = async (arg, opts) => {
@@ -91,7 +91,8 @@ test("ensureSpace reuses agent-owned space, claims user space, and takes over de
 
     const r1 = await kit.ensureSpace("agent-space");
     assert.equal(r1.spaceId, 1);
-    const r2 = await kit.ensureSpace("user-space");
+    await assert.rejects(kit.ensureSpace("user-space", { profileId: "Profile 4" }), /not requested Profile 4/);
+    const r2 = await kit.ensureSpace("user-space", { profileId: "Profile 2" });
     assert.equal(r2.spaceId, 2);
     const r3 = await kit.ensureSpace("delegated-space");
     assert.equal(r3.spaceId, 3);

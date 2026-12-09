@@ -124,6 +124,18 @@ Extract the portable CLI archive locally. Set `BROWSER_AI_PORTABLE_ROOT` to its 
 
 Git 安装可在仓库根目录执行 `git pull --ff-only` 和 `npm ci`。ZIP 安装则解压新版本并在新目录执行 `npm ci`，重新生成配置后重启客户端管理的服务。
 
+### 从本机补丁版本统一到 GitHub
+
+部署以 `yoncode` 的明确提交为准。先从该提交准备一个干净目录，在该目录运行 `npm ci`、`npm test` 和 `npm run check:docs`；不再从旧发布目录复制源码覆盖新版本。检查 `git rev-parse HEAD` 和 `git status --short`，记录提交及源码无本机修改的结果。
+
+客户端继续使用原来的 `BROWSER_AI_DATA_DIR`（或 `--data-dir`）、Ego 可执行文件、工作区和 Profile 配置，只切换 `src/mcp.js` 的绝对入口。原数据目录与 Profile 不放进 Git，也不由升级脚本复制或重置。在现有执行正常结束后重新连接对应 MCP 客户端，核对新进程入口和真实 `tools/list`，用临时数据目录完成一次 stdio 握手。已有客户端连接不会因为 Git 合并自动加载新源码。
+
+### 可选的员工入口快照
+
+YonCode 模式可通过 `BROWSER_AI_ASP_MENU_SNAPSHOT` 指向源码目录外的绝对 JSON 文件。配置后，`run_begin` 增加可选的 `employeeRoute`，按完整菜单名称、服务编码或交易类型标识匹配快照；不会启动浏览器。快照需包含 `menu: { capturedAt, items: [...] }` 与 `vpa: { capturedAt, byBill: { <单据编码>: { rows: [...] } } }`。
+
+返回值带两份快照时间、匹配条目和 `liveVerified: false`。它只帮助找入口，不证明当前账号有权限、菜单仍已发布或业务验收通过。未收录也不能证明入口不存在；继续从目标员工的真实菜单核对。快照缺失或格式错误会在创建 run 前返回明确错误。实际菜单数据由使用方保存在外部数据目录，不随源码提交。
+
 ego lite 随桌面应用独立更新，更新后用 `ego-browser skill` 阅读当前指南。分析 DSH 历史压缩日志是可选功能，仅在读取 `.zstd` 文件时需要带 `zstdDecompressSync` 的 Node（22.x 从 22.15 起，或 23.8 及以上）。[Node.js Zstd 说明](https://nodejs.org/api/zlib.html#zlibzstddecompresssyncbuffer-options)
 
 ## Related documents

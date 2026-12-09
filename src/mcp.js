@@ -17,6 +17,7 @@ const { designKnowledge } = require('./design-knowledge');
 const { designerAction } = require('./designer-action');
 const { registerYonbuilder, registerYonbuilderWorkflow } = require('./yonbuilder');
 const { interactionRule } = require('./interaction-rule');
+const { readEmployeeRoute } = require('./employee-route');
 const packageInfo = require('../package.json');
 
 const text = z.string().min(1);
@@ -32,7 +33,7 @@ const browserContext = z.object({
 });
 const criterion = z.object({ id: text, path: z.string(), equals: z.unknown() });
 const formula = z.union([text, z.object({ expression: text, display: z.string().optional() }).strict(), z.null()]);
-const profileIdField = text.optional().describe('Ego Lite Profile ID（如 "Profile 1" 用于配置、"Profile 2" 用于验收，也接受 profile1/profile2）。仅在首次创建 Ego 空间时生效。');
+const profileIdField = text.optional().describe('Ego Lite Profile ID（使用当前 Ego 实例 profiles() 返回的 id，不是显示名）。仅在首次创建 Ego 空间时生效。');
 const workbenchRound = { ...idempotent, pageLabel: text.optional(), profileId: profileIdField, domain_tag: domainTag };
 const batchTarget = z.object({
   templateId: text, templateName: text.optional(),
@@ -50,6 +51,7 @@ function readWorkbench(service, businessTool, method, { runId, requestId, pageLa
 
 function createMcpServer(service = createService(), toolset = 'execution') {
   const yoncode = service.yoncodeCleanup;
+  const employeeRouteSnapshot = yoncode ? process.env.BROWSER_AI_ASP_MENU_SNAPSHOT : undefined;
   const instructions = {
     all: yoncode ? 'Browser AI provides YonBuilder queries, durable browser runs and evidence review.' :
       'Browser AI provides YonBuilder queries, ASP workbench operations, durable browser runs and evidence review.',
@@ -129,7 +131,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   registerProduct('asp_workbench_query_general_applications', '按完整单号查询旗舰版/超级版通用申请单。通过 run_get 读取匹配结果和查询完整性。', {
     ...workbenchRound, billCode: text.describe('通用申请单的完整单据编号。')
   }, args => readWorkbench(service, 'asp_workbench_query_general_applications', 'queryGeneralApplications', args, billQueryScript));
-  registerProduct('asp_ui_template_update_field', '读写旗舰版/超级版 PC 模板字段。changes={} 读取，changes.properties 设置属性，changes.formula 设置公式。返回候选或保存后的回读结果。配置修改可传 profileId:"Profile 1"。', {
+  registerProduct('asp_ui_template_update_field', '读写旗舰版/超级版 PC 模板字段。changes={} 读取，changes.properties 设置属性，changes.formula 设置公式。返回候选或保存后的回读结果。配置修改使用配置身份对应的实际 profileId。', {
     requestId: text, domain_tag: domainTag, profileId: profileIdField, templateId: text.optional(), templateName: text.optional(), transactionType: text.optional(),
     documentName: text.optional().describe('工作台 UI 模板树中的单据名称。默认通用报销单。'),
     documentPath: z.array(text).nonempty().optional().describe('从业务域到单据名称的完整目录路径，用于区分同名单据。'),
@@ -148,17 +150,29 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   registerProduct('asp_ui_template_verify_batch', '在原 run 中按 targets 逐字段回读已保存的模板，返回期望值、实际值和验收观察引用。支持 verifiedTargets 和 allSelectedFieldsMatch 条件。', {
     ...idempotent, targets: z.array(batchTarget).nonempty()
   }, args => verifyTemplateBatch(service, args));
-  register('run_begin', '登记唯一 requestId、目标 goal、url、可选 profileId、验收 criteria（默认 []，每项 {id, path, equals}）和已知 domain_tag。最小示例：{"requestId":"r1","goal":"...","url":"https://global.yonyoucloud.com/","domain_tag":"超级版和旗舰版","profileId":"Profile 1","criteria":[]}。只查入口用 criteria: []，在 goal 保留“只查入口”；复核已有 run 不要重新登记。', {
+  register('run_begin', '登记唯一 requestId、目标 goal、url、可选 profileId、验收 criteria（默认 []，每项 {id, path, equals}）和已知 domain_tag。最小示例：{"requestId":"r1","goal":"...","url":"https://global.yonyoucloud.com/","domain_tag":"超级版和旗舰版","criteria":[]}。只查入口用 criteria: []，在 goal 保留“只查入口”；复核已有 run 不要重新登记。', {
+    ...(employeeRouteSnapshot ? { employeeRoute: text.trim().min(1).optional().describe('ASP 员工入口：按完整菜单名或交易类型查配置快照；不代表当前账号权限，仍需实际菜单回读。') } : {}),
     catalog: z.literal('fields').optional().describe('只读：登记时同时返回完整字段目录。'),
     designQuery: z.string().trim().min(1).optional().describe('只读：登记时同时返回带出处的设计资料。'),
     requestId: text, goal: text, url: z.string().url(), profileId: profileIdField, context: browserContext.optional(), criteria: z.array(criterion).max(30).default([]), recipeIds: z.array(text).optional(),
     ...(yoncode ? { continueFromRunId: text.optional().describe('YonCode only. Continue a previous run in its retained Ego space in the same application.') } : {}),
     domain_tag: domainTag, improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
-  }, async ({ catalog: group, designQuery, ...args }) => {
+  }, async ({ catalog: group, designQuery, employeeRoute, ...args }) => {
     if ((group || designQuery) && (args.criteria.length || (group && designQuery))) {
       throw Object.assign(new Error('Choose one read-only lookup with criteria: [].'), { code: 'INVALID_ARGUMENT' });
     }
-    const run = service.begin(args);
+    let route;
+    if (employeeRoute) {
+      if (group || designQuery || new URL(args.url).origin !== 'https://global.yonyoucloud.com') {
+        throw Object.assign(new Error('ASP UAT employeeRoute requires url https://global.yonyoucloud.com/ and cannot be combined with catalog or designQuery.'), { code: 'INVALID_ARGUMENT' });
+      }
+      route = await readEmployeeRoute(employeeRouteSnapshot, employeeRoute);
+    }
+    const run = service.begin(route ? { ...args, employeeRoute: route.target } : args);
+    if (route) return { employeeRoute: { ...route, inspectPage: { tool: 'browser_run', arguments: {
+      runId: run.runId, requestId: 'inspect-employee-entry', purpose: 'observe',
+      code: "return { url: await page.url(), title: await page.title() };"
+    } } }, ...run };
     if (group || designQuery) {
       const edition = run.domain_tag;
       if (!supportsYonbuilder(edition)) return run;
@@ -213,7 +227,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   register('script_find', 'Find a reusable procedure for the current business step in this run.', {
     runId: text, intent: text.max(500), context: browserContext.optional()
   }, args => service.findScript(args));
-  register('browser_run', '在已有 run 中执行一个 ego 轮次。code、codeFile、缓存脚本简报中的 invoke.script 三选一；codeFile 是 MCP 服务所在机器的绝对 UTF-8 文件路径（最多 1 MiB），code 可用 task、page、input。args 作为 input。多账号测试可在 run_begin 或首次 browser_run 时传 profileId（如 "Profile 1" 配置、"Profile 2" 验收；仅新建 Ego 空间时生效，切换 Profile 请另开 run）。创建或导入 Profile 前先计数，本机总数不得超过 3 个。用返回的 executionId 查询状态、结果和网络记录。', {
+  register('browser_run', '在已有 run 中执行一个 ego 轮次。必传 runId、唯一 requestId 和 purpose（只读 observe，操作 execute）。传 code（异步函数体，可用 task、page、input；要回读结果须显式 return）、codeFile（MCP 服务所在机器上的绝对 UTF-8 文件路径，最多 1 MiB）或缓存脚本简报中的 invoke.script，三选一。args 作为 input。多账号测试可在 run_begin 或首次 browser_run 时传 profileId（使用当前实例的实际 ID；仅新建 Ego 空间时生效，切换 Profile 请另开 run）。创建或导入 Profile 前先计数，本机总数不得超过 3 个。用返回的 executionId 查询状态、结果和网络记录。', {
     ...idempotent, purpose: z.enum(['execute', 'observe']), code: text.optional(),
     codeFile: text.optional().describe('Absolute UTF-8 source file on the MCP host, up to 1 MiB; alternative to code or script. Contents participate in requestId deduplication.'),
     script: z.object({ id: text, version: text, briefingId: text.optional() }).optional(),

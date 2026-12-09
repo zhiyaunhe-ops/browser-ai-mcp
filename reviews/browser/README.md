@@ -5,3 +5,4 @@
 - [评估与改进流程](../../references/browser-eval.md)
 - [浏览器 Eval · 2026-11-25](2026-11-25.md)
 - [各 PR 的验收记录](pr-evals.md)
+- [本机功能归并到 yoncode · 2026-12-09](source-reconciliation-2026-12-09.md)

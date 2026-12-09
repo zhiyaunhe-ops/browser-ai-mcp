@@ -379,6 +379,10 @@ export async function ensureSpace(nameOrId, {
       ? spaces.find((s) => s.id === nameOrId)
       : spaces.find((s) => s.name === nameOrId);
 
+  if (entry && profileId && entry.profileId !== profileId) {
+    throw new Error(`TaskSpace #${entry.id} has profileId ${entry.profileId}, not requested ${profileId}`);
+  }
+
   let task;
   if (!entry) {
     if (typeof nameOrId === "number") {
