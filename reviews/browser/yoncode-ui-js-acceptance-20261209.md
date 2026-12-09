@@ -40,3 +40,8 @@ Return one JSONL row per case (including NOT RUN): caseId, candidateCommit, inst
 
 ## Remaining work
 This first PR reduces routing friction and introduces bounded synchronous waiting. It does not claim to fix all product_tools errors, script matching, automatic lifecycle management or hard output budgets. Use trace-backed follow-up patches, with separate tests and evidence. The source logs phase=inject when a matching briefing is surfaced; phase=use identifies an actually chosen script. An empty match event is not a matched package.
+
+## Related documents
+
+- [Browser evaluation reports](README.md)
+- [Repository README](../../README.md)
