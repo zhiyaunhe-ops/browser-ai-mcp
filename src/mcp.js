@@ -55,14 +55,14 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   const instructions = {
     all: yoncode ? 'Browser AI provides YonBuilder queries, durable browser runs and evidence review.' :
       'Browser AI provides YonBuilder queries, ASP workbench operations, durable browser runs and evidence review.',
-    execution: yoncode ? 'Start new work with run_begin (minimal: {requestId, goal, url, domain_tag, profileId?, criteria:[]}); read an existing run with run_get. For 旗舰版/超级版 (domain_tag:"超级版和旗舰版"), use product_tools(action:"workbench"|"template"|"fields"|"designer"|"rule"|"page"). Route by business outcome.' :
+    execution: yoncode ? 'Start new work with run_begin (minimal: {requestId, goal, url, domain_tag, profileId?, criteria:[]}); read an existing run with run_get. For authorized YonBuilder UI configuration, prefer browser_run with a known persistent JS/API path, or a matching reusable script. Use product_tools only for targeted discovery or an existing efficient native operation; do not repeatedly enumerate tools or click individual fields. Read the exact template/field IDs first; batch mutations, then independently reopen/read saved configuration and verify employee UI. DOM-only changes are not configuration. For 旗舰版/超级版 use domain_tag:"超级版和旗舰版".' :
       'Start new work with run_begin; read an existing run with run_get. Use a matched procedure or discover operations using product_tools with the runId. For standalone YonBuilder designer tasks use the MCP designer catalog, not a host Copilot probe.',
     review: 'Review browser run evidence, submit assessments and track improvements.'
   };
   if (!Object.hasOwn(instructions, toolset)) throw new Error('Expected --tools all, execution or review.');
   const name = toolset === 'review' ? 'browser-ai-review' : 'browser-ai';
   const server = new McpServer({ name, version: packageInfo.version }, {
-    instructions: instructions[toolset] + ' Tool results are returned in structuredContent.data.'
+    instructions: instructions[toolset] + (yoncode && toolset === 'all' ? ' For authorized YonBuilder field visibility, required/read-only, and similar UI configuration, prefer browser_run with a known persistent JS/API path or matched script; use product_tools for targeted discovery or an efficient native operation. Batch exact targets and independently verify saved configuration and employee UI; DOM-only changes do not count.' : '') + ' Tool results are returned in structuredContent.data.'
   });
   const register = (name, description, inputSchema, method, resultSchema) => server.registerTool(name, {
     description, inputSchema, outputSchema: { data: resultSchema
@@ -227,17 +227,18 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   register('script_find', 'Find a reusable procedure for the current business step in this run.', {
     runId: text, intent: text.max(500), context: browserContext.optional()
   }, args => service.findScript(args));
-  register('browser_run', '在已有 run 中执行一个 ego 轮次。必传 runId、唯一 requestId 和 purpose（只读 observe，操作 execute）。传 code（异步函数体，可用 task、page、input；要回读结果须显式 return）、codeFile（MCP 服务所在机器上的绝对 UTF-8 文件路径，最多 1 MiB）或缓存脚本简报中的 invoke.script，三选一。args 作为 input。多账号测试可在 run_begin 或首次 browser_run 时传 profileId（使用当前实例的实际 ID；仅新建 Ego 空间时生效，切换 Profile 请另开 run）。创建或导入 Profile 前先计数，本机总数不得超过 3 个。用返回的 executionId 查询状态、结果和网络记录。', {
+  register('browser_run', '在已有 run 中执行一个 ego 轮次。字段显隐、必填、只读及批量 UI 配置优先使用已知持久化 JS/API 或匹配脚本，而不是逐项点按。先只读核实模板及字段主键，随后批量保存并独立回读；禁止把临时 DOM 修改当成配置成功。JS 只读示例：code="return await page.evaluate(() => ({url: location.href, title: document.title}));"。必传 runId、唯一 requestId 和 purpose（只读 observe，操作 execute）。传 code（异步函数体，可用 task、page、input；要回读结果须显式 return）、codeFile（MCP 服务所在机器上的绝对 UTF-8 文件路径，最多 1 MiB）或缓存脚本简报中的 invoke.script，三选一。args 作为 input。多账号测试可在 run_begin 或首次 browser_run 时传 profileId（使用当前实例的实际 ID；仅新建 Ego 空间时生效，切换 Profile 请另开 run）。创建或导入 Profile 前先计数，本机总数不得超过 3 个。默认短同步等待 4000ms；已返回终态且结果充分时直接使用，不再轮询。仍运行时使用原 executionId 查询 summary，禁止重放写入。', {
     ...idempotent, purpose: z.enum(['execute', 'observe']), code: text.optional(),
     codeFile: text.optional().describe('Absolute UTF-8 source file on the MCP host, up to 1 MiB; alternative to code or script. Contents participate in requestId deduplication.'),
     script: z.object({ id: text, version: text, briefingId: text.optional() }).optional(),
     scriptBriefingId: text.optional(), fallbackReason: text.optional(), context: browserContext.optional(),
     args: z.unknown().optional(), timeoutMs: z.number().int().min(1000).max(120000).optional(),
+    waitMs: z.number().int().min(0).max(5000).optional().describe('Short synchronous response wait; default 4000 ms. 0 returns immediately. Does not change execution timeout or request identity.'),
     profileId: profileIdField,
     pageLabel: text.optional().describe('Ego 托管页标签（如 p1）；省略时使用 run 默认页。不是 context.pageLabel 的业务页面名。'),
     resumeAfterUserAction: z.boolean().optional(), memo: z.boolean().optional(),
     resolutions: z.array(z.object({ executionId: text, observationId: text, note: text })).optional()
-  }, args => service.browserRun(args));
+  }, ({ waitMs = 4000, ...args }) => service.browserRun(args, { waitMs }));
   register('run_get', 'Read saved run results without replaying. Poll with view:"summary" and executionId for states, errors and result locators without result bodies. Without executionId, summary returns the latest round by default plus counts for all states. Pass its changeToken as ifChangedSince to suppress an unchanged summary; then read view:"status" once for result/acceptance details. A succeeded execution alone does not establish business success. For several rounds of one run or its prior acceptance, omit executionId and request view:"status" for results, observation IDs, outcome and sealed readbacks together. If these fields answer the question, reply without re-reading individual rounds. Omit view for full history; evidence_query is for missing or requested event details.', {
     runId: text, executionId: text.optional(), view: z.enum(['status', 'summary']).optional(), ...pagination,
     ifChangedSince: text.optional().describe('Only for view:summary. Return notModified when the visible summary is unchanged.')
@@ -265,7 +266,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
 
 async function main() {
   const args = process.argv.slice(2);
-  const options = {};
+  const options = { waitMs: 4000 };
   let toolset = 'execution';
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--data-dir' && args[i + 1]) options.dataDir = args[++i];
