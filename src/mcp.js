@@ -67,9 +67,9 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   const register = (name, description, inputSchema, method, resultSchema) => server.registerTool(name, {
     description, inputSchema, outputSchema: { data: resultSchema
       ? z.union([resultSchema, z.object({ code: text, message: z.string() }).passthrough()]) : z.unknown() }
-  }, async args => {
+  }, async (args, extra) => {
     try {
-      const data = await method(args);
+      const data = await method(args, extra);
       const structuredContent = { data };
       return { structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }] };
     } catch (error) {
@@ -251,7 +251,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
     decision: z.enum(['confirmed', 'corrected', 'learned', 'no-change']).optional(),
     usedMemoryIds: z.array(text).default([]), updates: z.array(z.record(z.unknown())).max(10).default([]),
     note: text.optional(), keepPages: z.array(text).optional(), retryCleanup: z.boolean().optional()
-  }, args => service.finish(args));
+  }, (args, extra) => service.finish(args, { envelopeId: extra?.requestId }));
   register('memory_search', 'Find procedures and review lessons by URL, goal and product edition. An empty goal browses the edition.', {
     url: z.string().url(), goal: z.string(), context: browserContext.optional(), domain_tag: domainTag, limit: z.number().int().min(1).max(10).optional()
   }, args => service.searchMemory(args));

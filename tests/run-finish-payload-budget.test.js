@@ -37,6 +37,14 @@ function rawLineBytes(result, id = 2) {
   return Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n', 'utf8');
 }
 
+// Reconstruct the literal JSON-RPC line for raw service data (direct finish
+// calls bypass the MCP tool-result wrapper).
+function dataLineBytes(data, id = 2) {
+  const structuredContent = { data };
+  return rawLineBytes({ structuredContent,
+    content: [{ type: 'text', text: JSON.stringify(structuredContent) }] }, id);
+}
+
 async function waitForExecution(client, runId, executionId) {
   for (let attempt = 0; attempt < 50; attempt++) {
     const data = (await client.callTool({ name: 'run_get', arguments: { runId, view: 'summary' } })).structuredContent.data;
@@ -189,6 +197,117 @@ test('run_finish acknowledgement stays bounded for a 2500-byte note', async t =>
   assert.equal(full.feedback.note, note, 'the complete note must remain readable through run_get');
   assert.equal(full.executionCount, 2);
   assert.equal(full.executions.length, 2);
+});
+
+test('run_finish measures the actual long JSON-RPC id, not a placeholder', async t => {
+  const adapter = {
+    async run(options) {
+      const marker = options.code.match(/marker:\s*"([^"]+)"/)?.[1] ?? null;
+      return { state: 'succeeded', result: marker === null ? null : { marker }, spaceId: 41, executionStopped: true };
+    },
+    async finish() { return { state: 'succeeded', executionStopped: true }; },
+    async recover() { return null; }
+  };
+  const service = createService({ dataDir: temporaryDirectory(), egoAdapter: adapter, waitMs: 5 });
+  const client = await withMcp(t, service);
+  const begin = (await client.callTool({ name: 'run_begin', arguments: {
+    requestId: 'budget-long-id-begin', goal: 'Check a long JSON-RPC id against the finish budget',
+    url: 'http://127.0.0.1:43127/customers',
+    criteria: [
+      { id: 'case10-slow-readonly', path: 'marker', equals: 'slow-ok' },
+      { id: 'case11-idempotent-readonly', path: 'marker', equals: 'idem-a' }
+    ]
+  } })).structuredContent.data;
+  const observe = async (requestId, marker) => {
+    const result = (await client.callTool({ name: 'browser_run', arguments: {
+      runId: begin.runId, requestId, purpose: 'observe', code: `return { marker: "${marker}" };`
+    } })).structuredContent.data;
+    return waitForExecution(client, begin.runId, result.executionId);
+  };
+  const slow = await observe('observe-slow', 'slow-ok');
+  const idem = await observe('observe-idem', 'idem-a');
+  const note = 'x'.repeat(2500);
+  const finishArgs = {
+    runId: begin.runId, requestId: 'finish-long-id', outcome: 'succeeded', decision: 'no-change', note,
+    verification: [
+      { criterionId: 'case10-slow-readonly', observationId: slow.observationId },
+      { criterionId: 'case11-idempotent-readonly', observationId: idem.observationId }
+    ],
+    usedMemoryIds: [], updates: [], keepPages: []
+  };
+  // A real MCP request id can be any JSON string. The service receives it from
+  // the transport's extra.requestId and must measure the exact envelope.
+  const envelopeId = 'r'.repeat(4001);
+  const first = await service.finish(finishArgs, { envelopeId });
+  const firstBytes = dataLineBytes(first, envelopeId);
+  assert.ok(firstBytes <= 8192, `first finish JSON-RPC line with long id is ${firstBytes} bytes`);
+  assert.equal(first.state, 'completed');
+  assert.equal(first.outcome, 'succeeded');
+  assert.deepEqual(first.feedback.verification, finishArgs.verification);
+  assert.equal(first.acceptanceProgress.criteria
+    .find(item => item.criterionId === 'case10-slow-readonly').status, 'mismatch');
+  assert.equal(first.acceptanceProgress.criteria
+    .find(item => item.criterionId === 'case11-idempotent-readonly').status, 'matched');
+
+  const replay = await service.finish(finishArgs, { envelopeId });
+  assert.equal(dataLineBytes(replay, envelopeId), firstBytes, 'the replay must fit the same actual envelope');
+  assert.deepEqual(replay.feedback.verification, finishArgs.verification);
+
+  const full = (await client.callTool({ name: 'run_get', arguments: { runId: begin.runId } })).structuredContent.data;
+  assert.equal(full.feedback.note, note, 'the complete note must remain readable through run_get');
+  assert.equal(full.executionCount, 2);
+  assert.equal(full.executions.length, 2);
+});
+
+test('run_finish collapses repeated verification bindings while run_get keeps all of them', async t => {
+  const adapter = {
+    async run(options) {
+      const marker = options.code.match(/marker:\s*"([^"]+)"/)?.[1] ?? null;
+      return { state: 'succeeded', result: marker === null ? null : { marker }, spaceId: 41, executionStopped: true };
+    },
+    async finish() { return { state: 'succeeded', executionStopped: true }; },
+    async recover() { return null; }
+  };
+  const service = createService({ dataDir: temporaryDirectory(), egoAdapter: adapter, waitMs: 5 });
+  const client = await withMcp(t, service);
+  const begin = (await client.callTool({ name: 'run_begin', arguments: {
+    requestId: 'budget-repeat-bindings-begin', goal: 'Check repeated verification bindings against the finish budget',
+    url: 'http://127.0.0.1:43127/customers',
+    criteria: [
+      { id: 'case10-slow-readonly', path: 'marker', equals: 'slow-ok' },
+      { id: 'case11-idempotent-readonly', path: 'marker', equals: 'idem-a' }
+    ]
+  } })).structuredContent.data;
+  const observe = async (requestId, marker) => {
+    const result = (await client.callTool({ name: 'browser_run', arguments: {
+      runId: begin.runId, requestId, purpose: 'observe', code: `return { marker: "${marker}" };`
+    } })).structuredContent.data;
+    return waitForExecution(client, begin.runId, result.executionId);
+  };
+  const slow = await observe('observe-slow', 'slow-ok');
+  const idem = await observe('observe-idem', 'idem-a');
+  const pairA = { criterionId: 'case10-slow-readonly', observationId: slow.observationId };
+  const pairB = { criterionId: 'case11-idempotent-readonly', observationId: idem.observationId };
+  const verification = Array.from({ length: 72 }, (_, index) => index % 2 === 0 ? pairA : pairB);
+  const finishArgs = {
+    runId: begin.runId, requestId: 'finish-repeat-bindings', outcome: 'succeeded', decision: 'no-change',
+    note: 'Repeated valid bindings', verification, usedMemoryIds: [], updates: [], keepPages: []
+  };
+
+  const first = await client.callTool({ name: 'run_finish', arguments: finishArgs });
+  assert.ok(rawLineBytes(first, 2) <= 8192, `first finish JSON-RPC line is ${rawLineBytes(first, 2)} bytes`);
+  assert.ok(!first.isError);
+  assert.equal(first.structuredContent.data.feedback.verification.length, 2);
+  assert.equal(first.structuredContent.data.feedback.verificationCount, 72);
+  assert.deepEqual(first.structuredContent.data.feedback.verification, [pairA, pairB]);
+
+  const replay = await client.callTool({ name: 'run_finish', arguments: finishArgs });
+  assert.ok(rawLineBytes(replay, 3) <= 8192, `replayed finish JSON-RPC line is ${rawLineBytes(replay, 3)} bytes`);
+  assert.equal(replay.structuredContent.data.feedback.verificationCount, 72);
+
+  const full = (await client.callTool({ name: 'run_get', arguments: { runId: begin.runId } })).structuredContent.data;
+  assert.equal(full.feedback.verification.length, 72, 'run_get must retain every persisted binding');
+  assert.equal(full.executionCount, 2);
 });
 
 test('run_finish acknowledgement also stays bounded for a failed outcome with a handoff', async t => {
