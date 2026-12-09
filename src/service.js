@@ -785,6 +785,30 @@ class BrowserService {
       gaps: this.gaps(run.runId, args.executionId) });
   }
 
+  // A finish acknowledgement must stay inside the MCP response budget. The same
+  // object is serialized twice (content text and structuredContent), so returning
+  // the full run here doubles a ~13 KB payload. Keep status, feedback and
+  // acceptance, and point at run_get for the complete evidence.
+  finishResult(run) {
+    const executions = this.executions(run.runId);
+    const cleanup = run.cleanup || {};
+    return {
+      runId: run.runId,
+      state: run.state,
+      ...edition(run.domain_tag),
+      spaceId: run.spaceId,
+      outcome: run.outcome,
+      reviewState: this.reviewState(run),
+      executionCount: executions.length,
+      acceptanceProgress: acceptanceProgress(run.criteria || [], executions, run.lastWriteSequence, run.steps),
+      ...(run.feedback ? { feedback: run.feedback, readbacks: this.criterionReadbacks(run) } : {}),
+      cleanup: { state: cleanup.state, error: cleanup.error ?? null, finishDispatched: Boolean(cleanup.finishDispatched),
+        executionStopped: Boolean(cleanup.executionStopped), dueAt: cleanup.dueAt ?? null },
+      details: { tool: 'run_get', arguments: { runId: run.runId } },
+      next: 'This is a bounded acknowledgement. Read the complete run, executions and evidence with run_get; do not replay run_finish.'
+    };
+  }
+
   async finish(args, { startContinuationWindow = false } = {}) {
     args = { decision: 'no-change', note: 'Execution handoff', ...args };
     await this.refresh(args.runId);
@@ -899,7 +923,7 @@ class BrowserService {
     if (run.cleanup.state === 'deferred') this.scheduleSpaceCleanup(run);
     if (run.cleanup.state === 'pending') this.launchCleanup(run);
     await this.wait(this.pending.get(this.run(run.runId).cleanup.executionId));
-    return this.get({ runId: run.runId });
+    return this.finishResult(this.run(run.runId));
   }
 
   scheduleSpaceCleanup(run) {
