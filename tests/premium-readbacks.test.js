@@ -20,6 +20,8 @@ function pageFor(evaluate) {
 const checks = [{ selector: '.company', equals: 'Example Ltd' }];
 const table = { rowSelector: '.row', totalSelector: '.total',
   columns: { code: '.code', name: '.name', accountCode: '.account', currency: '.currency', subaccountCode: '.subaccount' }, checks };
+const arapTable = { rowSelector: '.row', totalSelector: '.total', frameSelector: '#mainiframe', checks,
+  columns: { code: '.code', currency: '.currency', localAmount: '.local-amount' } };
 
 test('workbench opens the requested node and confirms its marker in the same-origin iframe', async () => {
   let readyCalls = 0;
@@ -51,6 +53,44 @@ test('opening totals rejects absent or malformed evidence and flags a valid imba
   ] } } : true);
   assert.deepEqual(await probe({ page: mismatch, input: { action: 'openingTotals', bookId: 'B', year: 2026, period: 1, currencyId: 'CNY' } }),
     { ok: false, leaves: 1, debit: 1, credit: 0.99, amountDiff: 0.01 });
+});
+
+test('AR/AP opening readback scopes to the selected module and sums signed local amounts exactly', async () => {
+  const probe = await probePromise;
+  const page = pageFor(arg => {
+    assert.equal(arg.modulePath, '/nccloud/resources/arap/payablebill/');
+    return { context: [{ selector: '.company', expected: 'Example Ltd', actual: 'Example Ltd' }], total: 2,
+      rows: [{ code: 'AP-1', currency: 'USD', localAmount: '-10.01' },
+        { code: 'AP-2', currency: 'CNY', localAmount: '2.51' }] };
+  });
+  const result = await probe({ page, input: { action: 'arapOpening', side: 'ap', table: arapTable } });
+  assert.deepEqual(result, { ok: true, side: 'ap', count: 2, localAmount: -7.5, currencies: ['CNY', 'USD'] });
+
+  const arPage = pageFor(arg => {
+    assert.equal(arg.modulePath, '/nccloud/resources/arap/receivablebill/');
+    return { context: [{ selector: '.company', expected: 'Example Ltd', actual: 'Example Ltd' }], total: 1,
+      rows: [{ code: 'AR-1', currency: 'CNY', localAmount: '0.10' }] };
+  });
+  assert.deepEqual(await probe({ page: arPage, input: { action: 'arapOpening', side: 'ar', table: arapTable } }),
+    { ok: true, side: 'ar', count: 1, localAmount: 0.1, currencies: ['CNY'] });
+});
+
+test('AR/AP opening readback refuses duplicates, wrong modules and incomplete totals', async () => {
+  const probe = await probePromise;
+  const duplicatePage = pageFor(() => ({ context: [{ selector: '.company', expected: 'Example Ltd', actual: 'Example Ltd' }], total: 2,
+    rows: [{ code: 'AP-1', currency: 'CNY', localAmount: '10.00' }, { code: 'AP-1', currency: 'USD', localAmount: '5.00' }] }));
+  assert.deepEqual(await probe({ page: duplicatePage, input: { action: 'arapOpening', side: 'ap', table: arapTable } }),
+    { ok: false, side: 'ap', reason: 'duplicate_code', code: 'AP-1' });
+
+  const incompletePage = pageFor(() => ({ context: [{ selector: '.company', expected: 'Example Ltd', actual: 'Example Ltd' }], total: 3,
+    rows: [{ code: 'AR-1', currency: 'CNY', localAmount: '99.99' }, { code: 'AR-2', currency: 'CNY', localAmount: '0.01' }] }));
+  const incomplete = await probe({ page: incompletePage, input: { action: 'arapOpening', side: 'ar', table: arapTable } });
+  assert.deepEqual(incomplete, { ok: false, side: 'ar', reason: 'incomplete_rows', total: 3, rowCount: 2 });
+  assert.equal(Object.hasOwn(incomplete, 'localAmount'), false, 'partial visible rows must not be reported as a total');
+
+  const wrongModulePage = pageFor(() => ({ wrongModule: true }));
+  assert.deepEqual(await probe({ page: wrongModulePage, input: { action: 'arapOpening', side: 'ap', table: arapTable } }),
+    { ok: false, side: 'ap', reason: 'wrong_module' });
 });
 
 test('bank account readback distinguishes context mismatches and validates unique subaccounts', async () => {

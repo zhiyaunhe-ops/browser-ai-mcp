@@ -29,7 +29,7 @@ function validateChecks(checks, name) {
 
 async function premiumUrl(page) {
   const url = new URL(await page.url());
-  if (!/^https?:$/.test(url.protocol) || !url.pathname.startsWith('/nccloud/')) {
+  if (!/^https?:$/.test(url.protocol) || !/^\/nccloud(?:\/|$)/.test(url.pathname)) {
     throw new Error('Open the YonBIP 高级版 NC Cloud page first');
   }
   return url;
@@ -165,13 +165,14 @@ async function openingTotals(page, input) {
     credit: amountFromCents(credit), amountDiff: amountFromCents(debit - credit) };
 }
 
-async function readTable(page, table, requiredColumns) {
+async function readTable(page, table, requiredColumns, modulePath) {
   await premiumUrl(page);
   const checks = validateChecks(table?.checks, 'table.checks');
   const rowSelector = requiredText(table.rowSelector, 'rowSelector');
   const totalSelector = requiredText(table.totalSelector, 'totalSelector');
   const columns = Object.fromEntries(requiredColumns.map(key => [key, requiredText(table.columns?.[key], key)]));
-  const result = await readEvidence(page, { checks, rowSelector, totalSelector, columns, frameSelector: table.frameSelector });
+  const result = await readEvidence(page, { checks, rowSelector, totalSelector, columns, frameSelector: table.frameSelector, modulePath });
+  if (result.wrongModule) return { ok: false, reason: 'wrong_module' };
   if (result.context.some(check => !matched(check))) {
     return { ok: false, reason: 'context_mismatch', context: result.context };
   }
@@ -186,11 +187,12 @@ function matched(check) {
 }
 
 function readEvidence(page, options) {
-  return page.evaluate(({ checks, rowSelector, totalSelector, columns, hash, frameSelector }) => {
+  return page.evaluate(({ checks, rowSelector, totalSelector, columns, hash, frameSelector, modulePath }) => {
     if (hash && location.hash !== hash) throw new Error('高级版节点已切换');
     const frames = document.querySelectorAll(frameSelector ?? '#mainiframe');
     const doc = frames.length === 1 ? frames[0].contentDocument : frames.length || hash || frameSelector ? null : document;
     if (!doc?.body || doc.readyState === 'loading') throw new Error('高级版业务页尚未就绪');
+    if (modulePath && !doc.location.pathname.startsWith(modulePath)) return { wrongModule: true };
     const find = (root, selector) => {
       const nodes = Array.from(root.querySelectorAll(selector)).filter(node => node.getClientRects().length);
       return nodes.length === 1 ? nodes[0] : null;
@@ -267,6 +269,27 @@ async function masterRecords(page, input) {
   return checkRows(await readTable(page, input.table, columns), names, row => row.name, columns);
 }
 
+async function arapOpening(page, input) {
+  const { side } = input;
+  if (side !== 'ar' && side !== 'ap') throw new Error('side must be ar or ap');
+  const module = side === 'ar' ? 'receivablebill' : 'payablebill';
+  const list = await readTable(page, input.table, ['code', 'currency', 'localAmount'],
+    `/nccloud/resources/arap/${module}/`);
+  if (!list.ok) return { ...list, side };
+  if (!list.complete) return { ok: false, side, reason: 'incomplete_rows', total: list.total, rowCount: list.rows.length };
+  const codes = new Set();
+  const currencies = new Set();
+  let localAmount = 0n;
+  for (const row of list.rows) {
+    const code = requiredText(row.code, '单据号');
+    if (codes.has(code)) return { ok: false, side, reason: 'duplicate_code', code };
+    codes.add(code);
+    currencies.add(requiredText(row.currency, '原币币种'));
+    localAmount += amountInCents({ value: row.localAmount }, '组织本币金额');
+  }
+  return { ok: true, side, count: list.total, localAmount: amountFromCents(localAmount), currencies: [...currencies].sort() };
+}
+
 async function runtimeFields(page, input) {
   const current = await premiumUrl(page);
   const nodeKey = requiredText(input.nodeKey, 'nodeKey');
@@ -321,8 +344,9 @@ export async function probe({ page, input } = {}) {
     case 'openingTotals': return openingTotals(page, input);
     case 'bankAccounts': return bankAccounts(page, input);
     case 'masterRecords': return masterRecords(page, input);
+    case 'arapOpening': return arapOpening(page, input);
     case 'runtimeFields': return runtimeFields(page, input);
     case 'importReadback': return importReadback(page, input);
-    default: throw new Error('Choose workbench, openingTotals, bankAccounts, masterRecords, runtimeFields or importReadback');
+    default: throw new Error('Choose workbench, openingTotals, arapOpening, bankAccounts, masterRecords, runtimeFields or importReadback');
   }
 }
