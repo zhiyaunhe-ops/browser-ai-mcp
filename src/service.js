@@ -470,7 +470,7 @@ class BrowserService {
     return this.run(runId);
   }
 
-  async browserRun(args, { lastWriteSequence } = {}) {
+  async browserRun(args, { lastWriteSequence, waitMs = this.waitMs } = {}) {
     args = resolveCodeFile(args);
     await this.refresh(args.runId);
     const execution = this.store.transaction(() => {
@@ -605,7 +605,7 @@ class BrowserService {
     });
     if (execution.executionStarted === false) return execution;
     if (execution.state === 'queued' && execution.ownerId === this.ownerId && !this.pending.has(execution.executionId)) this.launchExecution(execution);
-    await this.wait(this.pending.get(execution.executionId));
+    await this.wait(this.pending.get(execution.executionId), waitMs);
     return this.scriptResponse(this.run(args.runId), this.executionView(this.store.get('execution', execution.executionId)));
   }
 
@@ -725,11 +725,14 @@ class BrowserService {
   recalledForEdition(run) {
     return run.recalledMemory?.domain_tag === run.domain_tag ? run.recalledMemory : undefined;
   }
-  async wait(pending) {
-    if (!pending || this.waitMs <= 0) return;
+  async wait(pending, waitMs = this.waitMs) {
+    if (!pending || waitMs <= 0) return;
     let timer;
-    await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, this.waitMs); })]);
-    clearTimeout(timer);
+    try {
+      await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, waitMs); })]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
   async get(args) {
     if (args.ifChangedSince !== undefined && args.view !== 'summary') throw problem('INVALID_ARGUMENT',
