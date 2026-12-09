@@ -384,3 +384,50 @@ test('run_finish acknowledgement also stays bounded for a failed outcome with a 
   assert.equal(finish.structuredContent.data.outcome, 'unknown');
   assert.deepEqual(finish.structuredContent.data.feedback.partialHandoff, partialHandoff);
 });
+
+test('run_finish never reports unknown cleanup dispatch as false, even after compaction', async t => {
+  for (const [label, dispatch] of [['absent', undefined], ['null', null], ['false', false]]) {
+    await t.test(label, async t => {
+      let calls = 0;
+      const adapter = {
+        async run() { return { state: 'succeeded', result: { ok: true }, spaceId: 41, executionStopped: true }; },
+        async finish() {
+          calls++;
+          return { state: 'failed', executionStopped: true,
+            ...(dispatch === undefined ? {} : { finishDispatched: dispatch }),
+            error: { code: 'EGO_TIMEOUT', message: 'Cleanup may have dispatched', mayHaveLateEffects: true } };
+        }
+      };
+      const service = createService({ dataDir: temporaryDirectory(), egoAdapter: adapter, waitMs: 5 });
+      const client = await withMcp(t, service);
+      const call = async (name, args) => client.callTool({ name, arguments: args });
+      const run = (await call('run_begin', { requestId: 'begin', goal: 'Verify cleanup receipt',
+        url: 'https://example.test/', criteria: [] })).structuredContent.data;
+      const read = (await call('browser_run', { runId: run.runId, requestId: 'read',
+        purpose: 'observe', code: 'return { ok: true };' })).structuredContent.data;
+      await waitForExecution(client, run.runId, read.executionId);
+      const args = { runId: run.runId, requestId: 'final', outcome: 'failed', note: 'x'.repeat(9000) };
+      const result = await call('run_finish', args);
+      const data = result.structuredContent.data;
+      assert.ok(rawLineBytes(result) <= 8192);
+      assert.notEqual(typeof data.feedback.note, 'string', 'exercise the compact note');
+      assert.equal(data.cleanup.state, 'failed');
+      assert.equal(data.cleanup.error.mayHaveLateEffects, true);
+      assert.equal(Object.hasOwn(data.cleanup, 'finishDispatched'), dispatch === false);
+      if (dispatch === false) assert.equal(data.cleanup.finishDispatched, false);
+      const replay = await call('run_finish', args);
+      assert.deepEqual(replay.structuredContent.data.cleanup, data.cleanup);
+      const full = (await call('run_get', { runId: run.runId })).structuredContent.data;
+      assert.equal(full.feedback.note, args.note);
+      assert.equal(full.cleanup.finishDispatched, dispatch);
+      const retry = await call('run_finish', { ...args, requestId: 'retry', retryCleanup: true });
+      if (dispatch === false) {
+        assert.notEqual(retry.isError, true);
+        assert.equal(calls, 2);
+      } else {
+        assert.equal(retry.structuredContent.data.code, 'CLEANUP_OUTCOME_UNKNOWN');
+        assert.equal(calls, 1);
+      }
+    });
+  }
+});

@@ -876,7 +876,8 @@ class BrowserService {
       reviewState: this.reviewState(run),
       executionCount: executions.length,
       acceptanceProgress: progress,
-      cleanup: { state: cleanup.state, error: cleanup.error ?? null, finishDispatched: Boolean(cleanup.finishDispatched),
+      cleanup: { state: cleanup.state, error: cleanup.error ?? null,
+        ...(typeof cleanup.finishDispatched === 'boolean' ? { finishDispatched: cleanup.finishDispatched } : {}),
         executionStopped: Boolean(cleanup.executionStopped), dueAt: cleanup.dueAt ?? null },
       details: { tool: 'run_get', arguments: { runId: run.runId } },
       next: 'This is a bounded acknowledgement. Read the complete run, executions and evidence with run_get; do not replay run_finish.'
@@ -901,6 +902,17 @@ class BrowserService {
     // alone makes even this too large, say so instead of pretending the wire
     // budget was met.
     const irreducible = { runId: run.runId, state: run.state, outcome: run.outcome, details: base.details };
+    const compactCleanup = {
+      state: cleanup.state,
+      ...(typeof cleanup.finishDispatched === 'boolean' ? { finishDispatched: cleanup.finishDispatched } : {}),
+      ...(typeof cleanup.executionStopped === 'boolean' ? { executionStopped: cleanup.executionStopped } : {}),
+      ...(cleanup.error ? { error: {
+        ...(typeof cleanup.error.code === 'string' ? { code: cleanup.error.code } : {}),
+        ...(typeof cleanup.error.mayHaveLateEffects === 'boolean' ? { mayHaveLateEffects: cleanup.error.mayHaveLateEffects } : {})
+      } } : {})
+    };
+    const terminalWithCleanup = { ...irreducible, cleanup: compactCleanup };
+    if (withinBudget(terminalWithCleanup)) return terminalWithCleanup;
     if (withinBudget(irreducible)) return irreducible;
     return { ...irreducible, budget: { limit: FINISH_RESPONSE_BUDGET, reason: 'request-id',
       requestIdBytes: Buffer.byteLength(JSON.stringify(envelopeId === undefined ? null : envelopeId), 'utf8'),
