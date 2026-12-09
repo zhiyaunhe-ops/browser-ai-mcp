@@ -53,6 +53,61 @@ function small(value, limit = 14000) {
   const text = JSON.stringify(value);
   return text && text.length > limit ? { truncated: true, preview: text.slice(0, limit) } : value;
 }
+// The MCP transport serializes the same data object twice (content text and
+// structuredContent), so one finish acknowledgement must fit its half of the
+// newline-delimited JSON-RPC line. Reserve envelope space for a generously
+// sized request id; the measured guard is therefore stricter than the wire.
+const FINISH_RESPONSE_BUDGET = 8192;
+const FINISH_ENVELOPE_ID = '0'.repeat(128);
+function finishWireBytes(data) {
+  const structuredContent = { data };
+  const result = { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], structuredContent };
+  return Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: FINISH_ENVELOPE_ID, result }) + '\n', 'utf8');
+}
+function boundedText(value, runId, previewChars = 160) {
+  const text = String(value ?? '');
+  const bytes = Buffer.byteLength(text, 'utf8');
+  return { bytes, truncated: true, preview: text.slice(0, previewChars),
+    details: { tool: 'run_get', arguments: { runId } } };
+}
+function boundedValue(value, limit = 240) {
+  const text = JSON.stringify(value);
+  return text && text.length > limit ? { truncated: true, preview: text.slice(0, limit) } : value;
+}
+// Keeps every externally meaningful identifier and status while removing
+// arbitrary operator text from the acknowledgement. run_get retains the
+// complete feedback, including the original note and handoff prose.
+function boundedFeedback(feedback, runId, minimal = false) {
+  const { note, partialHandoff, usedMemoryIds, recalledMemoryIds, changedMemoryIds,
+    resolvedUnknownExecutions, ...scalars } = feedback;
+  const bounded = { ...scalars };
+  if (note !== undefined) bounded.note = boundedText(note, runId);
+  if (partialHandoff) {
+    const { remaining, observedSteps = [], ...handoff } = partialHandoff;
+    bounded.partialHandoff = { ...handoff,
+      ...(remaining === undefined ? {} : { remaining: boundedText(remaining, runId) }),
+      observedSteps: observedSteps.slice(0, 50).map(step => ({
+        ...step, step: step.step.length > 160 ? step.step.slice(0, 160) : step.step
+      })) };
+  }
+  if (!minimal) {
+    if (usedMemoryIds !== undefined) bounded.usedMemoryIds = usedMemoryIds;
+    if (recalledMemoryIds !== undefined) bounded.recalledMemoryIds = recalledMemoryIds;
+    if (changedMemoryIds !== undefined) bounded.changedMemoryIds = changedMemoryIds;
+    if (resolvedUnknownExecutions !== undefined) bounded.resolvedUnknownExecutions = resolvedUnknownExecutions;
+  } else {
+    for (const [key, ids] of Object.entries({ usedMemoryIds, recalledMemoryIds, changedMemoryIds, resolvedUnknownExecutions })) {
+      if (ids !== undefined) bounded[key] = { count: ids.length, details: { tool: 'run_get', arguments: { runId } } };
+    }
+  }
+  return bounded;
+}
+function boundedReadback(readback, minimal = false) {
+  const { expected, actual, ...rest } = readback;
+  if (minimal) return rest;
+  return { ...rest, ...(expected === undefined ? {} : { expected: boundedValue(expected) }),
+    ...(actual === undefined ? {} : { actual: boundedValue(actual) }) };
+}
 function executionReference({ executionId, state, executionStopped, startedAt, finishedAt }) {
   return { executionId, state, executionStopped, startedAt, finishedAt };
 }
@@ -787,12 +842,14 @@ class BrowserService {
 
   // A finish acknowledgement must stay inside the MCP response budget. The same
   // object is serialized twice (content text and structuredContent), so returning
-  // the full run here doubles a ~13 KB payload. Keep status, feedback and
-  // acceptance, and point at run_get for the complete evidence.
+  // the full run here doubles a multi-kilobyte payload. Keep status, feedback and
+  // acceptance, and point at run_get for the complete evidence. Operator text
+  // (note, handoff prose, observed values) is echoed in full only when it fits.
   finishResult(run) {
     const executions = this.executions(run.runId);
     const cleanup = run.cleanup || {};
-    return {
+    const readbacks = run.feedback ? this.criterionReadbacks(run) : [];
+    const base = {
       runId: run.runId,
       state: run.state,
       ...edition(run.domain_tag),
@@ -801,12 +858,38 @@ class BrowserService {
       reviewState: this.reviewState(run),
       executionCount: executions.length,
       acceptanceProgress: acceptanceProgress(run.criteria || [], executions, run.lastWriteSequence, run.steps),
-      ...(run.feedback ? { feedback: run.feedback, readbacks: this.criterionReadbacks(run) } : {}),
       cleanup: { state: cleanup.state, error: cleanup.error ?? null, finishDispatched: Boolean(cleanup.finishDispatched),
         executionStopped: Boolean(cleanup.executionStopped), dueAt: cleanup.dueAt ?? null },
       details: { tool: 'run_get', arguments: { runId: run.runId } },
       next: 'This is a bounded acknowledgement. Read the complete run, executions and evidence with run_get; do not replay run_finish.'
     };
+    const full = run.feedback ? { ...base, feedback: run.feedback, readbacks } : base;
+    if (finishWireBytes(full) <= FINISH_RESPONSE_BUDGET) return full;
+    const compact = run.feedback ? { ...base, feedback: boundedFeedback(run.feedback, run.runId),
+      readbacks: readbacks.map(readback => boundedReadback(readback)) } : base;
+    if (finishWireBytes(compact) <= FINISH_RESPONSE_BUDGET) return compact;
+    // Last resort for pathological inputs: keep terminal state, explicit
+    // criterion-to-observation bindings and acceptance status, point at run_get
+    // for the complete ledger, and omit only detail that cannot fit.
+    const progress = base.acceptanceProgress;
+    const minimalProgress = { observations: progress.observations,
+      criteria: progress.criteria.map(({ criterionId, status }) => ({ criterionId, status })) };
+    const minimal = run.feedback ? { ...base, acceptanceProgress: minimalProgress,
+      feedback: boundedFeedback(run.feedback, run.runId, true),
+      readbacks: readbacks.map(readback => boundedReadback(readback, true)) } : { ...base, acceptanceProgress: minimalProgress };
+    if (finishWireBytes(minimal) <= FINISH_RESPONSE_BUDGET) return minimal;
+    // Even a large observation ledger must not displace the terminal outcome,
+    // criterion statuses, explicit verification bindings or the run_get locator.
+    const core = run.feedback ? { ...base, acceptanceProgress: { criteria: minimalProgress.criteria },
+      feedback: boundedFeedback(run.feedback, run.runId, true), readbacks: [] } :
+      { ...base, acceptanceProgress: { criteria: minimalProgress.criteria } };
+    if (finishWireBytes(core) <= FINISH_RESPONSE_BUDGET) return core;
+    return { runId: run.runId, state: run.state, ...edition(run.domain_tag), outcome: run.outcome,
+      reviewState: base.reviewState, executionCount: base.executionCount,
+      acceptanceProgress: { criteria: minimalProgress.criteria },
+      ...(run.feedback ? { feedback: { verification: run.feedback.verification,
+        note: boundedText(run.feedback.note, run.runId) } } : {}),
+      details: base.details, next: base.next };
   }
 
   async finish(args, { startContinuationWindow = false } = {}) {
