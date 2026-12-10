@@ -1,6 +1,6 @@
 // Runs inside the ego TaskSpace. The workbench list binds the business template
 // ID to its designer URL; the designer's PT identifier is a different key.
-const { workbench, openTemplateList } = await import('./asp-workbench.mjs' + new URL(import.meta.url).search);
+const { workbench, openTemplateList, queryTemplates } = await import('./asp-workbench.mjs' + new URL(import.meta.url).search);
 
 async function until(read, description) {
   const deadline = Date.now() + 45000;
@@ -41,7 +41,17 @@ function templateRows(input) {
 }
 
 async function locateDesigner(task, page, input) {
-  const document = await openTemplateList(task, page, input);
+  const requestedType = input.transactionType;
+  let verifiedId;
+  if (/^\d+$/.test(input.transactionType ?? '')) {
+    const catalog = await queryTemplates(task, page, { ...input, limit: 2 });
+    if (catalog.status !== 'queried') return catalog;
+    if (catalog.matchCount !== 1) return { status: catalog.matchCount ? 'ambiguous_template' : 'template_not_found', candidates: catalog.rows };
+    const [row] = catalog.rows;
+    verifiedId = row.templateId;
+    input = { ...input, templateId: verifiedId, templateName: row.templateName, transactionType: row.transactionType };
+  }
+  const document = await openTemplateList(task, page, input, !!verifiedId, verifiedId);
   if (document.status) return document;
   const candidates = await page.evaluate(templateRows, input);
   if (candidates.length !== 1) {
@@ -64,7 +74,7 @@ async function locateDesigner(task, page, input) {
   const tab = await until(async () => (await task.tabs()).find(tab => tab.label && !previous.includes(tab.label) &&
     tab.url.startsWith(workbench + 'iuap-yonbuilder-designer/') &&
     stripDesignerTitle(tab.title) === target.templateName), 'designer for ' + target.templateName);
-  return { ...document, ...target, designerUrl: tab.url, pageLabel: tab.label };
+  return { ...document, ...target, transactionType: requestedType ?? target.transactionType, designerUrl: tab.url, pageLabel: tab.label };
 }
 
 // Executed in the designer tab. Use YonCode's own field actions and save flow.

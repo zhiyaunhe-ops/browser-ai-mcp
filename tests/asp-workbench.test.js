@@ -204,3 +204,27 @@ test('openTemplateList populates fallback candidates via fetchLeftTreeLeaves whe
   assert.equal(result.documentName, '业务招待报销单');
   assert.equal(result.candidates[0].documentName, 'Business Entertainment Reimbursement');
 });
+
+test('enterprise catalog matches transaction IDs without treating names or different IDs as a match', async t => {
+  const { queryTemplates } = await import('../scripts/asp-workbench.mjs');
+  const doc = { name: 'Expense', appCode: 'EXP', serviceCode: 'expense' };
+  const bill = { billType: 'Voucher', billName: doc.name, billNo: 'expense', ownDomain: 'exp',
+    domainKey: 'exp', billUiType: 'voucher', regType: 'register', appCode: 'EXP', wbServiceCode: 'expense' };
+  const rows = [{ tplId: '120', tplName: 'Meal', transTypeName: 'Meal', transTypeId: '450',
+    assignTransTypeIdList: ['450', '451'] }];
+  const previous = global.window;
+  global.window = { cb: { rest: { ajax(path, opts) {
+    const data = path.includes('getLeftTree') ? [doc] : path.includes('getTplGroupType')
+      ? { terminalTypes: [{ terminalType: '1', bills: [bill] }] } : rows;
+    opts.callback(null, data);
+  } } } };
+  t.after(() => { if (previous === undefined) delete global.window; else global.window = previous; });
+  const page = queryPage();
+  const evaluate = page.evaluate.bind(page);
+  page.evaluate = (fn, arg) => fn.name === 'queryNativeTemplates' ? fn(arg) : evaluate(fn, arg);
+  for (const [transactionType, expected] of [['450', 1], ['451', 1], ['Meal', 1], ['999', 0]]) {
+    const result = await queryTemplates({}, page, { documentName: 'Expense', templateId: '120', transactionType });
+    assert.equal(result.matchCount, expected);
+    if (expected) assert.equal(result.rows[0].transactionType, 'Meal');
+  }
+});

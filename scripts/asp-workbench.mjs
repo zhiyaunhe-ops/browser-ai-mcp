@@ -203,7 +203,7 @@ export function matchesTemplateFilterTags({ terminalTag, orgTag, viewTag, view }
   return pcOk && orgOk && viewOk;
 }
 
-function templateListState({ position, pageType }) {
+function templateListState({ position, pageType, verifiedTemplateId }) {
   const list = document.querySelector('#GZTTMP011');
   const selected = list.querySelector('.wui-tree-treenode-selected > div > a');
   if (selected?.getAttribute('pos') !== position) return false;
@@ -220,7 +220,11 @@ function templateListState({ position, pageType }) {
   const orgOk = /^(?:组织管理|Org(?:anization)?(?:\s*Management)?)\s*[:：]\s*(?:企业账号级|Enterprise(?:\s*Account)?(?:\s*Level)?|Tenant(?:\s*Level)?)$/i.test(orgTag);
   const escapedView = (view ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const viewOk = Boolean(view) && new RegExp('^(?:页面类型|Page\\s*Type)\\s*[:：]\\s*' + escapedView + '$', 'i').test(viewTag);
-  if (!pcOk || !orgOk || !viewOk) return false;
+  // Some English lists omit the org pill. Only accept the exact visible row
+  // independently resolved from the enterprise PC catalog in this visit.
+  const verifiedRow = !orgTag && verifiedTemplateId && [...list.querySelectorAll('.columnkey-tplId[role=gridcell]')]
+    .some(cell => cell.textContent.trim() === verifiedTemplateId);
+  if (!pcOk || !(orgOk || verifiedRow) || !viewOk) return false;
   if (!list.querySelector('.columnkey-tplId[role=gridcell], .noDataHelper .wui-empty')) return false;
   // The PC terminal also offers options explicitly labeled as mobile pages.
   const options = [...list.querySelectorAll(selector)].map(element => ({ element, name: element.textContent.trim() }))
@@ -237,7 +241,7 @@ function templateListState({ position, pageType }) {
   return false;
 }
 
-export async function openTemplateList(task, page, input, nodeReady = false) {
+export async function openTemplateList(task, page, input, nodeReady = false, verifiedTemplateId) {
   if (!nodeReady) {
     const opened = await openNode(task, page, { nodeName: 'UI模板', nodeCode: templateNode.nodeCode });
     if (opened.status !== 'opened') return opened;
@@ -299,7 +303,7 @@ export async function openTemplateList(task, page, input, nodeReady = false) {
   try {
     await until(() => page.evaluate(documentNodes, { ...documentQuery, openPosition: position }),
       'document selection for ' + documentName);
-    const selection = await waitFor(() => page.evaluate(templateListState, { position, pageType: input.pageType }), 45000);
+    const selection = await waitFor(() => page.evaluate(templateListState, { position, pageType: input.pageType, verifiedTemplateId }), 45000);
     if (selection === null) {
       let diag = '';
       try {
@@ -499,7 +503,8 @@ async function queryNativeTemplates(input) {
   for (const item of data) {
     const row = { templateId: item.tplId, templateName: item.tplName, transactionType: item.transTypeName ?? '' };
     if (!/^\d+$/.test(row.templateId) || (templateId && row.templateId !== templateId) ||
-        (templateName && row.templateName !== templateName) || (transactionType && row.transactionType !== transactionType)) continue;
+        (templateName && row.templateName !== templateName) || (transactionType && row.transactionType !== transactionType &&
+        item.transTypeId !== transactionType && !item.assignTransTypeIdList?.includes(transactionType))) continue;
     rows.push(row);
   }
   return { status: 'queried', documentName: resolvedDocumentName, documentPath: actualPath, pageType: bill.billName, billNo: bill.billNo,
@@ -537,6 +542,8 @@ export async function queryTemplates(task, page, input) {
     }
     return { ...native, transport: 'api' };
   }
+  // The rendered grid exposes transaction type names only. A name is not evidence of an ID.
+  if (/^\d+$/.test(input.transactionType ?? '')) return { status: 'transaction_type_id_unverified', fallbackReason: native.fallbackReason };
   const document = await openTemplateList(task, page, args, true);
   const path = { transport: 'ui', fallbackReason: native.fallbackReason };
   if (document.status) return { ...document, ...path };
