@@ -53,6 +53,74 @@ function small(value, limit = 14000) {
   const text = JSON.stringify(value);
   return text && text.length > limit ? { truncated: true, preview: text.slice(0, limit) } : value;
 }
+// The MCP transport writes one newline-delimited JSON-RPC line containing the
+// same data twice (content text and structuredContent). Measure that complete
+// line with the actual JSON-RPC id: a fixed placeholder id would let a long id
+// push a nominally bounded acknowledgement over the wire limit.
+const FINISH_RESPONSE_BUDGET = 8192;
+function finishWireBytes(data, envelopeId) {
+  const structuredContent = { data };
+  const result = { content: [{ type: 'text', text: JSON.stringify(structuredContent) }], structuredContent };
+  // A direct service.finish call has no JSON-RPC envelope; null is the smallest
+  // measured id and leaves that caller conservatively guarded.
+  const id = envelopeId === undefined ? null : envelopeId;
+  return Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n', 'utf8');
+}
+function boundedText(value, runId, previewChars = 160) {
+  const text = String(value ?? '');
+  const bytes = Buffer.byteLength(text, 'utf8');
+  return { bytes, truncated: true, preview: text.slice(0, previewChars),
+    details: { tool: 'run_get', arguments: { runId } } };
+}
+function boundedValue(value, limit = 240) {
+  const text = JSON.stringify(value);
+  return text && text.length > limit ? { truncated: true, preview: text.slice(0, limit) } : value;
+}
+// Keeps every externally meaningful identifier and status while removing
+// arbitrary operator text from the acknowledgement. run_get retains the
+// complete feedback, including the original note and handoff prose.
+function distinctVerification(verification) {
+  const seen = new Set();
+  return (verification || []).filter(ref => {
+    const key = `${ref.criterionId}\u0000${ref.observationId}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+function boundedFeedback(feedback, runId, { minimal = false, verification = 'full' } = {}) {
+  const { note, partialHandoff, usedMemoryIds, recalledMemoryIds, changedMemoryIds,
+    resolvedUnknownExecutions, verification: refs, ...scalars } = feedback;
+  const bounded = { ...scalars };
+  if (note !== undefined) bounded.note = boundedText(note, runId);
+  if (partialHandoff) {
+    const { remaining, observedSteps = [], ...handoff } = partialHandoff;
+    bounded.partialHandoff = { ...handoff,
+      ...(remaining === undefined ? {} : { remaining: boundedText(remaining, runId) }),
+      observedSteps: observedSteps.slice(0, 50).map(step => ({
+        ...step, step: step.step.length > 160 ? step.step.slice(0, 160) : step.step
+      })) };
+  }
+  const bindings = refs || [];
+  if (verification === 'full') bounded.verification = bindings;
+  else if (verification === 'distinct') {
+    bounded.verification = distinctVerification(bindings);
+    if (bounded.verification.length !== bindings.length) bounded.verificationCount = bindings.length;
+  } else bounded.verification = { count: bindings.length, bindings: distinctVerification(bindings),
+    details: { tool: 'run_get', arguments: { runId } } };
+  for (const [key, ids] of Object.entries({ usedMemoryIds, recalledMemoryIds, changedMemoryIds, resolvedUnknownExecutions })) {
+    if (ids === undefined) continue;
+    // Empty and short identifier lists are smaller inline than summarized.
+    bounded[key] = !minimal || ids.length <= 8 ? ids : { count: ids.length, details: { tool: 'run_get', arguments: { runId } } };
+  }
+  return bounded;
+}
+function boundedReadback(readback, minimal = false) {
+  const { expected, actual, ...rest } = readback;
+  if (minimal) return rest;
+  return { ...rest, ...(expected === undefined ? {} : { expected: boundedValue(expected) }),
+    ...(actual === undefined ? {} : { actual: boundedValue(actual) }) };
+}
 function executionReference({ executionId, state, executionStopped, startedAt, finishedAt }) {
   return { executionId, state, executionStopped, startedAt, finishedAt };
 }
@@ -470,7 +538,7 @@ class BrowserService {
     return this.run(runId);
   }
 
-  async browserRun(args, { lastWriteSequence } = {}) {
+  async browserRun(args, { lastWriteSequence, waitMs = this.waitMs } = {}) {
     args = resolveCodeFile(args);
     await this.refresh(args.runId);
     const execution = this.store.transaction(() => {
@@ -605,7 +673,7 @@ class BrowserService {
     });
     if (execution.executionStarted === false) return execution;
     if (execution.state === 'queued' && execution.ownerId === this.ownerId && !this.pending.has(execution.executionId)) this.launchExecution(execution);
-    await this.wait(this.pending.get(execution.executionId));
+    await this.wait(this.pending.get(execution.executionId), waitMs);
     return this.scriptResponse(this.run(args.runId), this.executionView(this.store.get('execution', execution.executionId)));
   }
 
@@ -725,11 +793,14 @@ class BrowserService {
   recalledForEdition(run) {
     return run.recalledMemory?.domain_tag === run.domain_tag ? run.recalledMemory : undefined;
   }
-  async wait(pending) {
-    if (!pending || this.waitMs <= 0) return;
+  async wait(pending, waitMs = this.waitMs) {
+    if (!pending || waitMs <= 0) return;
     let timer;
-    await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, this.waitMs); })]);
-    clearTimeout(timer);
+    try {
+      await Promise.race([pending, new Promise(resolve => { timer = setTimeout(resolve, waitMs); })]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
   async get(args) {
     if (args.ifChangedSince !== undefined && args.view !== 'summary') throw problem('INVALID_ARGUMENT',
@@ -782,7 +853,73 @@ class BrowserService {
       gaps: this.gaps(run.runId, args.executionId) });
   }
 
-  async finish(args, { startContinuationWindow = false } = {}) {
+  // A finish acknowledgement must stay inside the MCP response budget. The same
+  // object is serialized twice (content text and structuredContent), so returning
+  // the full run here doubles a multi-kilobyte payload. Keep status, feedback and
+  // acceptance, and point at run_get for the complete evidence. Operator text
+  // (note, handoff prose, observed values) is echoed in full only when it fits.
+  finishResult(run, envelopeId) {
+    const withinBudget = data => finishWireBytes(data, envelopeId) <= FINISH_RESPONSE_BUDGET;
+    const executions = this.executions(run.runId);
+    const cleanup = run.cleanup || {};
+    const readbacks = run.feedback ? this.criterionReadbacks(run) : [];
+    const progress = acceptanceProgress(run.criteria || [], executions, run.lastWriteSequence, run.steps);
+    const compactProgress = { observations: progress.observations,
+      criteria: progress.criteria.map(({ criterionId, status, observationId }) =>
+        ({ criterionId, status, ...(observationId ? { observationId } : {}) })) };
+    const base = {
+      runId: run.runId,
+      state: run.state,
+      ...edition(run.domain_tag),
+      spaceId: run.spaceId,
+      outcome: run.outcome,
+      reviewState: this.reviewState(run),
+      executionCount: executions.length,
+      acceptanceProgress: progress,
+      cleanup: { state: cleanup.state, error: cleanup.error ?? null,
+        ...(typeof cleanup.finishDispatched === 'boolean' ? { finishDispatched: cleanup.finishDispatched } : {}),
+        executionStopped: Boolean(cleanup.executionStopped), dueAt: cleanup.dueAt ?? null },
+      details: { tool: 'run_get', arguments: { runId: run.runId } },
+      next: 'This is a bounded acknowledgement. Read the complete run, executions and evidence with run_get; do not replay run_finish.'
+    };
+    // Every candidate is measured against the complete JSON-RPC line with the
+    // actual id. Prefer the richest representation that fits; each step drops
+    // only duplicated or re-readable detail.
+    const candidates = run.feedback ? [
+      { ...base, feedback: run.feedback, readbacks },
+      { ...base, feedback: boundedFeedback(run.feedback, run.runId),
+        readbacks: readbacks.map(readback => boundedReadback(readback)) },
+      { ...base, feedback: boundedFeedback(run.feedback, run.runId), readbacks: [] },
+      { ...base, acceptanceProgress: compactProgress,
+        feedback: boundedFeedback(run.feedback, run.runId), readbacks: [] },
+      { ...base, acceptanceProgress: compactProgress,
+        feedback: boundedFeedback(run.feedback, run.runId, { verification: 'distinct' }), readbacks: [] },
+      { ...base, acceptanceProgress: compactProgress,
+        feedback: boundedFeedback(run.feedback, run.runId, { verification: 'summary' }), readbacks: [] }
+    ] : [base];
+    for (const candidate of candidates) if (withinBudget(candidate)) return candidate;
+    // Terminal state and the run_get locator are irreducible. If the request id
+    // alone makes even this too large, say so instead of pretending the wire
+    // budget was met.
+    const irreducible = { runId: run.runId, state: run.state, outcome: run.outcome, details: base.details };
+    const compactCleanup = {
+      state: cleanup.state,
+      ...(typeof cleanup.finishDispatched === 'boolean' ? { finishDispatched: cleanup.finishDispatched } : {}),
+      ...(typeof cleanup.executionStopped === 'boolean' ? { executionStopped: cleanup.executionStopped } : {}),
+      ...(cleanup.error ? { error: {
+        ...(typeof cleanup.error.code === 'string' ? { code: cleanup.error.code } : {}),
+        ...(typeof cleanup.error.mayHaveLateEffects === 'boolean' ? { mayHaveLateEffects: cleanup.error.mayHaveLateEffects } : {})
+      } } : {})
+    };
+    const terminalWithCleanup = { ...irreducible, cleanup: compactCleanup };
+    if (withinBudget(terminalWithCleanup)) return terminalWithCleanup;
+    if (withinBudget(irreducible)) return irreducible;
+    return { ...irreducible, budget: { limit: FINISH_RESPONSE_BUDGET, reason: 'request-id',
+      requestIdBytes: Buffer.byteLength(JSON.stringify(envelopeId === undefined ? null : envelopeId), 'utf8'),
+      minimumLineBytes: finishWireBytes(irreducible, envelopeId) } };
+  }
+
+  async finish(args, { startContinuationWindow = false, envelopeId } = {}) {
     args = { decision: 'no-change', note: 'Execution handoff', ...args };
     await this.refresh(args.runId);
     const run = this.store.transaction(() => {
@@ -896,7 +1033,7 @@ class BrowserService {
     if (run.cleanup.state === 'deferred') this.scheduleSpaceCleanup(run);
     if (run.cleanup.state === 'pending') this.launchCleanup(run);
     await this.wait(this.pending.get(this.run(run.runId).cleanup.executionId));
-    return this.get({ runId: run.runId });
+    return this.finishResult(this.run(run.runId), envelopeId);
   }
 
   scheduleSpaceCleanup(run) {
