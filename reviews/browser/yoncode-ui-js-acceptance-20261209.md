@@ -41,6 +41,28 @@ Return one JSONL row per case (including NOT RUN): caseId, candidateCommit, inst
 ## Remaining work
 This first PR reduces routing friction and introduces bounded synchronous waiting. It does not claim to fix all product_tools errors, script matching, automatic lifecycle management or hard output budgets. Use trace-backed follow-up patches, with separate tests and evidence. The source logs phase=inject when a matching briefing is surfaced; phase=use identifies an actually chosen script. An empty match event is not a matched package.
 
+## Verification snapshot for the bounded finish follow-up
+
+The implementation tested here is `f1f9e2c`. The following is a coverage matrix, not a full ASP UAT sign-off. The two older YonCode results apply only to their earlier tested candidate. An earlier YonCode attempt also stopped at host confirmation before the MCP request arrived; it is not either of those successful runs.
+
+| Case | Earlier evidence | Live on bounded-finish candidate | Remaining acceptance |
+| --- | --- | --- | --- |
+| 1 | No qualifying field/employee comparison retained for this PR | NOT RUN | Exact 13 fields, protected Remarks, persistent reopen and ordinary employee view |
+| 2 | No qualifying field/employee comparison retained for this PR | NOT RUN | Both distinct FX controls, persistent reopen and ordinary employee view |
+| 3 | Native default not accepted in this matrix | NOT RUN | Signed employee save and reopen of valid telephone draft |
+| 4 | No approved independent active PC fixture in reviewed catalog slice | NOT RUN | Header-only target and no other changes |
+| 5 | Same fixture restriction | NOT RUN | Detail-only target, unchanged header |
+| 6 | Same fixture restriction | NOT RUN | Isolated required-field save behavior |
+| 7 | Same fixture restriction | NOT RUN | Isolated read-only employee view |
+| 8 | Same fixture restriction | NOT RUN | Supported batch and non-target field readback |
+| 9 | Same fixture restriction | NOT RUN | One exact ID updated among duplicate labels |
+| 10 | Earlier YonCode short-wait terminal flow PASS, zero polling in that observed turn | NOT RUN | Do not transfer earlier live evidence to a later candidate |
+| 11 | Earlier YonCode PASS: stable execution on unchanged request, changed payload produced `REQUEST_CONFLICT` | NOT RUN | Do not transfer earlier live evidence to a later candidate |
+| 12 | Native business mutation failure/unknown scenario not verified | NOT RUN | Read persistence before any retry; local cleanup tri-state tests are not business acceptance |
+
+**Separate lifecycle and wire gate: PASS, actual stdio + installed Ego, no business page.**
+Using clean isolated data and a fresh anonymous browser space, the client navigated to a private loopback blank page and read its title/host. A normal `run_finish` truly dispatched cleanup and stopped the execution; the observation and cleanup processes both exited with code 0. The deliberately unsuccessful synthetic *run outcome* is different from the successful cleanup. The default finish response measured 1,113 UTF-8 content-text bytes (1,254 bytes including array serialization), 1,113 structured bytes, and 2,435 bytes on the actual newline-terminated JSON-RPC wire (under 8 KiB). A full `run_get` for the same run used 75,165 wire bytes and returned the unchanged 14,999-byte note and matching cleanup receipt. Full history is intentionally larger and fetched explicitly, not part of the bounded default.
+
 ## Related documents
 
 - [Browser evaluation reports](README.md)
