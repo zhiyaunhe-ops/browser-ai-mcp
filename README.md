@@ -17,6 +17,8 @@
 
 `browser_run` 的 `code`、`codeFile`、缓存简报中的 `script` 三选一。`codeFile` 是 **MCP 服务所在机器**上的绝对 UTF-8 文件路径，最多 1 MiB；服务读入文件后仍执行同一套脚本检查和浏览器生命周期。文件内容参与 `requestId` 幂等比较：相同请求重复调用不会再执行，文件内容变更后应为有意的新动作使用新的 `requestId`。读取结果用 `run_get`，不用重发执行请求。
 
+执行超时后，原进程稍后退出时会把回执写回原轮次。执行端重新启动时，也会核对已退出宿主留下的未交接轮次，只恢复有停止证据的结果，不会重放操作。缺少有效结果时仍需针对原对象回读；执行结束不代表业务验收通过。
+
 ```json
 {"runId":"RUN_ID","requestId":"inspect-1","purpose":"observe","codeFile":"C:/work/inspect.mjs"}
 ```
