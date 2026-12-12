@@ -7,7 +7,11 @@
 1. [安装服务并连接客户端](install.md)：安装 Node.js 和 Ego Lite，在仓库根目录运行 `npm ci`。
 2. 在 MCP 客户端配置 `node <仓库绝对路径>/src/mcp.js`。默认是执行模式，产品操作按需发现。
 
-**做业务：** 使用 [`browser-ai`](skills/browser-ai/SKILL.md) 发现合适的流程、执行获准的操作并回读。已有流程示例：[核对单据表头金额](procedures/bill-detail-header-amount/SKILL.md)。
+**做业务：** 使用 [`browser-ai`](skills/browser-ai/SKILL.md) 发现合适的流程、执行获准的操作并回读。可直接使用的只读流程：
+
+- [核对单据表头金额](procedures/bill-detail-header-amount/SKILL.md)
+- [核对已保存报销单的税额、发票和 OCR 明细](procedures/expense-invoice-readback/SKILL.md)
+- [查询电话补贴的交易和服务编码](procedures/expense-transaction-route/SKILL.md)
 
 **评估结果或比较改法：** 使用 [`mcp-evaluation`](skills/mcp-evaluation/SKILL.md)。问“这次做对了吗”，先核对现有答案与证据；问“换种做法值不值”，再比较质量、耗时和 token。通用评估可以独立安装。复核已交接的 browser-ai 运行时，同一个 skill 会指向[专用操作指南](skills/mcp-evaluation/references/browser-ai-review.md)，评审方仍使用独立 MCP。
 

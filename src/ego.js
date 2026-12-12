@@ -27,13 +27,13 @@ class EgoAdapter {
     this.children = new Map();
   }
 
-  run(options) { return this.launch({ ...options, mode: 'run' }).catch(notStarted); }
+  run(options, onLateResult) { return this.launch({ ...options, mode: 'run' }, onLateResult).catch(notStarted); }
   finish(options) {
     return this.launch({ ...options, mode: 'finish', executionId: options.executionId,
       timeoutMs: options.timeoutMs || 30000 }).catch(notStarted);
   }
 
-  async launch(options) {
+  async launch(options, onLateResult) {
     const directory = options.directory;
     fs.mkdirSync(directory, { recursive: true });
     const script = path.join(directory, 'round.mjs');
@@ -254,10 +254,15 @@ await save('result.json', envelope);
         try { result = read(path.join(directory, 'result.json')); }
         catch (error) { diagnostic('result.json', error); result = uncertain('EGO_RESULT_INVALID', error.message, true); }
         if (!result) result = uncertain('EGO_RESULT_MISSING', `ego exited (${code ?? signal}) without a result; inspect the saved stderr.log and current business state`, true);
-        if (result.executionId !== options.executionId) {
+        if (result.executionId !== options.executionId || result.runId !== options.runId) {
           result = uncertain('EGO_RESULT_MISMATCH', 'Execution result belongs to another invocation', true);
         }
-        settle(result);
+        if (result.state === 'outcome_unknown') result.executionStopped = true;
+        if (!settled) return settle(result);
+        // The timeout response already went to the caller. A later child
+        // close must still reach storage even when nobody calls run_get.
+        try { onLateResult?.(result); }
+        catch (error) { process.stderr.write(`Late execution persistence failed: ${error.message}\n`); }
       });
       timer = setTimeout(() => {
         // Ending the wait does not establish that a browser side effect stopped.
@@ -272,7 +277,8 @@ await save('result.json', envelope);
     const artifact = name => {
       try {
         const value = read(path.join(execution.directory, name));
-        if (value && value.executionId !== execution.executionId) {
+        if (value && (value.executionId !== execution.executionId ||
+            (name === 'result.json' && value.runId !== execution.runId))) {
           diagnostics.push({ stage: name, code: 'EGO_ARTIFACT_MISMATCH', message: 'Artifact belongs to another invocation' });
           return null;
         }
@@ -315,6 +321,9 @@ await save('result.json', envelope);
     }
     if (!stopped) return unknown('EGO_INTERRUPTED', 'Invocation exit or matching process completion evidence is unavailable; do not replay it');
     const result = artifact('result.json');
+    if (result && execution.purpose && !['succeeded', 'failed', 'outcome_unknown'].includes(result.state)) {
+      return unknown('EGO_RESULT_INVALID', 'Invalid saved execution state', true);
+    }
     const savedDiagnostics = artifact('diagnostics.json');
     if (Array.isArray(savedDiagnostics?.diagnostics)) diagnostics.push(...savedDiagnostics.diagnostics);
     if (!result) return unknown('EGO_RESULT_MISSING', 'The invocation stopped without a complete matching result file', true);

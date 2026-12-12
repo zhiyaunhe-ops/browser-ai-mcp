@@ -1,6 +1,6 @@
 // Runs inside the ego TaskSpace. The workbench list binds the business template
 // ID to its designer URL; the designer's PT identifier is a different key.
-const { workbench, openTemplateList } = await import('./asp-workbench.mjs' + new URL(import.meta.url).search);
+const { workbench, openTemplateList, queryTemplates } = await import('./asp-workbench.mjs' + new URL(import.meta.url).search);
 
 async function until(read, description) {
   const deadline = Date.now() + 45000;
@@ -12,9 +12,16 @@ async function until(read, description) {
   throw new Error('Timed out waiting for ' + description);
 }
 
+const designerTitleSuffix = /\s*-\s*(?:单据设计器|(?:Page|Bill|Document|Form)\s+Designer)$/i;
+
+function stripDesignerTitle(title) {
+  return String(title || '').replace(designerTitleSuffix, '');
+}
+
 function templateRows(input) {
   const matches = new Map();
   for (const row of document.querySelectorAll('#GZTTMP011 [role=row]')) {
+    if (input.visibleOnly && getComputedStyle(row).visibility !== 'visible') continue;
     const cell = key => row.querySelector('.columnkey-' + key)?.textContent.trim();
     const templateId = cell('tplId'), templateName = cell('tplName'), transactionType = cell('transTypeName');
     if (!/^\d+$/.test(templateId) || (input.templateId && input.templateId !== templateId) ||
@@ -34,9 +41,53 @@ function templateRows(input) {
   return input.openId ? false : [...matches.values()];
 }
 
+// Center the fixed table before scrolling. A visible virtual row can still
+// be outside the workbench viewport; wheel only over a painted cell.
+async function revealTemplate(page, templateId) {
+  const seen = new Set();
+  for (;;) {
+    const grid = await page.evaluate(id => {
+      const cells = [...document.querySelectorAll('#GZTTMP011 .columnkey-tplId[role=gridcell]')];
+      cells[0]?.closest('.fixedDataTableLayout_main')?.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'nearest' });
+      const painted = cells.filter(cell => {
+        if (getComputedStyle(cell).visibility !== 'visible') return false;
+        const rect = cell.getBoundingClientRect();
+        return cell.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      });
+      if (painted.some(cell => cell.textContent.trim() === id) || !painted.length) return null;
+      // Hovering a long ID can put its tooltip under the pointer and
+      // divert the wheel to the outer workbench instead of the table.
+      const cell = painted[Math.floor(painted.length / 2)];
+      const gutter = cell.closest('[role=row]').querySelector('.columnkey-priority');
+      const mid = (gutter || cell).getBoundingClientRect();
+      return { range: painted.map(cell => cell.textContent.trim()).join(','),
+        x: mid.x + mid.width / 2, y: mid.y + mid.height / 2, dy: Math.max(1, painted.length - 1) * mid.height };
+    }, templateId);
+    if (!grid || seen.has(grid.range)) return;
+    seen.add(grid.range);
+    await page.mouse.move(grid.x, grid.y);
+    await page.mouse.wheel(0, grid.dy);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
+  }
+}
+
 async function locateDesigner(task, page, input) {
-  const document = await openTemplateList(task, page, input);
+  const requestedType = input.transactionType;
+  let verifiedId;
+  if (/^\d+$/.test(input.transactionType ?? '')) {
+    const catalog = await queryTemplates(task, page, { ...input, limit: 2 });
+    if (catalog.status !== 'queried') return catalog;
+    if (catalog.matchCount !== 1) return { status: catalog.matchCount ? 'ambiguous_template' : 'template_not_found', candidates: catalog.rows };
+    const [row] = catalog.rows;
+    verifiedId = row.templateId;
+    // English grids can omit transTypeName. The catalog already checked
+    // the transaction ID; match its exact template ID and title in the grid.
+    input = { ...input, templateId: verifiedId, templateName: row.templateName,
+      pageType: catalog.pageType, transactionType: undefined, visibleOnly: true };
+  }
+  const document = await openTemplateList(task, page, input, !!verifiedId, verifiedId);
   if (document.status) return document;
+  if (verifiedId) await revealTemplate(page, verifiedId);
   const candidates = await page.evaluate(templateRows, input);
   if (candidates.length !== 1) {
     return { ...document, status: candidates.length ? 'ambiguous_template' : 'template_not_found', candidates };
@@ -46,19 +97,25 @@ async function locateDesigner(task, page, input) {
   const action = await until(() => page.evaluate(templateRows, { ...input, openId: target.templateId }),
     'design action for template ' + target.templateId);
   if (action.more) {
-    await page.hover('[fieldid="' + action.more + '"]');
+    const moreSelector = '[fieldid="' + action.more + '"]';
+    await page.hover('#GZTTMP011 [role=row]:has(' + moreSelector + ')');
+    await page.hover(moreSelector);
     const index = action.more.split('|').at(-1);
-    await until(() => page.evaluate(i => {
+    await until(() => page.evaluate(({ i, id, more }) => {
+      // A virtual row may be recycled between hover and menu rendering.
+      const row = document.querySelector('#GZTTMP011 [fieldid="' + more + '"]')?.closest('[role=row]');
+      if (row?.querySelector('.columnkey-tplId')?.textContent.trim() !== id ||
+          getComputedStyle(row).visibility !== 'visible') return false;
       const item = document.querySelector('[role=menuitem] [fieldid="mdd_templatelist|btnDesign|' + i + '"]');
       if (!item?.getClientRects().length) return false;
       item.click();
       return true;
-    }, index), 'Design in the selected template menu');
+    }, { i: index, id: target.templateId, more: action.more }), 'Design in the selected template menu');
   }
   const tab = await until(async () => (await task.tabs()).find(tab => tab.label && !previous.includes(tab.label) &&
     tab.url.startsWith(workbench + 'iuap-yonbuilder-designer/') &&
-    tab.title.replace(/\s*-\s*单据设计器$/, '') === target.templateName), 'designer for ' + target.templateName);
-  return { ...document, ...target, designerUrl: tab.url, pageLabel: tab.label };
+    stripDesignerTitle(tab.title) === target.templateName), 'designer for ' + target.templateName);
+  return { ...document, ...target, transactionType: requestedType ?? target.transactionType, designerUrl: tab.url, pageLabel: tab.label };
 }
 
 // Executed in the designer tab. Use YonCode's own field actions and save flow.
@@ -68,7 +125,7 @@ async function designerModel(input) {
   const tools = scene?.yonCodePanelModel?._aiTools;
   if (!tree?.children || !tools?.get('ai.page.save') || typeof scene.aiPageSave !== 'function') return false;
 
-  const templateName = document.title.replace(/\s*-\s*单据设计器$/, '');
+  const templateName = document.title.replace(/\s*-\s*(?:单据设计器|(?:Page|Bill|Document|Form)\s+Designer)$/i, '');
   const billNo = tree.cBillNo;
   if (!billNo || (input.billNo && input.billNo !== billNo) ||
       (input.templateName && input.templateName !== templateName)) {
