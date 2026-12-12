@@ -228,3 +228,52 @@ test('enterprise catalog matches transaction IDs without treating names or diffe
     if (expected) assert.equal(result.rows[0].transactionType, 'Meal');
   }
 });
+
+test('numeric transaction selection scans the clipped English grid and ignores hidden copies', async () => {
+  const { locateModel } = await import('../scripts/asp-template.mjs');
+  const page = queryPage({ status: 'queried', matchCount: 1, pageType: 'Expense',
+    rows: [{ templateId: '120', templateName: 'Meal', transactionType: 'Meal' }] });
+  const evaluate = page.evaluate.bind(page);
+  let scrolled = false, opened = false;
+  const vm = require('node:vm');
+  function makeRow(id, hidden) {
+    const row = { hidden, querySelector(selector) {
+      if (selector === '.columnkey-tplId') return cell;
+      if (selector === '.columnkey-tplName') return { textContent: 'Meal' };
+      if (selector === '.columnkey-priority') return { getBoundingClientRect: () => ({ x: 10, y: 40, width: 20, height: 20 }) };
+      if (selector.includes('btnDesign')) return { click() {
+        assert.equal(hidden, false);
+        assert.equal(id, '120');
+        opened = true;
+      } };
+    } };
+    const cell = { textContent: id, hidden, contains: () => true,
+      closest: selector => selector === '[role=row]' ? row : { scrollIntoView() {} },
+      getBoundingClientRect: () => ({ x: 80, y: 40, width: 60, height: 20 }) };
+    return row;
+  }
+  page.mouse = { async move(x, y) { assert.deepEqual([x, y], [20, 50]); }, async wheel() { scrolled = true; } };
+  page.evaluate = async (fn, arg) => {
+    if (fn.name !== 'templateRows' && !fn.toString().includes('fixedDataTableLayout_main')) return evaluate(fn, arg);
+    const rows = [makeRow('120', true), makeRow(scrolled ? '120' : '119', false)];
+    const document = { querySelectorAll: selector => selector.includes('gridcell')
+      ? rows.map(r => r.querySelector('.columnkey-tplId')) : rows, elementFromPoint() {} };
+    return vm.runInNewContext('(' + fn.toString() + ')(arg)', { arg, document,
+      getComputedStyle: el => ({ visibility: el.hidden ? 'hidden' : 'visible' }) });
+  };
+  const task = { async tabs() { return opened ? [{ label: 'p2', title: 'Meal - Document Designer',
+    url: 'https://global.yonyoucloud.com/iuap-yonbuilder-designer/test' }] : []; },
+    page(label) { assert.equal(label, 'p2'); return { evaluate: () => ({ field: 'total' }) }; } };
+  const result = await locateModel(task, page, { transactionType: '451', field: 'total', desired: {} });
+  assert.equal(result.templateId, '120');
+  assert.equal(result.transactionType, '451');
+  assert.equal(result.field, 'total');
+});
+
+test('an unverified numeric transaction must not fall back to an identically named grid row', async () => {
+  const { locateModel } = await import('../scripts/asp-template.mjs');
+  const page = queryPage({ fallbackReason: 'native_query_unavailable' });
+  const result = await locateModel({}, page, { transactionType: '451', field: 'total', desired: {} });
+  assert.equal(result.status, 'transaction_type_id_unverified');
+  assert.ok(!page.calls.some(call => call.name === 'templateRows'));
+});

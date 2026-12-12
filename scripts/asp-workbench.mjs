@@ -186,7 +186,10 @@ function documentNodes(input) {
       });
       state.observer.observe({ type: 'resource' });
       list[Symbol.for('asp-template-list-load')] = state;
-      link.click();
+      // Re-clicking a selected leaf deselects it. Only reuse its grid when
+      // this visit independently resolved the target in the tenant catalog.
+      if (input.verifiedTemplateId && link.closest('.wui-tree-treenode-selected')) state.loaded = true;
+      else link.click();
       return true;
     }
     matches.push({ documentName: node.title, documentPath, position: link.getAttribute('pos') });
@@ -220,11 +223,9 @@ function templateListState({ position, pageType, verifiedTemplateId }) {
   const orgOk = /^(?:组织管理|Org(?:anization)?(?:\s*Management)?)\s*[:：]\s*(?:企业账号级|Enterprise(?:\s*Account)?(?:\s*Level)?|Tenant(?:\s*Level)?)$/i.test(orgTag);
   const escapedView = (view ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const viewOk = Boolean(view) && new RegExp('^(?:页面类型|Page\\s*Type)\\s*[:：]\\s*' + escapedView + '$', 'i').test(viewTag);
-  // Some English lists omit the org pill. Only accept the exact visible row
-  // independently resolved from the enterprise PC catalog in this visit.
-  const verifiedRow = !orgTag && verifiedTemplateId && [...list.querySelectorAll('.columnkey-tplId[role=gridcell]')]
-    .some(cell => cell.textContent.trim() === verifiedTemplateId);
-  if (!pcOk || !(orgOk || verifiedRow) || !viewOk) return false;
+  // Missing org pill: allow scanning only for a tenant-catalog ID.
+  // The exact ID must still be found in the virtual grid before opening.
+  if (!pcOk || !(orgOk || (!orgTag && verifiedTemplateId)) || !viewOk) return false;
   if (!list.querySelector('.columnkey-tplId[role=gridcell], .noDataHelper .wui-empty')) return false;
   // The PC terminal also offers options explicitly labeled as mobile pages.
   const options = [...list.querySelectorAll(selector)].map(element => ({ element, name: element.textContent.trim() }))
@@ -301,7 +302,7 @@ export async function openTemplateList(task, page, input, nodeReady = false, ver
   }
   const [{ position, documentPath }] = documents;
   try {
-    await until(() => page.evaluate(documentNodes, { ...documentQuery, openPosition: position }),
+    await until(() => page.evaluate(documentNodes, { ...documentQuery, openPosition: position, verifiedTemplateId }),
       'document selection for ' + documentName);
     const selection = await waitFor(() => page.evaluate(templateListState, { position, pageType: input.pageType, verifiedTemplateId }), 45000);
     if (selection === null) {
@@ -503,8 +504,11 @@ async function queryNativeTemplates(input) {
   for (const item of data) {
     const row = { templateId: item.tplId, templateName: item.tplName, transactionType: item.transTypeName ?? '' };
     if (!/^\d+$/.test(row.templateId) || (templateId && row.templateId !== templateId) ||
-        (templateName && row.templateName !== templateName) || (transactionType && row.transactionType !== transactionType &&
-        item.transTypeId !== transactionType && !item.assignTransTypeIdList?.includes(transactionType))) continue;
+        (templateName && row.templateName !== templateName)) continue;
+    if (/^\d+$/.test(transactionType ?? '')) {
+      const assigned = item.assignTransTypeIdList;
+      if (item.transTypeId !== transactionType && !(Array.isArray(assigned) && assigned.includes(transactionType))) continue;
+    } else if (transactionType && row.transactionType !== transactionType) continue;
     rows.push(row);
   }
   return { status: 'queried', documentName: resolvedDocumentName, documentPath: actualPath, pageType: bill.billName, billNo: bill.billNo,
