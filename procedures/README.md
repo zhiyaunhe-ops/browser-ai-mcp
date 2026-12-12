@@ -7,6 +7,8 @@
 | 单据表头总金额是多少？ | [单据详情表头金额核对](bill-detail-header-amount/SKILL.md) | 目标记录的单号匹配，详情返回数值型表头金额。 |
 | 草稿保存后，指定字段的值还在吗？ | [报销草稿字段回读](expense-draft-field-readback/SKILL.md) | 存储的草稿或未提交单据与预期单号、模板一致，指定字段逐项相符。 |
 | 同一张单据的中英文页面是否显示了预期标签？ | [中英文单据字段标签对照](voucher-locale-labels/SKILL.md) | 两个已打开页面指向同一单据；同一字段在每种语言下都只有一个可见标签，且文字分别符合预期。 |
+| 已保存的报销单税额、发票和 OCR 明细是否相符？ | [报销税额与发票明细回读](expense-invoice-readback/SKILL.md) | 单号和记录 ID 一致，指定范围内每个字段都有值且符合预期。 |
+| 电话补贴的交易和服务编码是什么？ | [电话补贴交易入口核对](expense-transaction-route/SKILL.md) | 当前目录唯一匹配；员工端菜单可见性需单独核对。 |
 
 ## Related documents
 

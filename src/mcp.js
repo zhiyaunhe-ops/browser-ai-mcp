@@ -279,6 +279,7 @@ async function main() {
   }
   const service = createService(options);
   const server = createMcpServer(service, toolset);
+  if (toolset !== 'review') await service.recoverOrphans();
   const transport = new StdioServerTransport();
   server.onclose = () => service.close();
   if (options.yoncodeCleanup) process.stdin.once('end', () => service.close());
