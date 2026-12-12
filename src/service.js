@@ -434,15 +434,33 @@ class BrowserService {
   }
 
   executions(runId) { return this.store.executionsForRun(runId); }
+  // A disconnected host may leave a completed wrapper behind. Reconcile only
+  // its current round; refreshing whole runs here would also dispatch cleanup.
+  async recoverOrphans() {
+    for (const execution of this.store.unfinishedRounds()) {
+      if (!execution.ownerPid || hostAlive(execution.ownerPid)) continue;
+      const run = this.run(execution.runId);
+      if (run.sequence !== execution.sequence || run.feedback) continue;
+      if (execution.state === 'queued') {
+        this.failUnclaimed(execution);
+        continue;
+      }
+      const result = await this.ego.recover(execution);
+      if (result?.executionStopped) this.complete(execution.executionId, result);
+    }
+  }
+
+  failUnclaimed(execution) {
+    this.complete(execution.executionId, { state: 'failed', executionStopped: true,
+      error: { code: 'DISPATCH_NOT_STARTED', message: 'The owner exited before claiming this queued execution', executionStarted: false } });
+  }
+
   async refresh(runId) {
     const executions = this.executions(runId);
     for (const execution of executions) {
       if (!['queued', 'running', 'outcome_unknown'].includes(execution.state) || this.pending.has(execution.executionId)) continue;
       if (execution.state === 'queued') {
-        let ownerAlive = false;
-        if (execution.ownerPid) try { process.kill(execution.ownerPid, 0); ownerAlive = true; } catch { /* owner exited */ }
-        if (!ownerAlive) this.complete(execution.executionId, { state: 'failed', executionStopped: true,
-          error: { code: 'DISPATCH_NOT_STARTED', message: 'The owner exited before claiming this queued execution', executionStarted: false } });
+        if (!execution.ownerPid || !hostAlive(execution.ownerPid)) this.failUnclaimed(execution);
         continue;
       }
       if (!this.ego.recover) continue;
@@ -596,8 +614,11 @@ class BrowserService {
     if (!claimed) return;
     const pending = (async () => {
       let result;
-      try { result = await this.ego.run(execution); }
-      catch (error) { result = { state: 'outcome_unknown', executionStopped: false,
+      try {
+        result = await this.ego.run(execution, late => {
+          if (!this.closed) this.complete(execution.executionId, late);
+        });
+      } catch (error) { result = { state: 'outcome_unknown', executionStopped: false,
         error: { code: error.code || 'EGO_ADAPTER_FAILED', message: error.message } }; }
       if (!this.closed) this.complete(execution.executionId, result);
     })().finally(() => this.pending.delete(execution.executionId));
@@ -619,6 +640,14 @@ class BrowserService {
         isDeepStrictEqual(execution.observationTrace ?? null, result.observationTrace ?? null) &&
         isDeepStrictEqual(execution.networkCapture ?? null, networkCapture)) return;
       const run = this.run(execution.runId);
+      // Restore step discovery only for the current, unhanded round. A
+      // definitive execution result still does not certify business success.
+      if (execution.state === 'outcome_unknown' && result.state !== 'outcome_unknown' &&
+          run.state === 'needs_verification' && !run.feedback && !run.cleanup.afterSessionEnd &&
+          run.sequence === execution.sequence && !this.executions(run.runId).some(previous =>
+            previous.sequence < execution.sequence && previous.state === 'outcome_unknown' && !previous.resolution)) {
+        run.state = 'active';
+      }
       // Materialized results can arrive for an abandoned execution at the same sequence.
       if (run.feedback?.source === 'eval_pending') archiveHandoff(run);
       if (!execution.networkCapture && Array.isArray(networkRecords)) for (const payload of networkRecords) {

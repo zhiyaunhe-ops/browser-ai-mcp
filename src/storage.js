@@ -267,6 +267,11 @@ class Store {
       .map(row => JSON.parse(row.json));
   }
 
+  unfinishedRounds() {
+    return this.db.prepare(`SELECT json FROM entities INDEXED BY unsettled_execution_run
+      WHERE ${unsettledExecution}`).all().map(row => JSON.parse(row.json));
+  }
+
   unsettledExecutions(runId) {
     return this.db.prepare(`SELECT json FROM entities WHERE ${unsettledExecution}
       AND json_extract(json,'$.runId')=? ORDER BY id`).all(runId).map(row => JSON.parse(row.json));
