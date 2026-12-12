@@ -186,7 +186,10 @@ function documentNodes(input) {
       });
       state.observer.observe({ type: 'resource' });
       list[Symbol.for('asp-template-list-load')] = state;
-      link.click();
+      // Re-clicking a selected leaf deselects it. Only reuse its grid when
+      // this visit independently resolved the target in the tenant catalog.
+      if (input.verifiedTemplateId && link.closest('.wui-tree-treenode-selected')) state.loaded = true;
+      else link.click();
       return true;
     }
     matches.push({ documentName: node.title, documentPath, position: link.getAttribute('pos') });
@@ -203,7 +206,7 @@ export function matchesTemplateFilterTags({ terminalTag, orgTag, viewTag, view }
   return pcOk && orgOk && viewOk;
 }
 
-function templateListState({ position, pageType }) {
+function templateListState({ position, pageType, verifiedTemplateId }) {
   const list = document.querySelector('#GZTTMP011');
   const selected = list.querySelector('.wui-tree-treenode-selected > div > a');
   if (selected?.getAttribute('pos') !== position) return false;
@@ -220,7 +223,9 @@ function templateListState({ position, pageType }) {
   const orgOk = /^(?:组织管理|Org(?:anization)?(?:\s*Management)?)\s*[:：]\s*(?:企业账号级|Enterprise(?:\s*Account)?(?:\s*Level)?|Tenant(?:\s*Level)?)$/i.test(orgTag);
   const escapedView = (view ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const viewOk = Boolean(view) && new RegExp('^(?:页面类型|Page\\s*Type)\\s*[:：]\\s*' + escapedView + '$', 'i').test(viewTag);
-  if (!pcOk || !orgOk || !viewOk) return false;
+  // Missing org pill: allow scanning only for a tenant-catalog ID.
+  // The exact ID must still be found in the virtual grid before opening.
+  if (!pcOk || !(orgOk || (!orgTag && verifiedTemplateId)) || !viewOk) return false;
   if (!list.querySelector('.columnkey-tplId[role=gridcell], .noDataHelper .wui-empty')) return false;
   // The PC terminal also offers options explicitly labeled as mobile pages.
   const options = [...list.querySelectorAll(selector)].map(element => ({ element, name: element.textContent.trim() }))
@@ -237,7 +242,7 @@ function templateListState({ position, pageType }) {
   return false;
 }
 
-export async function openTemplateList(task, page, input, nodeReady = false) {
+export async function openTemplateList(task, page, input, nodeReady = false, verifiedTemplateId) {
   if (!nodeReady) {
     const opened = await openNode(task, page, { nodeName: 'UI模板', nodeCode: templateNode.nodeCode });
     if (opened.status !== 'opened') return opened;
@@ -297,9 +302,9 @@ export async function openTemplateList(task, page, input, nodeReady = false) {
   }
   const [{ position, documentPath }] = documents;
   try {
-    await until(() => page.evaluate(documentNodes, { ...documentQuery, openPosition: position }),
+    await until(() => page.evaluate(documentNodes, { ...documentQuery, openPosition: position, verifiedTemplateId }),
       'document selection for ' + documentName);
-    const selection = await waitFor(() => page.evaluate(templateListState, { position, pageType: input.pageType }), 45000);
+    const selection = await waitFor(() => page.evaluate(templateListState, { position, pageType: input.pageType, verifiedTemplateId }), 45000);
     if (selection === null) {
       let diag = '';
       try {
@@ -499,7 +504,11 @@ async function queryNativeTemplates(input) {
   for (const item of data) {
     const row = { templateId: item.tplId, templateName: item.tplName, transactionType: item.transTypeName ?? '' };
     if (!/^\d+$/.test(row.templateId) || (templateId && row.templateId !== templateId) ||
-        (templateName && row.templateName !== templateName) || (transactionType && row.transactionType !== transactionType)) continue;
+        (templateName && row.templateName !== templateName)) continue;
+    if (/^\d+$/.test(transactionType ?? '')) {
+      const assigned = item.assignTransTypeIdList;
+      if (item.transTypeId !== transactionType && !(Array.isArray(assigned) && assigned.includes(transactionType))) continue;
+    } else if (transactionType && row.transactionType !== transactionType) continue;
     rows.push(row);
   }
   return { status: 'queried', documentName: resolvedDocumentName, documentPath: actualPath, pageType: bill.billName, billNo: bill.billNo,
@@ -537,6 +546,8 @@ export async function queryTemplates(task, page, input) {
     }
     return { ...native, transport: 'api' };
   }
+  // The rendered grid exposes transaction type names only. A name is not evidence of an ID.
+  if (/^\d+$/.test(input.transactionType ?? '')) return { status: 'transaction_type_id_unverified', fallbackReason: native.fallbackReason };
   const document = await openTemplateList(task, page, args, true);
   const path = { transport: 'ui', fallbackReason: native.fallbackReason };
   if (document.status) return { ...document, ...path };

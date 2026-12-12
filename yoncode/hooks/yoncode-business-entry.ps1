@@ -24,7 +24,14 @@ $allReadOnly = ($commands.Count -gt 0) -and (-not $hasRedirection) -and (-not ($
 }))
 if ($allReadOnly) { return }
 
-$refused = $cmd -match $client
+$directEgo = $commands | Where-Object {
+    $name = $_.GetCommandName()
+    $argsList = $_.CommandElements
+    $name -and ([IO.Path]::GetFileName($name) -in @('ego-browser','ego-browser.exe','ego-browser.cmd')) -and
+        $argsList.Count -gt 1 -and $argsList[1] -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+        $argsList[1].Value -eq 'nodejs'
+}
+$refused = [bool]$directEgo -or $cmd -match $client
 if (!$refused) {
     # Only scan referenced script file contents when the command actually executes an interpreter or script.
     $execRunners = @('node','node.exe','pwsh','pwsh.exe','powershell','powershell.exe','python','python.exe','python3','cmd','cmd.exe','bash','sh','ego-browser','ego-browser.exe')
