@@ -30,3 +30,20 @@ await import(${JSON.stringify(pathToFileURL(path.join(round, 'round.mjs')).href)
     assert.match(result.error.message, available ? /actual-id/ : /could not list/);
   }
 });
+
+test('an existing Ego space with a different profile is rejected before takeover', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ego-profile-mismatch-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const adapter = new EgoAdapter({ command: path.join(directory, 'missing-ego-browser') });
+  await adapter.run({ runId: 'check', executionId: 'check-space', profileId: 'Profile 4',
+    spaceId: 9, directory, code: 'throw new Error("must not execute")' });
+  const entry = `globalThis.listTaskSpaces = async () => [{ id: 9, profileId: "Profile 2" }];
+globalThis.taskSpace = async () => { throw new Error('must not open the space'); };
+await import(${JSON.stringify(pathToFileURL(path.join(directory, 'round.mjs')).href)});`;
+  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', entry], { encoding: 'utf8' });
+  assert.equal(child.status, 0, child.stderr);
+  const result = JSON.parse(fs.readFileSync(path.join(directory, 'result.json'), 'utf8'));
+  assert.equal(result.error.code, 'PROFILE_MISMATCH');
+  assert.equal(result.state, 'failed');
+  assert.equal(result.executionStopped, true);
+});

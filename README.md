@@ -9,8 +9,18 @@
 
 **做业务：** 使用 [`browser-ai`](SKILL.md) 发现合适的流程、执行获准的操作并回读。已有流程示例：[浏览业务脚本库与收录准则](procedures/README.md)。
 - [高级版工作台和业务回读（MCP 和 Ego Lite）](procedures/premium-readbacks/SKILL.md)
+- [查看审批历史节点](procedures/approval-history-nodes/SKILL.md)
+- [检查供应商集团导入入口](procedures/nccloud-supplier-group-import-prompt/SKILL.md)
+
+经授权排查页面问题时，可以在原页[录制 BPR](procedures/bpr-recording/SKILL.md)，再用[追踪号诊断](procedures/bpr-trace-debug/SKILL.md)核对报告。
 
 **评估结果或比较改法：** 使用 [`mcp-evaluation`](skills/mcp-evaluation/SKILL.md)。问“这次做对了吗”，先核对现有答案与证据；问“换种做法值不值”，再比较质量、耗时和 token。通用评估可以独立安装。复核已交接的 browser-ai 运行时，同一个 skill 会指向[专用操作指南](skills/mcp-evaluation/references/browser-ai-review.md)，评审方仍使用独立 MCP。
+
+## Windows 共享服务
+
+同一 Windows 用户的 `--tools execution --yoncode`、`--tools execution`、`--tools execution --dsh` 和 `--tools review` 可共用进程。各连接保留自己的工具范围和启动配置。用 `node src/yoncode-resident.js --status` 查看连接数；所有客户端退出后用 `--stop-idle` 关闭空闲服务。显式指定数据目录的独立进程不共享。
+
+在 `run_begin` 指定实际 `profileId`。启用身份绑定后，CLI 先核对站点、用户和租户。浏览器续登还需在对应绑定中启用 `browserRenew`，遇到人工验证或身份不符即停止。诊断导出用 `python scripts/browser_diagnostics.py`，按曼谷日期写入当前目录。
 
 ## 开发
 

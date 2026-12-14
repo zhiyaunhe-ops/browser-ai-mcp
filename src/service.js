@@ -143,21 +143,27 @@ function recoveryFor(error) {
 
 class BrowserService {
   constructor(options = {}) {
-    this.store = options.store || new Store(options.dataDir || process.env.BROWSER_AI_DATA_DIR || path.join(os.homedir(), '.browser-ai'));
+    const host = options.sharedHost;
+    this.sharedSession = !!host;
+    this.clientContext = options.clientContext;
+    this.residentId = host?.ownerId;
+    this.activeCalls = 0;
+    this.store = host?.store || options.store || new Store(options.dataDir || process.env.BROWSER_AI_DATA_DIR || path.join(os.homedir(), '.browser-ai'));
     this.memory = new Memory(this.store);
-    this.ego = options.egoAdapter || new EgoAdapter();
+    this.ego = host?.ego || options.egoAdapter || new EgoAdapter();
     this.clock = options.clock || Date.now;
     this.id = options.idFactory || crypto.randomUUID;
     this.waitMs = options.waitMs ?? 100;
-    this.scriptCache = options.scriptCache || new ScriptCache();
+    this.scriptCache = options.scriptCache || host?.scriptCache || new ScriptCache();
     this.scriptBriefings = new Map();
     this.ownerId = crypto.randomUUID();
-    this.pending = new Map();
+    this.pending = host?.pending || new Map();
     this.closed = false;
     this.yoncodeCleanup = options.yoncodeCleanup === true;
-    this.startCleanupWorker = options.startCleanupWorker || startCleanupWorker;
+    this.startCleanupWorker = host?.startCleanupWorker || options.startCleanupWorker || startCleanupWorker;
     this.deferredSpaces = new Set();
     this.yoncodeRuns = new Set();
+    if (host) return; // Boot/recovery belong to the host, ownership and briefings to this connection.
     this.classifyLegacyRuns();
     if (this.yoncodeCleanup) {
       for (const { id } of this.store.deferredSpaceCleanups()) this.ensureSpaceCleanupWorker(id);
@@ -278,6 +284,8 @@ class BrowserService {
   record({ runId, domain_tag }, executionId, kind, payload, captureSource) {
     return this.store.append({ recordId: this.id(), runId, executionId: executionId || null,
       kind, producerId: 'browser-ai-mcp', streamId: runId, source: 'mcp',
+      ...(this.sharedSession && (kind === 'execution' || payload.type === 'run-begin')
+        ? { residentId: this.residentId, clientId: this.ownerId } : {}),
       observedAt: this.now(), receivedAt: this.now(), ...edition(domain_tag), ...(captureSource ? { captureSource } : {}), payload });
   }
 
@@ -299,7 +307,9 @@ class BrowserService {
 
   prepareScripts(run, args = {}, { resume = false } = {}) {
     const context = this.scriptContext(run, args);
+    const started = performance.now();
     const matches = this.scriptCache.match({ goal: context.intent || run.goal, edition: run.domain_tag, ...context });
+    const matchMs = Math.round(performance.now() - started);
     const scope = fingerprint({ ownerId: this.ownerId, goal: run.goal, edition: run.domain_tag, context,
       packages: matches.map(({ id, version, digest }) => ({ id, version, digest })) });
     const previous = this.scriptBriefings.get(run.runId);
@@ -326,7 +336,7 @@ class BrowserService {
           script: { id: match.id, version: match.version, briefingId } } })),
       policy: '先读匹配脚本说明，再决定动作和参考普通经验；memo:false 不跳过说明。未命中可使用普通 code。' };
     this.scriptBriefings.set(run.runId, { scope, briefingId, view, resumePending: !!forceResume });
-    this.record(run, null, 'incident', { type: 'script-cache', phase: 'match', context,
+    this.record(run, null, 'incident', { type: 'script-cache', phase: 'match', context, matchMs,
       reason: forceResume ? 'resume_after_user_action' : previous ? 'context_or_package_changed' : 'new_or_restored_session',
       matches: matches.map(({ id, version, digest }) => ({ id, version, digest })) });
     if (matches.length) this.record(run, null, 'incident', { type: 'script-cache', phase: 'inject',
@@ -663,7 +673,7 @@ class BrowserService {
         ...edition(run.domain_tag),
         ...(args.businessTool ? { businessTool: args.businessTool } : {}),
         timeoutMs: args.timeoutMs || 30000, spaceId: run.spaceId, profileId: run.profileId ?? null, name: run.name,
-        ...(run.continuedFromRunId ? { verifySpaceIdentity: true } : {}),
+        ...(run.continuedFromRunId || (this.sharedSession && run.spaceId != null) ? { verifySpaceIdentity: true } : {}),
         pageLabel, resumeAfterUserAction: args.resumeAfterUserAction === true,
         memo: args.memo !== false,
         pageMemoRead: pageRules.some(rule => rule.match?.dialogTitle) ? 'dialog' : pageRules.length ? 'url' : null,
@@ -700,19 +710,24 @@ class BrowserService {
     if (!claimed) return;
     const pending = (async () => {
       let result;
+      const started = performance.now();
+      const settle = value => {
+        if (this.closed) return;
+        this.complete(execution.executionId, value, Math.round(performance.now() - started));
+        if (this.disconnected && this.yoncodeCleanup) this.deferUnhandedSpace(execution.runId);
+      };
       try {
-        result = await this.ego.run(execution, late => {
-          if (!this.closed) this.complete(execution.executionId, late);
-        });
+        result = await this.ego.run({ ...execution, runUrl: this.run(execution.runId).url }, settle);
       } catch (error) { result = { state: 'outcome_unknown', executionStopped: false,
         error: { code: error.code || 'EGO_ADAPTER_FAILED', message: error.message } }; }
-      if (!this.closed) this.complete(execution.executionId, result);
+      settle(result);
     })().finally(() => this.pending.delete(execution.executionId));
     this.pending.set(execution.executionId, pending);
     pending.catch(error => process.stderr.write(`Execution persistence failed: ${error.message}\n`));
   }
 
-  complete(executionId, result) {
+  complete(executionId, result, adapterMs) {
+    const started = performance.now();
     return this.store.transaction(() => {
       const execution = this.store.get('execution', executionId);
       if (!execution || ['succeeded', 'failed'].includes(execution.state)) return;
@@ -743,6 +758,7 @@ class BrowserService {
         error: result.error || null, executionStopped: result.executionStopped === true,
         memoStats: typeof result.memo === 'string' ? result.memo : null,
         observationTrace: result.observationTrace ?? null,
+        ...(result.browserSession ? { browserSession: result.browserSession } : {}),
         ...(result.pagePreparation ? { pagePreparation: result.pagePreparation } : {}),
         networkCapture,
         recovery: recoveryFor(result.error),
@@ -790,6 +806,8 @@ class BrowserService {
       this.store.put('execution', executionId, execution);
       this.store.put('run', run.runId, run);
       this.record(run, executionId, 'execution', { phase: 'result', state: execution.state,
+        adapterMs, setupMs: result.timings?.setupMs, scriptMs: result.timings?.scriptMs, captureMs: result.timings?.captureMs,
+        persistBeforeResultMs: Math.round(performance.now() - started),
         sequence: execution.sequence, observationId: execution.observationId, error: execution.error });
       return execution;
     });
@@ -831,6 +849,12 @@ class BrowserService {
       'ifChangedSince is only supported with view:"summary".');
     if (args.view === 'summary' && args.cursor !== undefined) throw problem('INVALID_ARGUMENT',
       'Use executionId or limit with view:"summary"; cursor is for evidence pagination in view:"status" or evidence_query.');
+    if (args.waitMs) {
+      if (!args.executionId) throw problem('INVALID_ARGUMENT', 'Provide the original executionId with waitMs.');
+      const execution = this.store.get('execution', args.executionId);
+      if (!execution || execution.runId !== args.runId) throw problem('EXECUTION_NOT_FOUND', 'Execution does not belong to this run');
+      await this.wait(this.pending.get(args.executionId), args.waitMs);
+    }
     const run = await this.refresh(args.runId);
     let executions = this.executions(run.runId);
     const allExecutions = executions;
@@ -1065,6 +1089,7 @@ class BrowserService {
         this.deferredSpaces.has(run.runId)) return;
     this.deferredSpaces.add(run.runId);
     this.ensureSpaceCleanupWorker(run.runId);
+    if (this.disconnected) this.noteYoncodeDisconnect(run.runId);
   }
 
   ensureSpaceCleanupWorker(runId) {
@@ -1280,13 +1305,16 @@ class BrowserService {
     });
   }
   close() {
-    if (this.closed) return;
-    this.closed = true;
+    if (this.closed || this.disconnected) return;
+    // A lost stdio client does not cancel dispatched work. Its late result
+    // still belongs to this session and may only park its own space.
+    if (this.sharedSession) this.disconnected = true;
+    else this.closed = true;
     try {
       for (const runId of this.yoncodeRuns) this.deferUnhandedSpace(runId);
       for (const runId of this.deferredSpaces) this.noteYoncodeDisconnect(runId);
     } finally {
-      this.store.close();
+      if (!this.sharedSession) this.store.close();
     }
   }
 }

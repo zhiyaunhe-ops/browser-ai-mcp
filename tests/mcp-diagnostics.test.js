@@ -70,6 +70,20 @@ async function fixture(t, { controlled = false } = {}) {
   return { directory, calls, client, call, data, begin, settle };
 }
 
+test('run_get waits only for the selected original round, without a second dispatch', async t => {
+  const env = await fixture(t, { controlled: true });
+  const { runId } = await env.begin('waiting');
+  const { executionId } = await env.data('browser_run', { runId, requestId: 'read', purpose: 'observe',
+    code: 'return 17', waitMs: 0 });
+  const args = { runId, executionId, waitMs: 1000, view: 'status' };
+  assert.equal((await env.call('run_get', { ...args, runId: 'other' })).isError, true);
+  const read = env.data('run_get', args);
+  await new Promise(resolve => setImmediate(resolve));
+  await env.settle(executionId, { state: 'succeeded', executionStopped: true, result: 17 });
+  assert.equal((await read).executions[0].result, 17);
+  assert.equal(env.calls.length, 1);
+});
+
 async function terminal(env, runId, executionId) {
   for (let attempt = 0; attempt < 20; attempt++) {
     const status = await env.data('run_get', { runId, executionId, view: 'status' });

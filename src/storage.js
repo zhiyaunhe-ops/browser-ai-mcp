@@ -118,6 +118,10 @@ class Store {
       );
       CREATE INDEX IF NOT EXISTS execution_run_sequence ON entities
         (json_extract(json,'$.runId'), json_extract(json,'$.sequence'), id) WHERE kind = 'execution';
+      CREATE INDEX IF NOT EXISTS named_execution_run ON entities (json_extract(json,'$.runId'), id)
+        WHERE kind='execution' AND json_extract(json,'$.businessTool') IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS deferred_cleanup_run ON entities (id)
+        WHERE kind='run' AND json_extract(json,'$.cleanup.state')='deferred';
       CREATE INDEX IF NOT EXISTS unsettled_execution_run ON entities (json_extract(json,'$.runId'),id)
         WHERE ${unsettledExecution};
       CREATE TABLE IF NOT EXISTS evidence (
@@ -208,7 +212,7 @@ class Store {
   }
 
   deferredSpaceCleanups() {
-    return this.db.prepare(`SELECT id FROM entities
+    return this.db.prepare(`SELECT id FROM entities INDEXED BY deferred_cleanup_run
       WHERE kind = 'run' AND json_extract(json, '$.cleanup.state') = 'deferred'`).all();
   }
 
@@ -218,16 +222,20 @@ class Store {
     value.recordId = identifier(value.recordId === undefined ? crypto.randomUUID() : value.recordId, 'recordId');
     identifier(value.kind, 'kind');
     for (const key of ['runId', 'executionId']) if (value[key] !== undefined && value[key] !== null) identifier(value[key], key);
-    return this.transaction(() => {
-      const previous = this.db.prepare('SELECT cursor, json FROM evidence WHERE recordId = ?').get(value.recordId);
+    // A round already owns a transaction. Reuse the statements for the whole
+    // network burst; the conflict check and insert remain atomic.
+    const write = () => {
+      this.findRecord ??= this.db.prepare('SELECT cursor, json FROM evidence WHERE recordId = ?');
+      const previous = this.findRecord.get(value.recordId);
       if (previous) {
         if (canonical(JSON.parse(previous.json)) !== canonical(value)) throw fail('EVIDENCE_CONFLICT', 'recordId conflicts with existing evidence', { recordId: value.recordId });
         return { ...JSON.parse(previous.json), cursor: Number(previous.cursor) };
       }
-      const result = this.db.prepare('INSERT INTO evidence (recordId, runId, executionId, kind, json) VALUES (?, ?, ?, ?, ?)')
-        .run(value.recordId, value.runId ?? null, value.executionId ?? null, value.kind, JSON.stringify(value));
+      this.insertRecord ??= this.db.prepare('INSERT INTO evidence (recordId, runId, executionId, kind, json) VALUES (?, ?, ?, ?, ?)');
+      const result = this.insertRecord.run(value.recordId, value.runId ?? null, value.executionId ?? null, value.kind, JSON.stringify(value));
       return { ...value, cursor: Number(result.lastInsertRowid) };
-    });
+    };
+    return this.depth ? write() : this.transaction(write);
   }
 
   query({ runId, after = 0, limit = 50, kind, executionId } = {}) {
@@ -308,7 +316,7 @@ class Store {
           'node_name', json_extract(json, '$.args.nodeName'),
           'document_name', json_extract(json, '$.args.documentName'),
           'document_path', json_extract(json, '$.args.documentPath'))) AS namedTools
-      FROM entities WHERE kind = 'execution' AND json_extract(json, '$.businessTool') IS NOT NULL
+      FROM entities INDEXED BY named_execution_run WHERE kind = 'execution' AND json_extract(json, '$.businessTool') IS NOT NULL
       GROUP BY runId
     )
     SELECT r.id AS runId, json_extract(r.json, '$.domain_tag') AS domainTag, json_extract(r.json, '$.goal') AS goal, json_extract(r.json, '$.url') AS url,
