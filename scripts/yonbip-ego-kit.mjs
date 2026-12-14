@@ -18,6 +18,8 @@
  *   1-click-per-script loops and screenshot polling.
  */
 
+import { probe as premiumReadback } from '../procedures/premium-readbacks/probe.mjs';
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const _suppressedNewDocPages = new WeakSet();
 
@@ -1635,7 +1637,7 @@ export async function inspectPageCompact(page, { maxRows = 10, maxButtons = 25, 
  * Supported step `do` values:
  *   "goto" | "reload" | "clearDialogs" | "suppressBeforeUnload" |
  *   "service" | "openNew" | "click" | "header" | "refer" | "grid" |
- *   "save" | "reopenDraft" | "waitIdle" | "inspect" | "inspectForm" | "screenshot"
+ *   "save" | "reopenDraft" | "waitIdle" | "inspect" | "inspectForm" | "screenshot" | "premiumReadback"
  */
 export async function runSteps(page, steps, { stopOnError = true } = {}) {
   const trace = [];
@@ -1656,6 +1658,9 @@ export async function runSteps(page, steps, { stopOnError = true } = {}) {
           break;
         case "suppressBeforeUnload":
           result = await suppressBeforeUnload(page, step);
+          break;
+        case "premiumReadback":
+          result = await premiumReadback({ page, input: step });
           break;
         case "service":
           result = await openService(page, step);

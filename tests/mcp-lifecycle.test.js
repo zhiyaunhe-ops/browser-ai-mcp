@@ -136,8 +136,24 @@ test('main-mode designer catalog and specialist routing use the active run witho
   assert.equal(ip.domain_tag, '高级版');
   assert.equal(ip.scriptCache.productDiscovery, undefined);
   assert.deepEqual((await call('product_tools', { runId: ip.runId, action: 'designer' })).operations, []);
-  const wrong = await begin('wrong-edition', 'https://192.0.2.7.example.test/app', '查资料', '高级版');
-  assert.match(wrong.message, /IP/);
+  const explicitAdvancedDns = await call('run_begin', { requestId: 'explicit-advanced-dns', domain_tag: '高级版',
+    goal: '查供应商集团', url: 'https://192.0.2.7.example.test/', criteria: [] });
+  assert.equal(explicitAdvancedDns.domain_tag, '高级版');
+  const untaggedNumericDns = await begin('premium-1', 'https://192.0.2.7.example.test/', '查供应商集团');
+  assert.notEqual(untaggedNumericDns.domain_tag, '高级版');
+  assert.deepEqual(untaggedNumericDns.scriptCache.matches, []);
+
+  const nccloudRoute = await begin('premium-2', 'https://erp.example.test/nccloud/resources/workbench/public/common/main/index.html',
+    '高级版总账期初回读核对');
+  assert.equal(nccloudRoute.domain_tag, '高级版');
+  const routeMatch = nccloudRoute.scriptCache.matches.find(match => match.id === 'premium-readbacks');
+  assert.ok(routeMatch);
+  assert.equal(routeMatch.pagePreparation, 'same-origin');
+  const sameRouteFlagship = await begin('premium-3', 'https://erp.example.test/nccloud/resources/workbench/public/common/main/index.html',
+    '高级版总账期初回读核对', '超级版和旗舰版');
+  assert.equal(sameRouteFlagship.domain_tag, '超级版和旗舰版');
+  assert.ok(!sameRouteFlagship.scriptCache.matches.some(match => match.id === 'premium-readbacks'));
+
 
   const step = await call('script_find', { runId: flagship.runId, intent: '跨单据校验余额，不足时页面即时提示' });
   assert.deepEqual(step.routes.map(route => route.specialty), ['frontend', 'backend']);

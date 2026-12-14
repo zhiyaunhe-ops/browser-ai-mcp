@@ -9,7 +9,7 @@ description: 用 YonBuilder 查询业务元数据和数据库结构，用 browse
 
 只核对已有 run 时，不登记新任务。用 `run_get({runId, view:"status"})` 一次读取所问轮次、观察 ID 和最终验收引用；同一 run 包含多轮时不要限定单个 `executionId`。证据齐了就答复，缺什么才补查什么。查看完整历史仍使用不传 `view` 的 `run_get`。
 
-用 `run_begin` 传唯一 `requestId`、`goal`、`url`、`criteria`（只查目录传 `[]`）；已知版本填顶层 `domain_tag`。IP 主机归高级版，超级版与旗舰版共用「超级版和旗舰版」。有匹配流程就先用流程，业务步骤改变时用 `script_find`。
+用 `run_begin` 传唯一 `requestId`、`goal`、`url`、`criteria`（只查目录传 `[]`）；已知版本填顶层 `domain_tag`。未指定版本时，/nccloud 路径或 IP 主机归高级版。应收应付期初查询用 [高级版回读](procedures/premium-readbacks/SKILL.md) 的 arapOpening，超级版与旗舰版共用「超级版和旗舰版」。有匹配流程就先用流程，业务步骤改变时用 `script_find`。
 
 没有匹配流程时，按简报的 `productDiscovery` 和 `routes` 查找操作。在同一 run 用 `product_tools` 的 `action` 列出基础操作，或用 `specialist` 查看审批流、业务流、公式、前端或后端指引。跨单据查询和页面提示分别走后端及前端。只有目录需求时，取得说明就答复，不执行操作。
 
