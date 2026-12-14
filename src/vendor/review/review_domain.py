@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 SHARED_EDITION = "超级版和旗舰版"
 SHARED_LABEL = re.compile(r"(?:YonBIP\s*|NC\s*Cloud\s*)?(?:超级版|旗舰版|超级版和旗舰版|超级版/旗舰版|旗舰版/超级版)", re.I)
+PREMIUM_LABEL = re.compile(r"(?:(?:YonBIP\s*|NC\s*Cloud\s*)?高级版|yonbip-premium(?:-[a-z0-9]+)*)", re.I)
 # The original assessment predates edition tagging. Its scoped ASP expense
 # configuration and source receipts were independently identified.
 HISTORICAL_DOMAINS = {"7d732627-a871-43e6-a706-56de49635276": SHARED_EDITION}
@@ -22,12 +23,17 @@ def resolve_domain(data):
         if not isinstance(tag, str) or not tag.strip():
             raise ValueError("domain_tag must be a nonempty product or knowledge domain")
         tag = tag.strip()
+    previous = data.get("previous_tag", tag)
+    label = tag or previous or ""
+    if SHARED_LABEL.fullmatch(label):
+        return SHARED_EDITION
     url = data.get("url")
-    host = None
     if url:
-        host = urlsplit(url).hostname
+        target = urlsplit(url)
+        if target.path == "/nccloud" or target.path.startswith("/nccloud/"):
+            return "高级版"
         try:
-            ip_address(host)
+            ip_address(target.hostname)
         except ValueError:
             pass
         else:
@@ -37,9 +43,6 @@ def resolve_domain(data):
     path = data.get("document_path") or []
     context = " ".join([goal, str(data.get("node_name") or ""), str(data.get("document_name") or ""),
                         *[str(part) for part in path]])
-    previous = data.get("previous_tag", tag)
-    if SHARED_LABEL.fullmatch(tag or previous or ""):
-        return SHARED_EDITION
     asp = (data.get("asp_project") is True or previous == "asp-uat" or bool(re.search(r"(?<![a-z0-9])asp(?![a-z0-9])", goal))
            or tool in (*ASP_TEMPLATE_TOOLS, "asp_workbench_open_node"))
     default_expense_template = tool in ASP_TEMPLATE_TOOLS and not data.get("document_name") and not path
@@ -49,8 +52,8 @@ def resolve_domain(data):
         if tag and not SHARED_LABEL.fullmatch(tag) and os.environ.get("BROWSER_AI_REVIEW_HOST") != "yoncode":
             raise ValueError(f"ASP 费控的产品版本标签是「{SHARED_EDITION}」")
         return SHARED_EDITION
-    if url and re.fullmatch(r"(?:NC\s*Cloud\s*|YonBIP\s*)?高级版", tag or "", re.I):
-        raise ValueError("高级版环境需要使用 IP 主机地址")
+    if PREMIUM_LABEL.fullmatch(label):
+        return "高级版"
     if tag and (tag in ("测试", "生产", "开发") or ENVIRONMENT.fullmatch(tag) or
                 (("版" in tag or "用友" in context or "yonbip" in context or asp) and ENVIRONMENT.search(tag))):
         raise ValueError("用友的 domain_tag 使用产品版本；环境请记录在运行证据中")
