@@ -76,16 +76,39 @@ test('execution discloses operations only for the selected run edition and actio
   assert.ok(tools.includes('product_tools'));
   assert.ok(!tools.some(name => /^(asp|yonbuilder)_/.test(name)));
   const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent.data;
-  const begin = async (url, goal) => call('run_begin', { requestId: url, goal, url, criteria: [] });
-  const advancedRun = await begin('http://192.0.2.7:8080/app', '查供应商集团');
+  let requestNumber = 0;
+  const begin = async (url, goal, domain_tag) => call('run_begin', { requestId: `edition-${++requestNumber}`, goal, url, criteria: [], ...(domain_tag ? { domain_tag } : {}) });
+  const advancedRun = await begin('https://erp.example.test/app', '查供应商集团', '高级版');
+  const ipRun = await begin('http://192.0.2.7:8080/app', '查供应商集团');
   const flagshipRun = await begin('https://aspuat.yonyoucloud.com/app', '核对费控');
   assert.equal(advancedRun.domain_tag, '高级版');
+  assert.equal(ipRun.domain_tag, '高级版');
   assert.equal(flagshipRun.domain_tag, '超级版和旗舰版');
   const advanced = advancedRun.runId;
   const flagship = flagshipRun.runId;
-  const wrong = await call('run_begin', { requestId: 'wrong-edition', domain_tag: '高级版',
+  const explicitAdvancedDns = await call('run_begin', { requestId: 'explicit-advanced-dns', domain_tag: '高级版',
     goal: '查供应商集团', url: 'https://192.0.2.7.example.test/', criteria: [] });
-  assert.match(wrong.message, /IP/);
+  assert.equal(explicitAdvancedDns.domain_tag, '高级版');
+  const untaggedNumericDns = await begin('https://192.0.2.7.example.test/', '查供应商集团');
+  assert.notEqual(untaggedNumericDns.domain_tag, '高级版');
+  assert.deepEqual(untaggedNumericDns.scriptCache.matches, []);
+
+  const nccloudRoute = await begin('https://erp.example.test/nccloud/resources/workbench/public/common/main/index.html',
+    '高级版总账期初回读核对');
+  assert.equal(nccloudRoute.domain_tag, '高级版');
+  const routeMatch = nccloudRoute.scriptCache.matches.find(match => match.id === 'premium-readbacks');
+  assert.ok(routeMatch);
+  assert.equal(routeMatch.pagePreparation, 'same-origin');
+  const sameRouteFlagship = await begin('https://erp.example.test/nccloud/resources/workbench/public/common/main/index.html',
+    '高级版总账期初回读核对', '超级版和旗舰版');
+  assert.equal(sameRouteFlagship.domain_tag, '超级版和旗舰版');
+  assert.ok(!sameRouteFlagship.scriptCache.matches.some(match => match.id === 'premium-readbacks'));
+
+  const hkcLegacy = await call('run_begin', { requestId: 'hkc-premium-ap-ar', domain_tag: 'yonbip-premium-hkc-4317',
+    goal: '期初应付单与期初应收单核查', url: 'https://hkc.example.test/finance', criteria: [] });
+  assert.ok(hkcLegacy.scriptCache.matches.some(match => match.id === 'premium-readbacks'));
+  const flagshipArAp = await begin('https://aspuat.yonyoucloud.com/finance', '期初应付单与期初应收单核查', '超级版和旗舰版');
+  assert.ok(!flagshipArAp.scriptCache.matches.some(match => match.id === 'premium-readbacks'));
   const fields = { runId: flagship, action: 'fields' };
   assert.deepEqual((await call('product_tools', { ...fields, runId: advanced })).operations, []);
   assert.deepEqual((await call('product_tools', fields)).operations.map(item => item.operation),
