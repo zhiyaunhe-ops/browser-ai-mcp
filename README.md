@@ -9,10 +9,14 @@
 
 **做业务：** 使用 [`browser-ai`](skills/browser-ai/SKILL.md) 发现合适的流程、执行获准的操作并回读。可直接使用的只读流程：
 - [高级版工作台和业务回读（MCP 和 Ego Lite）](procedures/premium-readbacks/SKILL.md)
+- [查看审批历史节点](procedures/approval-history-nodes/SKILL.md)
+- [检查供应商集团导入入口](procedures/nccloud-supplier-group-import-prompt/SKILL.md)
 
 - [核对单据表头金额](procedures/bill-detail-header-amount/SKILL.md)
 - [核对已保存报销单的税额、发票和 OCR 明细](procedures/expense-invoice-readback/SKILL.md)
 - [查询电话补贴的交易和服务编码](procedures/expense-transaction-route/SKILL.md)
+
+经授权排查页面问题时，可以在原页[录制 BPR](procedures/bpr-recording/SKILL.md)，再用[追踪号诊断](procedures/bpr-trace-debug/SKILL.md)核对报告。
 
 **评估结果或比较改法：** 使用 [`mcp-evaluation`](skills/mcp-evaluation/SKILL.md)。问“这次做对了吗”，先核对现有答案与证据；问“换种做法值不值”，再比较质量、耗时和 token。通用评估可以独立安装。复核已交接的 browser-ai 运行时，同一个 skill 会指向[专用操作指南](skills/mcp-evaluation/references/browser-ai-review.md)，评审方仍使用独立 MCP。
 
