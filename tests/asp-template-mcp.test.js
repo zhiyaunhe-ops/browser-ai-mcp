@@ -78,11 +78,15 @@ test('MCP skips the write when the field already has the requested value', async
 
 test('MCP returns candidates and does not write when the target is ambiguous', async t => {
   const { client, calls, service } = await setup(t, { ambiguous: true, yoncodeCleanup: true });
-  const outer = service.begin({ requestId: 'catalog', url: 'https://example.test', goal: '模板', domain_tag: '超级版和旗舰版', criteria: [] });
+  const outer = service.begin({ requestId: 'catalog', url: 'https://example.test', profileId: 'Profile 2', goal: '模板', domain_tag: '超级版和旗舰版', criteria: [] });
   const response = await client.callTool({ name: 'product_tools', arguments: { runId: outer.runId, action: 'template', operation: 'asp_ui_template_update_field', args } });
   const result = response.structuredContent.data;
   assert.equal(result.status, 'ambiguous_template', JSON.stringify(result));
   assert.ok(service.store.get('run', result.runId).cleanup.dueAt > 0);
+  assert.equal(service.run(result.runId).profileId, 'Profile 2');
+  const conflict = await client.callTool({ name: 'product_tools', arguments: { runId: outer.runId,
+    action: 'template', operation: 'asp_ui_template_update_field', args: { ...args, profileId: 'Profile 4' } } });
+  assert.equal(conflict.structuredContent.data.code, 'PROFILE_MISMATCH');
   assert.equal(result.candidates.length, 2);
   assert.deepEqual(calls.map(call => call.step), ['locate']);
 });

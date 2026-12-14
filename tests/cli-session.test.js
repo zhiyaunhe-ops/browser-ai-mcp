@@ -1,0 +1,133 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { mkdtemp, writeFile, rm } = require('node:fs/promises');
+const { tmpdir } = require('node:os');
+const { join } = require('node:path');
+const { registerYonbuilder } = require('../src/yonbuilder');
+const { productCatalog } = require('../src/product-catalog');
+const { cliFailure } = require('../src/cli-error');
+const { managed } = require('../src/cli-session');
+const { loginEnv } = require('../src/cli-login-env');
+
+const baseUrl = 'https://example.test';
+const actor = { userId: 'a', tenantId: 't', baseUrl, sessionId: 'session-a' };
+const other = { ...actor, userId: 'b', sessionId: 'session-b', isDefault: true };
+const field = { microservice: 'm', bill: 'b', template: 't', field: 'f' };
+
+async function setup(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'bound-cli-'));
+  const file = join(dir, 'accounts');
+  await writeFile(file, 'A=a@example.test\nB=b@example.test\nPW=fixture\n');
+  const binding = { baseUrl, tenantId: 't', userKeys: ['A', 'B'], passwordKey: 'PW', variable: 'BOUND_PWD', file,
+    profiles: { 'Profile 4': { userId: 'a', userKey: 'A', renew: true }, 'Profile 2': { userId: 'b', userKey: 'B' } } };
+  const saved = process.env.BROWSER_AI_CLI_LOGIN_BINDING;
+  process.env.BROWSER_AI_CLI_LOGIN_BINDING = JSON.stringify(binding);
+  t.after(async () => {
+    if (saved === undefined) delete process.env.BROWSER_AI_CLI_LOGIN_BINDING;
+    else process.env.BROWSER_AI_CLI_LOGIN_BINDING = saved;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const state = { verified: false, logins: 0, calls: [], browser: [], identity: 'a' };
+  const service = { yoncodeCleanup: true, run: id => ({ domain_tag: '超级版和旗舰版', url: baseUrl + '/app',
+    profileId: id === 'pinned' ? 'Profile 4' : undefined }), ego: { async run(input) {
+    state.browser.push(input.profileId);
+    return { state: 'succeeded', result: { spaceId: 8 } };
+  } } };
+  async function invoke(entry, args, store) {
+    if (args.includes('--help')) return 'help';
+    if (args[0] === 'system' && args[1] === 'session') {
+      return { defaultSessionId: other.sessionId, sessions: store ? (state.verified ? [{ ...actor, isDefault: true }] : []) : [other, actor] };
+    }
+    if (args[0] === 'system' && args[1] === 'login') {
+      assert.match(store, /Profile%204$/);
+      assert.equal(args[args.indexOf('--username') + 1], 'a@example.test');
+      assert.equal(args.includes('fixture'), false);
+      assert.equal((await loginEnv(entry, args)).BOUND_PWD, 'fixture');
+      state.logins++;
+      state.verified = true;
+      return { ...actor, validated: true };
+    }
+    assert.equal(args[args.indexOf('--session-id') + 1], state.expectedSession || actor.sessionId);
+    if (args[0] === 'whoami') {
+      if (!state.verified) throw cliFailure(entry, args, { stderr: state.failure || 'HTTP 401' });
+      return { userid: state.identity, tenantid: actor.tenantId };
+    }
+    assert.match(store, /Profile%204$/);
+    state.calls.push(args);
+    if (state.businessError) throw cliFailure(entry, args, { stderr: 'HTTP 401' });
+    if (args[0] === 'workflow') return { errcode: 0, data: [{ name: 'review' }] };
+    if (args[2] === 'get') return { app: { id: 'a', appCode: 'code', appDomain: 'domain' } };
+    if (args[2] === 'set-prop') return { success: true, microserviceCode: 'm', billNo: 'b', tplId: 't', field: 'f',
+      prop: 'required', dryRun: args.includes('--dry-run'), results: [{ groupId: 'g', designId: 'd', status: 'unchanged' }] };
+    return { fields: [{ fieldName: 'f' }], apps: [], pages: [], bizobjs: [] };
+  }
+  const catalog = productCatalog(() => {}, service, 'execution');
+  const bound = registerYonbuilder(catalog.add, service, invoke);
+  const call = (action, operation, args, runId = 'pinned') => catalog.read({ action, operation, args, runId });
+  return { state, call, bound };
+}
+
+test('all catalog CLI paths inherit the run identity, even when the default belongs to someone else', async t => {
+  const { call, state, bound } = await setup(t);
+  const reads = await Promise.all([call('fields', 'yonbuilder_field_get', field),
+    call('metadata', 'yonbuilder_app_list', {})]);
+  assert.equal(reads[0].count, 1);
+  assert.equal(state.logins, 1);
+  const update = { ...field, group: 'g', property: 'required', value: 'false' };
+  await call('fields', 'yonbuilder_field_preview', update);
+  assert.equal((await call('fields', 'yonbuilder_field_set', { ...update, targetTenantId: 't' })).verified, true);
+  await call('metadata', 'yonbuilder_app_get', { appCode: 'code' });
+  await call('metadata', 'yonbuilder_bizobj_list', { appCode: 'code' });
+  await call('metadata', 'yonbuilder_page_list', { appCode: 'code', bizobjCode: 'obj' });
+  await call('workflow', 'workflow_bill_predict', { billType: 'b', billNo: 'n', businessObject: 'o',
+    billId: 'i', initiatorUserId: 'u', startProcessOrg: 'g', category: 'c', source: 's' });
+  await call('cli', 'yonbuilder_cli', { entry: 'bip-cli', argv: ['metadata', 'find'] });
+  await call('page', 'yonbuilder_open', { kind: 'app', appCode: 'code' });
+  await call('page', 'yonbuilder_current_page', { spaceId: 8 });
+  assert.deepEqual(state.browser, ['Profile 4', 'Profile 4']);
+  assert.equal((await bound({ runId: 'pinned', isolated: true })).sessionId, actor.sessionId);
+  assert.equal(state.logins, 1);
+  assert.deepEqual(state.calls.map(args => args.slice(0, 3).join(' ')).sort(), [
+    'yonbuilder ui fields', 'yonbuilder app list', 'yonbuilder ui set-prop', 'yonbuilder ui set-prop',
+    'yonbuilder ui set-prop', 'yonbuilder app get', 'yonbuilder app get', 'yonbuilder bizobj list',
+    'yonbuilder page list', 'workflow bill submit-predict', 'metadata find --session-id', 'yonbuilder app get'
+  ].sort());
+});
+
+test('no login on discovery, conflicting identities, non-auth failures or missing authorization', async t => {
+  const { call, state } = await setup(t);
+  const get = (extra, runId) => call('fields', 'yonbuilder_field_get', { ...field, ...extra }, runId);
+  assert.equal(await call('cli', 'yonbuilder_cli', { entry: 'bip-cli', argv: ['whoami', '--help'] }), 'help');
+  await assert.rejects(get({ profileId: 'Profile 2' }), { code: 'PROFILE_MISMATCH' });
+  await assert.rejects(get({ sessionId: other.sessionId }), { code: 'SESSION_MISMATCH' });
+  await assert.rejects(get({ baseUrl: 'https://elsewhere.test' }), { code: 'SESSION_MISMATCH' });
+  await assert.rejects(get({}, 'unset'), { code: 'CLI_PROFILE_REQUIRED' });
+  await assert.rejects(call('cli', 'yonbuilder_cli', { entry: 'bip-cli',
+    argv: ['whoami', '--session-id=session-b'] }), { code: 'SESSION_MISMATCH' });
+  for (const failure of ['ETIMEDOUT', '用户没有当前功能的权限', '验证码', 'unknown option']) {
+    state.failure = failure;
+    await assert.rejects(get({}), { code: 'YONBUILDER_CLI_FAILED' });
+  }
+  state.failure = 'HTTP 401';
+  state.expectedSession = other.sessionId;
+  await assert.rejects(get({ sessionId: other.sessionId }, 'unset'), { code: 'CLI_LOGIN_REQUIRED' });
+  assert.equal(state.logins, 0);
+  assert.equal(state.calls.length, 0);
+  assert.equal(managed({ YONCLAW_REQ_PROXY_BASE_URL: 'host' }), true);
+  assert.equal(managed({ YONCLAW_REQ_PROXY_BASE_URL: 'host', YONCODE_VER: 'local' }), false);
+});
+
+test('wrong post-login identity stops dispatch; business failures never trigger a write replay', async t => {
+  const { call, state } = await setup(t);
+  state.identity = 'b';
+  await assert.rejects(call('fields', 'yonbuilder_field_get', field), { code: 'CLI_IDENTITY_MISMATCH' });
+  assert.equal(state.calls.length, 0);
+  state.identity = 'a';
+  state.businessError = true;
+  await assert.rejects(call('fields', 'yonbuilder_field_set', { ...field, group: 'g', property: 'required',
+    value: 'true', targetTenantId: 't' }), { code: 'YONBUILDER_CLI_FAILED' });
+  assert.equal(state.calls.length, 1);
+  assert.equal(state.logins, 1);
+});

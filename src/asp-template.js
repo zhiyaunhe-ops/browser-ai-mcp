@@ -1,6 +1,9 @@
 'use strict';
 
+const { clientEnv } = require('./client-context');
+
 const { templateScript: script } = require('./asp-scripts');
+const { profileFor } = require('./cli-session');
 const { edition } = require('./service');
 const workbench = 'https://global.yonyoucloud.com/';
 
@@ -45,7 +48,7 @@ async function updateTemplateField(service, input) {
   if (templateId) criteria.push({ id: 'template', path: 'templateId', equals: templateId });
   if (templateName) criteria.push({ id: 'template-name', path: 'templateName', equals: templateName });
   if (transactionType && !useModel) criteria.push({ id: 'transaction', path: 'transactionType', equals: transactionType });
-  const profileId = input.profileId ?? process.env.BROWSER_AI_CONFIG_PROFILE;
+  const profileId = profileFor(input, service) ?? clientEnv().BROWSER_AI_CONFIG_PROFILE;
   const run = service.begin({ requestId: 'asp-template:' + requestId, url: workbench,
     ...(profileId ? { profileId } : {}),
     ...edition(input.domain_tag),

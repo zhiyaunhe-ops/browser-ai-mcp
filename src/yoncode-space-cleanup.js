@@ -47,7 +47,7 @@ async function cleanupAfterHost(service, runId) {
   }
 }
 
-module.exports = { CLEANUP_GRACE_MS, startCleanupWorker, hostAlive };
+module.exports = { CLEANUP_GRACE_MS, startCleanupWorker, hostAlive, cleanupAfterHost };
 
 if (require.main === module) {
   const [, , dataDir, runId] = process.argv;

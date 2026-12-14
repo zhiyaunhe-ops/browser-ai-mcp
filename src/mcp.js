@@ -1,7 +1,23 @@
 #!/usr/bin/env node
 'use strict';
 
+// Share only the installed stdio profiles. Explicit data directories, the
+// combined development toolset and non-Windows installations remain standalone.
+const residentRoles = new Map([
+  ['--tools execution --yoncode', 'yoncode'], ['--tools execution --dsh', 'dsh'],
+  ['--tools execution', 'execution'], ['--tools review', 'review']
+]);
+const residentRole = residentRoles.get(process.argv.slice(2).join(' '));
+if (require.main === module && process.platform === 'win32' && residentRole) {
+  require('./yoncode-resident').bridge(residentRole).catch(error => {
+    console.error('Browser AI resident connection failed:', error.message);
+    process.exitCode = 1;
+  });
+  return;
+}
+
 const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
+const { withClient, clientEnv } = require('./client-context');
 const { StdioServerTransport } = require('@modelcontextprotocol/sdk/server/stdio.js');
 const { z } = require('zod');
 const { partialHandoff } = require('./partial-handoff');
@@ -49,13 +65,13 @@ function readWorkbench(service, businessTool, method, { runId, requestId, pageLa
   return service.browserRun({ runId, requestId, pageLabel, profileId, domain_tag, businessTool, args: input, purpose: 'observe', timeoutMs: 120000, code });
 }
 
-function createMcpServer(service = createService(), toolset = 'execution') {
+function createMcpServer(service = createService(), toolset = 'execution', menuSnapshot = clientEnv().BROWSER_AI_ASP_MENU_SNAPSHOT) {
   const yoncode = service.yoncodeCleanup;
-  const employeeRouteSnapshot = yoncode ? process.env.BROWSER_AI_ASP_MENU_SNAPSHOT : undefined;
+  const employeeRouteSnapshot = yoncode ? menuSnapshot : undefined;
   const instructions = {
     all: yoncode ? 'Browser AI provides YonBuilder queries, durable browser runs and evidence review.' :
       'Browser AI provides YonBuilder queries, ASP workbench operations, durable browser runs and evidence review.',
-    execution: yoncode ? 'Start new work with run_begin (minimal: {requestId, goal, url, domain_tag, profileId?, criteria:[]}); read an existing run with run_get. For authorized YonBuilder UI configuration, prefer browser_run with a known persistent JS/API path, or a matching reusable script. Use product_tools only for targeted discovery or an existing efficient native operation; do not repeatedly enumerate tools or click individual fields. Read the exact template/field IDs first; batch mutations, then independently reopen/read saved configuration and verify employee UI. DOM-only changes are not configuration. For 旗舰版/超级版 use domain_tag:"超级版和旗舰版".' :
+    execution: yoncode ? 'Start new work with run_begin (minimal: {requestId, goal, url, domain_tag, profileId?, criteria:[]}); read an existing run with run_get. Combine known actions, condition waits and compact final state in one browser_run. For a running round use run_get with its executionId, view:"status" and waitMs:4000 instead of repeated polls. For authorized YonBuilder UI configuration, prefer a known persistent JS/API path or matching reusable script. Use product_tools only for targeted discovery or an efficient native operation. Read exact template/field IDs first; batch mutations, then independently reopen/read saved configuration and verify employee UI. DOM-only changes are not configuration. For 旗舰版/超级版 use domain_tag:"超级版和旗舰版".' :
       'Start new work with run_begin; read an existing run with run_get. Use a matched procedure or discover operations using product_tools with the runId. For standalone YonBuilder designer tasks use the MCP designer catalog, not a host Copilot probe.',
     review: 'Review browser run evidence, submit assessments and track improvements.'
   };
@@ -68,8 +84,9 @@ function createMcpServer(service = createService(), toolset = 'execution') {
     description, inputSchema, outputSchema: { data: resultSchema
       ? z.union([resultSchema, z.object({ code: text, message: z.string() }).passthrough()]) : z.unknown() }
   }, async (args, extra) => {
+    if (service.sharedSession) service.activeCalls++;
     try {
-      const data = await method(args, extra);
+      const data = await withClient(service.clientContext, () => method(args, extra));
       const structuredContent = { data };
       return { structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }] };
     } catch (error) {
@@ -84,6 +101,8 @@ function createMcpServer(service = createService(), toolset = 'execution') {
         ...(Array.isArray(error.candidates) ? { candidates: error.candidates } : {}),
         ...(Array.isArray(error.issues) ? { issues: error.issues } : {}) };
       return { isError: true, structuredContent: { data }, content: [{ type: 'text', text: JSON.stringify({ data }) }] };
+    } finally {
+      if (service.sharedSession && --service.activeCalls === 0 && service.clientGone) service.onIdleDisconnect();
     }
   });
   register('evidence_query', 'Read paginated run or execution records. view=api returns observed request methods, paths, parameter shapes, statuses and capture gaps.', {
@@ -92,7 +111,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   if (toolset !== 'execution') registerEvaluationTools(register, service);
   if (toolset === 'review') return server;
   const catalog = productCatalog(register, service, toolset);
-  const registerProduct = yoncode ? catalog.add : catalog.expose;
+  const registerProduct = yoncode || service.clientContext?.role === 'dsh' ? catalog.add : catalog.expose;
   registerProduct('yonbuilder_design_knowledge', '按组件和问题检索本地设计资料。命中属性已回答问题就引用版本和文档 ID。defaultSource:"none" 表示资料未给静态默认值，不能据此判断未配置时的运行时行为。', {
     query: z.string().trim().min(1).optional(), id: text.optional(), property: text.optional(),
     offset: z.number().int().nonnegative().optional()
@@ -109,8 +128,8 @@ function createMcpServer(service = createService(), toolset = 'execution') {
         next: '命中属性可直接引用：版本见 version，文档见该项 id。若已覆盖所问，答复即结束。'
       } : {}) };
   });
-  registerYonbuilder(registerProduct, service);
-  registerYonbuilderWorkflow(catalog.add);
+  const bound = registerYonbuilder(registerProduct, service);
+  registerYonbuilderWorkflow(catalog.add, service, bound);
   catalog.add('yonbuilder_designer_action', '查询页面已注册的 ai.* 动作及参数：外层 runId，args 传新的唯一 requestId，省略内层 action。pageLabel 可选；执行动作才传 action，payload 默认为 {}。此 operation 即便只枚举也会运行浏览器轮次，需要已打开且获授权的设计器。只查入口时给目录示例即可。', {
     ...idempotent, pageLabel: text.optional(), action: z.string().regex(/^ai\.[A-Za-z0-9_.]+$/).optional(),
     payload: z.record(z.unknown()).default({})
@@ -132,7 +151,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
     ...workbenchRound, billCode: text.describe('通用申请单的完整单据编号。')
   }, args => readWorkbench(service, 'asp_workbench_query_general_applications', 'queryGeneralApplications', args, billQueryScript));
   registerProduct('asp_ui_template_update_field', '读写旗舰版/超级版 PC 模板字段。changes={} 读取，changes.properties 设置属性，changes.formula 设置公式。返回候选或保存后的回读结果。配置修改使用配置身份对应的实际 profileId。', {
-    requestId: text, domain_tag: domainTag, profileId: profileIdField, templateId: text.optional(), templateName: text.optional(), transactionType: text.optional(),
+    runId: text.optional(), requestId: text, domain_tag: domainTag, profileId: profileIdField, templateId: text.optional(), templateName: text.optional(), transactionType: text.optional(),
     documentName: text.optional().describe('工作台 UI 模板树中的单据名称。默认通用报销单。'),
     documentPath: z.array(text).nonempty().optional().describe('从业务域到单据名称的完整目录路径，用于区分同名单据。'),
     pageType: text.optional().describe('工作台选定单据下的 PC 页面类型名称。省略时使用该单据的默认页面。'),
@@ -169,6 +188,18 @@ function createMcpServer(service = createService(), toolset = 'execution') {
       route = await readEmployeeRoute(employeeRouteSnapshot, employeeRoute);
     }
     const run = service.begin(route ? { ...args, employeeRoute: route.target } : args);
+    if (!group && !designQuery && clientEnv().BROWSER_AI_CLI_LOGIN_BINDING) {
+      const binding = JSON.parse(clientEnv().BROWSER_AI_CLI_LOGIN_BINDING);
+      if (binding.profiles && new URL(run.url).origin === binding.baseUrl) {
+        const account = binding.profiles[run.profileId];
+        if (account?.browserRenew === true) {
+          run.sessionGuidance = '浏览器先复用当前 Profile 的登录态，确认进入登录页才续登。人工验证或身份不符时停止。' +
+            (account.renew === true ? 'CLI 会独立核验账号及租户。' : '该身份的 CLI 自动续登已暂停，页面任务使用同一 Profile 的 browser_run。');
+        } else if (!run.profileId) {
+          run.sessionGuidance = '多账号任务请在首次 browser_run 传目标身份实际 profileId；不要猜默认账号。';
+        }
+      }
+    }
     if (route) return { employeeRoute: { ...route, inspectPage: { tool: 'browser_run', arguments: {
       runId: run.runId, requestId: 'inspect-employee-entry', purpose: 'observe',
       code: "return { url: await page.url(), title: await page.title() };"
@@ -241,6 +272,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
   }, ({ waitMs = 4000, ...args }) => service.browserRun(args, { waitMs }));
   register('run_get', 'Read saved run results without replaying. Poll with view:"summary" and executionId for states, errors and result locators without result bodies. Without executionId, summary returns the latest round by default plus counts for all states. Pass its changeToken as ifChangedSince to suppress an unchanged summary; then read view:"status" once for result/acceptance details. A succeeded execution alone does not establish business success. For several rounds of one run or its prior acceptance, omit executionId and request view:"status" for results, observation IDs, outcome and sealed readbacks together. If these fields answer the question, reply without re-reading individual rounds. Omit view for full history; evidence_query is for missing or requested event details.', {
     runId: text, executionId: text.optional(), view: z.enum(['status', 'summary']).optional(), ...pagination,
+    waitMs: z.number().int().min(0).max(5000).optional().describe('With executionId, wait once for the original in-flight round (default 0). Use status for a result without an extra poll. Never relaunches work.'),
     ifChangedSince: text.optional().describe('Only for view:summary. Return notModified when the visible summary is unchanged.')
   }, args => service.get(args));
   register('run_finish', 'Close a run with its outcome and criterion-to-observation references. Success requires matching independent readbacks after the last write. For unknown, partialHandoff records the primary reason, remaining work and observed steps. Returns a bounded acknowledgement with state, feedback, acceptance and a run_get locator; read the complete evidence with run_get instead of replaying finish.' +
