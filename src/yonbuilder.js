@@ -1,6 +1,7 @@
 'use strict';
 
 const { setField } = require('./field-set');
+const { loginEnv } = require('./cli-login-env');
 const { cliFailure } = require('./cli-error');
 const { readSchema } = require('./schema');
 
@@ -27,9 +28,10 @@ async function cli(entry, argv) {
   const node = portable ? path.resolve(portable, 'bin', process.platform === 'win32' ? 'node.exe' : 'node') : process.execPath;
   const scriptsRoot = portable ? root : path.resolve(root, 'skills');
   const program = path.resolve(scriptsRoot, 'iuap-apcom-cli', 'scripts', entry + '.js');
+  const env = await loginEnv(entry, argv);
   let result;
   try {
-    result = await execute(node, [program, ...argv], { cwd, timeout: 90000, maxBuffer: 8 << 20, windowsHide: true });
+    result = await execute(node, [program, ...argv], { cwd, timeout: 90000, maxBuffer: 8 << 20, windowsHide: true, env });
   } catch (error) {
     throw cliFailure(entry, argv, error);
   }

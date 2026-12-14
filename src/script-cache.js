@@ -4,6 +4,7 @@ const { productEdition } = require('./product-edition');
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const crypto = require('node:crypto');
 
 const SAME_ORIGIN_PAGE_PREPARATION = 'same-origin';
@@ -124,7 +125,11 @@ class ScriptCache {
       });
     }
     const source = pkg.source.replace(/^export\s+(?=async\s+function\s+probe\b)/m, '');
-    return `// script-cache ${pkg.id}@${pkg.version} sha256:${pkg.digest}\n${source}\nreturn await probe({ task, page, input });\n`;
+    // Cached probes run from a temporary module, not their package directory.
+    const kit = pkg.id === 'bpr-recording' || pkg.id === 'bpr-trace-debug'
+      ? ', kitUrl: ' + JSON.stringify(pathToFileURL(path.join(__dirname, '..', 'scripts', 'yonbip-ego-kit.mjs')).href)
+      : '';
+    return `// script-cache ${pkg.id}@${pkg.version} sha256:${pkg.digest}\n${source}\nreturn await probe({ task, page, input${kit} });\n`;
   }
 }
 

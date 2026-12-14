@@ -283,7 +283,9 @@ export async function checkSession(page) {
     const body = (document.body?.innerText || "").slice(0, 1500);
     const casUrl = /cas\/login|idp\.|login\.yonyoucloud/i.test(href);
     const expiredText = /session.*expired|登录.*失效|重新登录|please log in again|登录已过期/i.test(body);
-    const loginForm = !!document.querySelector('input[type="password"]') && /sign in|log in|登录/i.test(body);
+    const frame = document.querySelector('iframe#yonbip_login_id');
+    const embeddedLogin = !!frame?.getClientRects().length && new URL(frame.src, href).pathname === '/cas/login';
+    const loginForm = embeddedLogin || (!!document.querySelector('input[type="password"]') && /sign in|log in|登录/i.test(body));
     return {
       ok: !(casUrl || expiredText || loginForm),
       casUrl,
