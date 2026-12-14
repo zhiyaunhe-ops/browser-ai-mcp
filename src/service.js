@@ -116,11 +116,6 @@ class BrowserService {
     domainTags.forEach((tag, index) => {
       if (tag) classified.set(candidates[index].runId, tag);
     });
-    for (const row of candidates) {
-      if (!classified.has(row.runId) && row.input.url && /^(?:(?:NC\s*Cloud|YonBIP)\s*)?高级版$/i.test(row.input.previous_tag)) {
-        classified.set(row.runId, undefined);
-      }
-    }
     for (const { runId, input } of candidates) {
       if (classified.get(runId) === input.previous_tag) classified.delete(runId);
     }

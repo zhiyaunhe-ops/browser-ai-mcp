@@ -16,6 +16,8 @@
  *   1-click-per-script loops and screenshot polling.
  */
 
+import { probe as premiumReadback } from '../procedures/premium-readbacks/probe.mjs';
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function toRegexSpec(v) {
@@ -1254,7 +1256,7 @@ export async function inspectPageCompact(page, { maxRows = 10, maxButtons = 25, 
  *
  * Supported step `do` values:
  *   "service" | "openNew" | "click" | "header" | "refer" | "grid" |
- *   "save" | "reopenDraft" | "waitIdle" | "inspect" | "inspectForm" | "screenshot"
+ *   "save" | "reopenDraft" | "waitIdle" | "inspect" | "inspectForm" | "screenshot" | "premiumReadback"
  */
 export async function runSteps(page, steps, { stopOnError = true } = {}) {
   const trace = [];
@@ -1264,6 +1266,9 @@ export async function runSteps(page, steps, { stopOnError = true } = {}) {
     let result;
     try {
       switch (step.do) {
+        case "premiumReadback":
+          result = await premiumReadback({ page, input: step });
+          break;
         case "service":
           result = await openService(page, step);
           break;

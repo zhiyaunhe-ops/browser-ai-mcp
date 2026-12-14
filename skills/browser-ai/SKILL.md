@@ -7,9 +7,9 @@ description: 按用友产品版本和业务域查找流程或工具，执行页�
 
 ## 按产品版本和业务域找工具
 
-1. **确定版本。** 在 `run_begin` 登记目标 URL。主机为 IP 地址时归高级版；超级版和旗舰版共用一个分类。其他环境可在 `domain_tag` 填已确认的产品版本，未知可留空。
+1. **确定版本。** 在 `run_begin` 登记目标 URL，已确认版本就填标准 `domain_tag`，例如 `高级版`。未指定版本时，`/nccloud` 环境或 IP 主机归高级版；超级版和旗舰版共用一个分类。项目名和环境名不要拼入版本标签。
 2. **用业务域、对象和动作找流程。** 把三者写进 `goal`，例如「供应商管理：查看供应商-集团的导入入口」或「费用管理：核对报销单表头金额」。先看 `run_begin.scriptCache.matches`。任务中途换域或换动作，在同一 run 用 `script_find`，将本步业务意图填入 `intent`。只查目录时可传 `criteria: []`；实际执行业务时登记独立验收条件。
-3. **按动作找工具。** 没有适用流程且需要 YonBuilder 操作时，用 `product_tools` 传当前 `runId` 和 `action`。例如，查费用管理的模板字段选 `fields`，定位供应商业务对象选 `metadata`。页面操作选 `page`，交互规则选 `rule`，平台命令选 `cli`。从返回清单选 `operation`，按其参数结构在同一入口调用。
+3. **按动作找工具。** `product_tools` 的 `operations` 为空，只表示这一版没有对应的 YonBuilder 操作。单据业务先看 `script_find` 的命中和 `availableProcedures`；例如查应收或应付期初单据用高级版流程的 `arapOpening`，不走总账期初。确需 YonBuilder 操作时，在 `product_tools` 按动作选 `fields`、`metadata`、`page`、`rule` 或 `cli`，并按命中操作的参数结构调用。
 
 只问入口时引用目录的操作名、必填参数和示例，不调用具体操作。只查已有验收时，用已有 runId 调用 `run_get(view:"status")` 取回观察与最终引用；不传 view 仍返回完整历史。查询设计资料可用 designer 组的 `yonbuilder_design_knowledge`，引用命中项的版本和文档 ID。离线目录不能证明当前页面已注册哪些动作。
 

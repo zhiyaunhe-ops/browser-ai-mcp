@@ -8,6 +8,7 @@
 2. 在 MCP 客户端配置 `node <仓库绝对路径>/src/mcp.js`。默认是执行模式，产品操作按需发现。
 
 **做业务：** 使用 [`browser-ai`](skills/browser-ai/SKILL.md) 发现合适的流程、执行获准的操作并回读。可直接使用的只读流程：
+- [高级版工作台和业务回读（MCP 和 Ego Lite）](procedures/premium-readbacks/SKILL.md)
 
 - [核对单据表头金额](procedures/bill-detail-header-amount/SKILL.md)
 - [核对已保存报销单的税额、发票和 OCR 明细](procedures/expense-invoice-readback/SKILL.md)
