@@ -4,7 +4,8 @@
 
 ## 从这里开始
 
-批量配置已有单据字段、UDF、编辑公式、枚举和前端脚本：见 [config_sync 调用和回读](config-sync.md)。
+- 旗舰版/超级版（主力）：批量配置已有单据字段、UDF、编辑公式、枚举和前端脚本，见 [config_sync 调用和回读](config-sync.md)。
+- 高级版 / NC Cloud：免菜单直达、期初回读与基础数据只读直查，见 [高级版快车道](ncc-fastpath.md)。
 
 1. [安装服务并连接客户端](install.md)：安装 Node.js 和 Ego Lite，在仓库根目录运行 `npm ci`。
 2. 在 YonCode 桌面配置 `node <仓库绝对路径>/src/mcp.js --tools execution --yoncode`。

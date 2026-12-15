@@ -28,7 +28,7 @@ const { updateTemplateField } = require('./asp-template');
 const { verifyTemplateBatch } = require('./asp-template-batch');
 const { workbenchScript, billQueryScript } = require('./asp-scripts');
 const { supportsYonbuilder } = require('./yonbuilder-specialties');
-const { productCatalog, catalogLookup } = require('./product-catalog');
+const { productCatalog, catalogLookup, editionRoute } = require('./product-catalog');
 const { designKnowledge } = require('./design-knowledge');
 const { designerAction } = require('./designer-action');
 const { registerYonbuilder, registerYonbuilderWorkflow } = require('./yonbuilder');
@@ -169,13 +169,14 @@ function createMcpServer(service = createService(), toolset = 'execution', menuS
   registerProduct('asp_ui_template_verify_batch', '在原 run 中按 targets 逐字段回读已保存的模板，返回期望值、实际值和验收观察引用。支持 verifiedTargets 和 allSelectedFieldsMatch 条件。', {
     ...idempotent, targets: z.array(batchTarget).nonempty()
   }, args => verifyTemplateBatch(service, args));
-  register('run_begin', '登记唯一 requestId、目标 goal、url、可选 profileId、验收 criteria（默认 []，每项 {id, path, equals}）和已知 domain_tag。最小示例：{"requestId":"r1","goal":"...","url":"https://global.yonyoucloud.com/","domain_tag":"超级版和旗舰版","criteria":[]}。只查入口用 criteria: []，在 goal 保留“只查入口”；复核已有 run 不要重新登记。', {
+  register('run_begin', '【第一步先选 domain_tag】登记产品版本 domain_tag（旗舰版/超级版填 "超级版和旗舰版"，高级版/NC Cloud/IP 环境填 "高级版"，YonBuilder 填 "YonBuilder"）、唯一 requestId、目标 goal、url、可选 profileId 与验收 criteria（默认 []，每项 {id, path, equals}）。最小示例：{"domain_tag":"超级版和旗舰版","requestId":"r1","goal":"...","url":"https://global.yonyoucloud.com/","criteria":[]}。只查入口用 criteria: []，在 goal 保留“只查入口”；复核已有 run 不要重新登记。', {
+    domain_tag: domainTag,
     ...(employeeRouteSnapshot ? { employeeRoute: text.trim().min(1).optional().describe('ASP 员工入口：按完整菜单名或交易类型查配置快照；不代表当前账号权限，仍需实际菜单回读。') } : {}),
     catalog: z.literal('fields').optional().describe('只读：登记时同时返回完整字段目录。'),
     designQuery: z.string().trim().min(1).optional().describe('只读：登记时同时返回带出处的设计资料。'),
     requestId: text, goal: text, url: z.string().url(), profileId: profileIdField, context: browserContext.optional(), criteria: z.array(criterion).max(30).default([]), recipeIds: z.array(text).optional(),
     ...(yoncode ? { continueFromRunId: text.optional().describe('YonCode only. Continue a previous run in its retained Ego space in the same application.') } : {}),
-    domain_tag: domainTag, improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
+    improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
   }, async ({ catalog: group, designQuery, employeeRoute, ...args }) => {
     if ((group || designQuery) && (args.criteria.length || (group && designQuery))) {
       throw Object.assign(new Error('Choose one read-only lookup with criteria: [].'), { code: 'INVALID_ARGUMENT' });
@@ -211,9 +212,10 @@ function createMcpServer(service = createService(), toolset = 'execution', menuS
         await catalog.read({ runId: run.runId, action: 'designer', operation: 'yonbuilder_design_knowledge', args: { query: designQuery } });
       return { runId: run.runId, edition, lookupResult };
     }
+    const edRoute = editionRoute(run, catalog.yonbuilderActions());
     const lookup = catalogLookup(run);
-    if (!lookup) return run;
-    return { catalogLookup: lookup, ...run, scriptCache: { ...run.scriptCache, productDiscovery: lookup } };
+    if (!lookup) return { ...run, editionRoute: edRoute };
+    return { catalogLookup: lookup, editionRoute: edRoute, ...run, scriptCache: { ...run.scriptCache, productDiscovery: lookup } };
   });
   if (yoncode) {
     catalog.add('yonbuilder_interaction_rule_get', 'Read one saved interaction rule by exact template, bill, domain and code on the current designer origin.', {
