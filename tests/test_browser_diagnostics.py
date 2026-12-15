@@ -32,6 +32,14 @@ class DiagnosticsTest(unittest.TestCase):
         self.assertNotIn('PRIVATE', str(result))
         self.assertEqual(result['adapterMs'], 99)
         self.assertEqual(result['state'], 'outcome_unknown')
+        self.assertEqual(result['error_code'], 'other')
+        for code in ('BROWSER_LOGIN_UNCONFIRMED', 'BROWSER_LOGIN_INTERVENTION', 'BROWSER_IDENTITY_MISMATCH',
+                     'BROWSER_BINDING_INVALID', 'UAT_ROLE_SIGNED_OUT', 'CONFIG_CONFLICT',
+                     'EGO_TASK_SPACE_PROTECTED', 'EGO_TASK_SPACE_USER_IN_CONTROL'):
+            row['payload'] = dict(phase='result', state='failed', error=dict(code=code, message='PRIVATE'))
+            allowed = native(row, lambda _: 'masked')
+            self.assertEqual(allowed['error_code'], code)
+            self.assertNotIn('PRIVATE', str(allowed))
 
     def test_only_adjacent_same_run_pairs_contribute_to_wait(self):
         result = round_summary({('a','x'): dict(intent=(1, 100), result=('succeeded', 110)),
