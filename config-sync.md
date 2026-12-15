@@ -27,3 +27,8 @@ await sync("apply", {requestId, changes});
 - script 仅给已有可编辑 billFront 追加代码。传 id、app、version、append 和 saveAndEnable: true。检查合并后的语法并回读完整源码和新版本；不会强制覆盖旧代码。
 
 每批最多 50 项，先全部预演，再按顺序逐项核对和执行，不跨对象回滚。apply 的 requestId 在同一服务数据目录内只能用一次。检查 complete 和 results；conflict 表示写前冲突，needs_verification 或连接中断时，查数据目录 config-sync 下对应的请求日志，再独立读取目标，不能换 ID 重放。配置回读不代替目标角色从业务入口操作、保存及同号重开。
+
+## Related documents
+
+- [安装与会话配置](install.md)
+- [MCP 使用指南](README.md)
