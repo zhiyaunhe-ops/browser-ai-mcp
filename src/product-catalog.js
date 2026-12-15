@@ -6,6 +6,7 @@ const { z } = require('zod');
 const { zodToJsonSchema } = require('zod-to-json-schema');
 
 const groups = {
+  config_sync: ['snapshot', 'preview', 'apply'],
   metadata: ['yonbuilder_app_list', 'yonbuilder_app_get', 'yonbuilder_bizobj_list', 'yonbuilder_page_list'],
   designer: ['yonbuilder_designer_action', 'yonbuilder_design_knowledge'],
   fields: ['yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set'],
@@ -31,6 +32,7 @@ function catalogLookup(run) {
 
 function productCatalog(register, service, toolset) {
   const operations = new Map();
+  require('./config-sync').registerSync(operations, service, readProductTools);
   register('product_tools', '按当前 run 的产品版本和业务动作查询操作。首次只传 runId、action 获取参数，再带 operation 和 args 调用。业务流程用 script_find 按意图匹配。', {
     runId: z.string().min(1), action: z.enum(Object.keys(groups)),
     operation: z.string().optional(), args: z.record(z.unknown()).optional()

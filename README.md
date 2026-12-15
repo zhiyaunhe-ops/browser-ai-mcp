@@ -4,6 +4,8 @@
 
 ## 从这里开始
 
+[配置快车道：读取模板、预演与应用批量变更](config-sync.md)
+
 1. [安装服务并连接客户端](install.md)：安装 Node.js 和 Ego Lite，在仓库根目录运行 `npm ci`。
 2. 在 MCP 客户端配置 `node <仓库绝对路径>/src/mcp.js`。默认是执行模式，产品操作按需发现。
 
