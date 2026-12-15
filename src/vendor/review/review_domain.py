@@ -40,7 +40,7 @@ def resolve_domain(data):
         else:
             return "高级版"
         host = (target.hostname or "").lower()
-        if not tag and (host == "yonyoucloud.com" or host.endswith(".yonyoucloud.com")):
+        if not tag and "yonyoucloud" in host:
             return SHARED_EDITION
     goal = str(data.get("goal") or "").lower()
     tool = data.get("business_tool")

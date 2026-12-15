@@ -314,7 +314,7 @@ test('MCP routes domain_tag first, defaults flagship, unlocks ncc_core/ncc_openi
   const listedJson = JSON.stringify(tools);
   assert.doesNotMatch(listedJson, /ncc_core|ncc_opening|ncc_open|ncc_ajax|openapp2|nc-lightapp-front/);
 
-  // 2. *.yonyoucloud.com auto-resolves to default flagship edition with zero 高级版 leakage
+  // 2. Any host containing yonyoucloud auto-resolves to default flagship edition with zero 高级版 leakage
   const cloudRun = await call('run_begin', {
     requestId: 'cloud-1',
     goal: '核对报销单字段',
@@ -324,6 +324,14 @@ test('MCP routes domain_tag first, defaults flagship, unlocks ncc_core/ncc_openi
   assert.equal(cloudRun.domain_tag, '超级版和旗舰版');
   assert.ok(cloudRun.editionRoute.productToolActions.includes('config_sync'));
   assert.doesNotMatch(JSON.stringify(cloudRun), /ncc_core|ncc_opening|premium-readbacks|ncc-fastpath/);
+
+  const cloudCnRun = await call('run_begin', {
+    requestId: 'cloud-cn-1',
+    goal: '打开工作台',
+    url: 'https://c2.yonyoucloud.cn/workbench',
+    criteria: []
+  });
+  assert.equal(cloudCnRun.domain_tag, '超级版和旗舰版');
 
   // 3. Generic untagged run defaults product_tools to flagship with notice
   const untaggedRun = await call('run_begin', {

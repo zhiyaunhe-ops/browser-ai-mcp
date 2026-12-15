@@ -11,8 +11,8 @@ description: 启动 MCP 时先按 domain_tag 锁定用友产品版本，再走�
 
 | 场景 | `domain_tag` 填写值 | 自动识别规则 | 快车道加载方式 |
 | --- | --- | --- | --- |
-| **旗舰版 / 超级版（默认主力）** | `超级版和旗舰版` | `*.yonyoucloud.com`（不含 `/nccloud`）自动归入；未填时 `product_tools` 也默认按此版路由 | 选中后注入旗舰版 `product_tools`（`config_sync`、`fields`、`metadata`、`designer`、`page`、`rule`、`cli`）与旗舰版流程/记忆 |
-| **高级版 / NC Cloud** | `高级版` | `/nccloud` 路径或 IP 主机自动归入 | 选中后按需弹出高级版 `product_tools` 与高级版流程/记忆（详见[高级版快车道](../../ncc-fastpath.md)） |
+| **旗舰版 / 超级版（默认主力）** | `超级版和旗舰版` | 网址主机含 `yonyoucloud`（不含 `/nccloud`）自动归入；未填时 `product_tools` 也默认按此版路由 | 选中后注入旗舰版 `product_tools`（`config_sync`、`fields`、`metadata`、`designer`、`page`、`rule`、`cli`）与旗舰版流程/记忆 |
+| **高级版 / NC Cloud** | `高级版` | IP 主机或 `/nccloud` 路径自动归入 | 选中后按需弹出高级版 `product_tools` 与高级版流程/记忆（详见[高级版快车道](../../ncc-fastpath.md)） |
 | **YonBuilder 离线开发** | `YonBuilder` | 显式传入 | 选中后注入 YonBuilder 工具目录 |
 
 项目名和环境名（如 UAT、生产、4317）不要拼入 `domain_tag`。未选定对应版本时，MCP 不会注入另一版本的工具契约、流程简报和历史经验。
