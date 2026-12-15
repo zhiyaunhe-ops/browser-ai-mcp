@@ -11,6 +11,100 @@ export const OPENING_NODES = {
   pay: { appcode: '20080EBM404', pagecode: '20080EBM_LIST', modulePath: '/nccloud/resources/arap/paybill/' }
 };
 
+export const MASTER_ARCHIVES = {
+  customer: {
+    kind: 'paged',
+    appcode: '10140CUG',
+    pagecode: '10140CUG_list',
+    url: '/nccloud/uapbd/customer/querycustomer.do',
+    autoOpenDefault: true
+  },
+  supplier: {
+    kind: 'paged',
+    appcode: '10140SUG',
+    pagecode: '10140SUG_list',
+    url: '/nccloud/uapbd/supplier/querypage.do',
+    autoOpenDefault: true
+  },
+  bankacc: {
+    kind: 'paged',
+    appcode: '10140BACCO',
+    pagecode: '10140BACCO_baseInfo',
+    url: '/nccloud/uapbd/bankacc/queryGridData.do',
+    autoOpenDefault: true,
+    requiredFields: ['pkOrg']
+  },
+  dept_tree: {
+    kind: 'tree',
+    appcode: '10100DEPT',
+    pagecode: '10100DEPT_dept',
+    url: '/nccloud/baseapp/dept/treeQuery.do',
+    autoOpenDefault: false,
+    requiredFields: ['pkOrg'],
+    completenessNote: 'treeQuery excludes disabled departments and omits detailed attributes; use dept_card for full record attributes.'
+  },
+  dept_card: {
+    kind: 'card',
+    appcode: '10100DEPT',
+    pagecode: '10100DEPT_dept',
+    url: '/nccloud/baseapp/dept/cardquery.do',
+    autoOpenDefault: false,
+    requiredFields: ['pkDept']
+  },
+  psndoc: {
+    kind: 'paged',
+    appcode: '10140PSN',
+    pagecode: '10140PSN_list',
+    url: '/nccloud/uapbd/psndoc/ListPsndocAction.do',
+    autoOpenDefault: true
+  },
+  account: {
+    kind: 'full',
+    appcode: '10140ACCO',
+    pagecode: '10140ACCO_main',
+    url: '/nccloud/uapbd/account/ListAccountQuickAssistAction.do',
+    autoOpenDefault: true,
+    requiredFields: ['pkAccchart']
+  },
+  accass_items: {
+    kind: 'full',
+    appcode: '10140ACCO',
+    pagecode: '10140ACCO_main',
+    url: '/nccloud/uapbd/account/LoadAccAssItemsAction.do',
+    autoOpenDefault: true
+  },
+  defdoc_list: {
+    kind: 'paged',
+    appcode: '10140UDDDB',
+    pagecode: '10140UDDDB_page',
+    url: '/nccloud/riamm/defdoclist/query.do',
+    autoOpenDefault: true
+  },
+  defdoc: {
+    kind: 'paged',
+    appcode: '10140UDDO',
+    pagecode: '10140UDDO_page',
+    url: '/nccloud/baseapp/defdoc/query.do',
+    autoOpenDefault: true,
+    requiredFields: ['pkDefdoclist']
+  },
+  inoutbusiclass: {
+    kind: 'tree',
+    appcode: '10140IOIG',
+    pagecode: '10140IOIG_tree',
+    url: '/nccloud/uapbd/inoutbusiclass/InoutbusiclassTreeAction.do',
+    autoOpenDefault: true
+  },
+  costcenter: {
+    kind: 'tree',
+    appcode: '10100CC',
+    pagecode: '10100CC_costcenter',
+    url: '/nccloud/uapbd/costcenter/loadtreedata.do',
+    autoOpenDefault: true,
+    requiredFields: ['pkOrg']
+  }
+};
+
 function requiredText(value, name) {
   if (typeof value !== 'string' || !value.trim()) throw new Error(`${name} is required`);
   return value.trim();
@@ -24,12 +118,13 @@ export function normalizeRelPath(pageurl) {
   return '../../../../' + raw.replace(/^\/+/, '');
 }
 
+// Strict accounting parser: missing, null, or empty values MUST throw so broken
+// server responses can never silently sum to 0 and certify a false balance.
 export function amountInCents(value, name = 'amount') {
   const raw = value && typeof value === 'object' ? (value.value ?? value.display) : value;
-  if (raw === '' || raw === null || raw === undefined) return 0n;
   if (typeof raw !== 'number' && typeof raw !== 'string') throw new Error(`Missing ${name}`);
   const text = String(raw).trim();
-  if (!text) return 0n;
+  if (!text) throw new Error(`Missing ${name}`);
   const normalized = text.replace(/,/g, '');
   const match = normalized.match(/^([+-]?)(\d+)(?:\.(\d+))?$/);
   if (!match) throw new Error(`Invalid ${name}: ${text}`);
@@ -73,7 +168,7 @@ export function pickPaths(value, paths) {
   return out;
 }
 
-export function clipPayload(value, maxChars = 12000) {
+export function clipPayload(value, maxChars = 10000) {
   const serialized = JSON.stringify(value);
   if (serialized === undefined) return { data: null, rawLength: 0, truncated: false };
   if (serialized.length <= maxChars) return { data: value, rawLength: serialized.length, truncated: false };
@@ -266,7 +361,7 @@ export async function openNode(page, input = {}) {
   await ensureWorkbenchReady(page, input.runUrl, timeoutMs);
 
   if (!appcode) {
-    const found = await searchNode(page, { keyword, limit: 20, target: 'top', timeoutMs });
+    const found = await searchNode(page, { keyword, limit: 20, target: 'top', runUrl: input.runUrl, timeoutMs });
     if (!found.ok) return { ok: false, reason: 'search_failed', keyword, error: found.error };
     const exact = found.items.filter(item => item.name === keyword);
     const chosen = exact.length === 1 ? exact[0] : (found.items.length === 1 ? found.items[0] : null);
@@ -435,11 +530,9 @@ export async function inspectPage(page, input = {}) {
     }
     const hasFrameAjax = win !== window && typeof win?.['nc-lightapp-front']?.ajax === 'function';
 
-    // Collect visible headings/title
     const titleEl = doc.querySelector('.bill-info-title, .title-search-detail h2, .nc-bill-header-area .header-title-search-area, h1, h2');
     const title = clean(titleEl?.innerText || doc.title || '');
 
-    // Visible toolbar/action buttons
     const seenButtons = new Set();
     const buttons = [];
     for (const btn of doc.querySelectorAll('button, .wui-button, .u-button, .nc-button-wrapper')) {
@@ -452,7 +545,6 @@ export async function inspectPage(page, input = {}) {
       if (buttons.length >= maxButtons) break;
     }
 
-    // Visible search/filter fields
     const searchFields = [];
     const searchRoot = doc.querySelector('.nc-bill-search-area, .search-area, .NCC-search-area') || doc;
     for (const item of searchRoot.querySelectorAll('.search-area-contant .refer-wrapper, .u-form-item, .form-item, .search-item')) {
@@ -464,7 +556,6 @@ export async function inspectPage(page, input = {}) {
       if (searchFields.length >= 25) break;
     }
 
-    // Parse visible tables / grids + pagination totals
     const bodyText = clean(doc.body?.innerText || '');
     const pageTotal = parseTotal(bodyText);
     const tables = [];
@@ -492,7 +583,6 @@ export async function inspectPage(page, input = {}) {
       if (tables.length >= 5) break;
     }
 
-    // Visible dialogs/modals (check both iframe and top shell)
     const modals = [];
     for (const scopeDoc of (doc === document ? [document] : [doc, document])) {
       for (const modal of scopeDoc.querySelectorAll('.nc-modal, .u-modal, .ant-modal, [role="dialog"]')) {
@@ -508,7 +598,6 @@ export async function inspectPage(page, input = {}) {
       }
     }
 
-    // Visible toast / banner messages
     const toasts = [];
     for (const scopeDoc of (doc === document ? [document] : [doc, document])) {
       for (const el of scopeDoc.querySelectorAll('.toast, .nc-message, .u-message, .ant-message-notice, .ant-notification-notice')) {
@@ -605,6 +694,40 @@ export async function glOpeningTotals(page, input = {}) {
   };
 }
 
+function extractRowsAndTotal(body) {
+  if (!body || typeof body !== 'object') return { rows: null, total: null };
+  let rows = null;
+  let totalRaw = null;
+  if (Array.isArray(body.list_head?.rows)) {
+    rows = body.list_head.rows;
+    totalRaw = body.list_head.pageinfo?.total ?? (Array.isArray(body.list_head.allpks) ? body.list_head.allpks.length : null);
+  } else if (Array.isArray(body.pageVO?.pageData)) {
+    rows = body.pageVO.pageData;
+    totalRaw = body.pageVO.recordCount ?? body.pageVO.total ?? null;
+  } else if (Array.isArray(body.pageVO?.rows)) {
+    rows = body.pageVO.rows;
+    totalRaw = body.pageVO.recordCount ?? body.pageVO.total ?? null;
+  } else if (Array.isArray(body.rows)) {
+    rows = body.rows;
+    totalRaw = body.pageinfo?.total ?? body.total ?? body.recordCount ?? null;
+  } else {
+    // Support grid-keyed NC Cloud responses such as data.<gridId>.rows (e.g. defdoclist, bankaccount, supplier_baseInfo).
+    for (const val of Object.values(body)) {
+      if (val && typeof val === 'object' && Array.isArray(val.rows)) {
+        rows = val.rows;
+        totalRaw = val.pageinfo?.total ?? (Array.isArray(val.allpks) ? val.allpks.length : null) ?? body.total ?? null;
+        break;
+      }
+    }
+  }
+  let total = null;
+  if (totalRaw !== undefined && totalRaw !== null && totalRaw !== '') {
+    const parsed = Number(totalRaw);
+    if (Number.isSafeInteger(parsed) && parsed >= 0) total = parsed;
+  }
+  return { rows, total };
+}
+
 export async function faCardsSummary(page, input = {}) {
   const pkOrg = requiredText(input.pkOrg, 'pkOrg');
   const pagecode = typeof input.pagecode === 'string' && input.pagecode.trim()
@@ -634,6 +757,7 @@ export async function faCardsSummary(page, input = {}) {
 
   const allRows = [];
   let total = null;
+  let hitPageLimit = false;
   for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
     // Do NOT send billtype; H1 returns an empty success payload when billtype is included.
     const data = {
@@ -653,16 +777,41 @@ export async function faCardsSummary(page, input = {}) {
       timeoutMs
     });
     if (!res.ok) return { ok: false, stage: 'ajax', pageIndex, error: res.error };
-    const body = res.response?.data;
-    const rows = body?.list_head?.rows || body?.pageVO?.pageData || body?.pageVO?.rows || body?.rows || [];
-    if (!Array.isArray(rows)) throw new Error('Malformed FA querylist.do response');
-    const reportedTotal = body?.list_head?.pageinfo?.total ?? body?.pageVO?.recordCount ?? body?.total;
-    if (reportedTotal !== undefined && reportedTotal !== null) {
-      const parsed = Number(reportedTotal);
-      if (Number.isSafeInteger(parsed) && parsed >= 0) total = parsed;
+    const { rows, total: pageTotal } = extractRowsAndTotal(res.response?.data);
+    if (!Array.isArray(rows)) {
+      throw new Error('Malformed or empty FA querylist.do response');
     }
+    if (pageTotal !== null) total = pageTotal;
     allRows.push(...rows);
-    if (rows.length < pageSize || (total !== null && allRows.length >= total)) break;
+    const doneByTotal = total !== null && allRows.length >= total;
+    const doneByShortPage = rows.length < pageSize;
+    if (doneByTotal || doneByShortPage) break;
+    if (pageIndex === maxPages - 1) hitPageLimit = true;
+  }
+
+  if (total === null) {
+    return {
+      ok: false,
+      reason: hitPageLimit ? 'page_limit_reached' : 'missing_total',
+      pkOrg,
+      pagecode,
+      total: null,
+      fetchedRows: allRows.length,
+      complete: false,
+      ...(hitPageLimit ? { truncatedByMaxPages: true } : {})
+    };
+  }
+  if (hitPageLimit || allRows.length !== total) {
+    return {
+      ok: false,
+      reason: hitPageLimit ? 'page_limit_reached' : 'incomplete_rows',
+      pkOrg,
+      pagecode,
+      total,
+      fetchedRows: allRows.length,
+      complete: false,
+      ...(hitPageLimit ? { truncatedByMaxPages: true } : {})
+    };
   }
 
   const getField = (row, ...names) => {
@@ -683,10 +832,9 @@ export async function faCardsSummary(page, input = {}) {
   for (const row of allRows) {
     const codeObj = getField(row, 'asset_code', 'card_code', 'bill_code', 'pk_card');
     const code = String(codeObj?.value ?? codeObj?.display ?? codeObj ?? '').trim();
-    if (code) {
-      if (seen.has(code)) duplicateCodes.push(code);
-      else seen.add(code);
-    }
+    if (!code) throw new Error('Missing FA card code');
+    if (seen.has(code)) duplicateCodes.push(code);
+    else seen.add(code);
     const orig = amountInCents(getField(row, 'originvalue', 'localoriginvalue'), 'originvalue');
     const acc = amountInCents(getField(row, 'accudep', 'localaccudep'), 'accudep');
     const net = amountInCents(getField(row, 'netvalue', 'localnetvalue'), 'netvalue');
@@ -705,10 +853,8 @@ export async function faCardsSummary(page, input = {}) {
     }
   }
 
-  const resolvedTotal = total ?? allRows.length;
-  const complete = allRows.length === resolvedTotal;
-  let ok = complete && duplicateCodes.length === 0;
-  if (input.expectedCount !== undefined) ok = ok && resolvedTotal === input.expectedCount;
+  let ok = duplicateCodes.length === 0;
+  if (input.expectedCount !== undefined) ok = ok && total === input.expectedCount;
   if (input.expectedOriginSum !== undefined) {
     ok = ok && originCents === amountInCents(input.expectedOriginSum, 'expectedOriginSum');
   }
@@ -717,9 +863,9 @@ export async function faCardsSummary(page, input = {}) {
     ok,
     pkOrg,
     pagecode,
-    total: resolvedTotal,
+    total,
     fetchedRows: allRows.length,
-    complete,
+    complete: true,
     uniqueCodes: seen.size,
     duplicateCodes: duplicateCodes.slice(0, 10),
     originValueSum: amountFromCents(originCents),
@@ -773,7 +919,6 @@ export async function arapOpeningSummary(page, input = {}) {
     const parsedTotal = totalMatch ? Number(totalMatch[1].replace(/,/g, '')) : null;
     const emptyState = /暂无数据|No\s+data/i.test(bodyText);
 
-    // Read search/org values
     const searchFields = [];
     const searchRoot = doc.querySelector('.nc-bill-search-area, .search-area, .NCC-search-area') || doc;
     for (const item of searchRoot.querySelectorAll('.search-area-contant .refer-wrapper, .u-form-item, .form-item, .search-item')) {
@@ -784,7 +929,6 @@ export async function arapOpeningSummary(page, input = {}) {
       if (searchFields.length >= 20) break;
     }
 
-    // Pick the primary visible data table (largest column/row table)
     const candidateTables = [...doc.querySelectorAll('table')].filter(visible);
     candidateTables.sort((a, b) =>
       (b.querySelectorAll('tbody tr').length + b.querySelectorAll('th').length) -
@@ -813,7 +957,6 @@ export async function arapOpeningSummary(page, input = {}) {
       }
     }
 
-    // Auto-locate code, currency, and local amount columns by ZH/EN header patterns
     const findCol = pattern => headers.findIndex(h => pattern.test(h));
     const codeCol = findCol(/单据编号|单据号|Bill\s*No|Voucher\s*No|Code/i);
     const currCol = findCol(/币种|Currency/i);
@@ -908,4 +1051,305 @@ export async function arapOpeningSummary(page, input = {}) {
     headers: snapshot.headers,
     sampleRows: snapshot.sampleRows
   };
+}
+
+function flattenMasterTree(nodes, out = [], depth = 0) {
+  if (!Array.isArray(nodes) || depth > 20) return out;
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    out.push({
+      id: String(node.refpk ?? node.id ?? node.pk ?? '').trim(),
+      code: String(node.refcode ?? node.code ?? '').trim(),
+      name: String(node.refname ?? node.name ?? node.title ?? '').trim(),
+      ...(node.pid ? { pid: String(node.pid) } : {})
+    });
+    if (Array.isArray(node.children)) flattenMasterTree(node.children, out, depth + 1);
+  }
+  return out;
+}
+
+function normalizeMasterRow(archive, row) {
+  const bag = row?.values || row || {};
+  const scalar = key => {
+    const v = bag[key];
+    if (v == null) return '';
+    if (typeof v === 'object') return String(v.value ?? v.display ?? '').trim();
+    return String(v).trim();
+  };
+  const disp = key => {
+    const v = bag[key];
+    if (v == null) return '';
+    if (typeof v === 'object') return String(v.display ?? v.value ?? '').trim();
+    return String(v).trim();
+  };
+  if (archive === 'bankacc') {
+    return {
+      code: scalar('code'),
+      name: scalar('name'),
+      accnum: scalar('accnum'),
+      combineaccnum: scalar('combineaccnum'),
+      enablestate: disp('enablestate'),
+      bankType: disp('pk_banktype'),
+      bankTypePk: scalar('pk_banktype'),
+      bankDoc: disp('pk_bankdoc'),
+      bankDocPk: scalar('pk_bankdoc')
+    };
+  }
+  if (archive === 'account') {
+    const assRaw = bag.accass?.value;
+    const accass = Array.isArray(assRaw)
+      ? assRaw.map(item => ({ pk_entity: item.pk_entity, isempty: item.isempty, isnonleafused: item.isnonleafused }))
+      : [];
+    return {
+      code: scalar('code'),
+      name: scalar('name'),
+      pk_accasoa: scalar('pk_accasoa'),
+      pk_account: scalar('pk_account'),
+      pk_currentchart: scalar('pk_currentchart'),
+      accass
+    };
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(bag)) {
+    if (v == null) continue;
+    if (typeof v === 'object' && !Array.isArray(v) && ('value' in v || 'display' in v)) {
+      const val = v.value ?? '';
+      const d = v.display;
+      out[k] = d !== undefined && d !== null && String(d) !== String(val)
+        ? { value: val, display: d }
+        : val;
+    } else if (typeof v !== 'object') {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function buildMasterPayload(archive, spec, input, pageIndex, pageSize) {
+  const pagecode = input.pagecode || spec.pagecode;
+  const appcode = input.appcode || spec.appcode;
+  const extra = input.extraData && typeof input.extraData === 'object' ? input.extraData : {};
+  if (archive === 'bankacc') {
+    return {
+      pagecode,
+      pageInfo: { pageIndex, pageSize },
+      querycondition: {
+        logic: 'and',
+        conditions: [{ field: 'pk_org', oprtype: '=', value: { firstvalue: input.pkOrg, secondvalue: '' } }]
+      },
+      ...extra
+    };
+  }
+  if (archive === 'dept_tree') {
+    return { pk_org: input.pkOrg, enablestate: input.enablestate ?? 'Y', ...extra };
+  }
+  if (archive === 'dept_card') {
+    return { pk_dept: input.pkDept, ...extra };
+  }
+  if (archive === 'account') {
+    return {
+      pk_accchart: input.pkAccchart,
+      title: input.keyword || '',
+      nodetype: input.nodetype || 'org',
+      pagecode,
+      appcode,
+      listNodeKey: 'listtemp',
+      cardNodeKey: 'cardtemp',
+      ...extra
+    };
+  }
+  if (archive === 'accass_items') {
+    return { ...extra };
+  }
+  if (archive === 'defdoc_list') {
+    // Must pass flat pageIndex/pageSize; nested pageInfo gets clamped to 10 by server.
+    return {
+      pagecode,
+      showOfff: Boolean(input.includeDisabled),
+      pageIndex: String(pageIndex),
+      pageSize: String(pageSize),
+      ...extra
+    };
+  }
+  if (archive === 'defdoc') {
+    return {
+      pageInfo: { pageIndex, pageSize, desc: '', asc: '' },
+      pk_defdoclist: input.pkDefdoclist,
+      enablestate: input.enablestate ?? '2',
+      ...(input.pkOrg ? { pk_org: input.pkOrg } : {}),
+      ...extra
+    };
+  }
+  if (archive === 'inoutbusiclass') {
+    return { ...(input.pkOrg ? { pk_org: input.pkOrg } : {}), ...extra };
+  }
+  if (archive === 'costcenter') {
+    return { pk_org: input.pkOrg, enablestate: input.enablestate ?? 'Y', ...extra };
+  }
+  // customer, supplier, psndoc
+  return {
+    pagecode,
+    pageInfo: { pageIndex, pageSize },
+    ...(input.pkOrg ? { pk_org: input.pkOrg } : {}),
+    ...(input.oid ? { oid: input.oid } : {}),
+    querycondition: {
+      logic: 'and',
+      conditions: input.pkOrg
+        ? [{ field: 'pk_org', oprtype: '=', value: { firstvalue: input.pkOrg, secondvalue: '' } }]
+        : []
+    },
+    ...extra
+  };
+}
+
+export async function masterQuery(page, input = {}) {
+  const archive = requiredText(input.archive, 'archive');
+  const spec = MASTER_ARCHIVES[archive];
+  if (!spec) throw new Error(`Unsupported archive: ${archive}`);
+  for (const field of spec.requiredFields || []) {
+    requiredText(input[field], field);
+  }
+  const timeoutMs = Number.isInteger(input.timeoutMs) && input.timeoutMs > 0 ? input.timeoutMs : 25000;
+  const pageSize = Number.isInteger(input.pageSize) && input.pageSize > 0 ? Math.min(input.pageSize, 2000) : 500;
+  const maxPages = Number.isInteger(input.maxPages) && input.maxPages > 0 ? Math.min(input.maxPages, 20) : 10;
+  const maxReturnRows = Number.isInteger(input.maxReturnRows) && input.maxReturnRows > 0
+    ? Math.min(input.maxReturnRows, 200) : 50;
+  await ensureNcCloudUrl(page, input.runUrl, timeoutMs);
+
+  const shouldOpen = input.autoOpen === undefined ? spec.autoOpenDefault : Boolean(input.autoOpen);
+  if (shouldOpen) {
+    const opened = await openNode(page, {
+      appcode: input.appcode || spec.appcode,
+      pagecode: input.pagecode || spec.pagecode,
+      requireAjax: true,
+      runUrl: input.runUrl,
+      timeoutMs
+    });
+    if (!opened.ok) return { ok: false, archive, stage: 'open_node', ...opened };
+  }
+
+  const target = shouldOpen ? 'frame' : (input.target || 'auto');
+
+  if (spec.kind === 'card') {
+    const payload = buildMasterPayload(archive, spec, input, 0, pageSize);
+    const res = await evalAjax(page, { url: spec.url, method: 'POST', target, data: payload, timeoutMs });
+    if (!res.ok) return { ok: false, archive, url: spec.url, error: res.error };
+    const body = res.response?.data;
+    if (!body || typeof body !== 'object') throw new Error(`Malformed ${archive} card response`);
+    return { ok: true, archive, url: spec.url, complete: true, record: body };
+  }
+
+  if (spec.kind === 'tree') {
+    const payload = buildMasterPayload(archive, spec, input, 0, pageSize);
+    const res = await evalAjax(page, { url: spec.url, method: 'POST', target, data: payload, timeoutMs });
+    if (!res.ok) return { ok: false, archive, url: spec.url, error: res.error };
+    const rawTree = res.response?.data;
+    if (!Array.isArray(rawTree)) throw new Error(`Malformed ${archive} tree response`);
+    const flat = flattenMasterTree(rawTree);
+    const filtered = filterMasterRows(flat, input);
+    return {
+      ok: true,
+      archive,
+      url: spec.url,
+      total: flat.length,
+      fetchedRows: flat.length,
+      complete: true,
+      matchedCount: filtered.length,
+      truncatedRows: filtered.length > maxReturnRows,
+      rows: filtered.slice(0, maxReturnRows),
+      ...(spec.completenessNote ? { completenessNote: spec.completenessNote } : {})
+    };
+  }
+
+  if (spec.kind === 'full') {
+    const payload = buildMasterPayload(archive, spec, input, 0, pageSize);
+    const res = await evalAjax(page, { url: spec.url, method: 'POST', target, data: payload, timeoutMs });
+    if (!res.ok) return { ok: false, archive, url: spec.url, error: res.error };
+    const body = res.response?.data;
+    const rawRows = Array.isArray(body) ? body : extractRowsAndTotal(body).rows;
+    if (!Array.isArray(rawRows)) throw new Error(`Malformed ${archive} response`);
+    const normalized = rawRows.map(r => normalizeMasterRow(archive, r));
+    const filtered = filterMasterRows(normalized, input);
+    return {
+      ok: true,
+      archive,
+      url: spec.url,
+      total: normalized.length,
+      fetchedRows: normalized.length,
+      complete: true,
+      matchedCount: filtered.length,
+      truncatedRows: filtered.length > maxReturnRows,
+      rows: filtered.slice(0, maxReturnRows)
+    };
+  }
+
+  // Paged list archives: fail closed if response is malformed, total is missing, or maxPages cap is hit.
+  const allRows = [];
+  let total = null;
+  let hitPageLimit = false;
+  for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+    const payload = buildMasterPayload(archive, spec, input, pageIndex, pageSize);
+    const res = await evalAjax(page, { url: spec.url, method: 'POST', target, data: payload, timeoutMs });
+    if (!res.ok) return { ok: false, archive, url: spec.url, pageIndex, error: res.error };
+    const { rows, total: pageTotal } = extractRowsAndTotal(res.response?.data);
+    if (!Array.isArray(rows)) throw new Error(`Malformed or empty ${archive} response`);
+    if (pageTotal !== null) total = pageTotal;
+    allRows.push(...rows);
+    const doneByTotal = total !== null && allRows.length >= total;
+    const doneByShortPage = rows.length < pageSize;
+    if (doneByTotal || doneByShortPage) break;
+    if (pageIndex === maxPages - 1) hitPageLimit = true;
+  }
+
+  if (total === null) {
+    return {
+      ok: false,
+      reason: hitPageLimit ? 'page_limit_reached' : 'missing_total',
+      archive,
+      url: spec.url,
+      total: null,
+      fetchedRows: allRows.length,
+      complete: false,
+      ...(hitPageLimit ? { truncatedByMaxPages: true } : {})
+    };
+  }
+  if (hitPageLimit || allRows.length !== total) {
+    return {
+      ok: false,
+      reason: hitPageLimit ? 'page_limit_reached' : 'incomplete_rows',
+      archive,
+      url: spec.url,
+      total,
+      fetchedRows: allRows.length,
+      complete: false,
+      ...(hitPageLimit ? { truncatedByMaxPages: true } : {})
+    };
+  }
+
+  const normalized = allRows.map(r => normalizeMasterRow(archive, r));
+  const filtered = filterMasterRows(normalized, input);
+  return {
+    ok: true,
+    archive,
+    url: spec.url,
+    total,
+    fetchedRows: allRows.length,
+    complete: true,
+    matchedCount: filtered.length,
+    truncatedRows: filtered.length > maxReturnRows,
+    rows: filtered.slice(0, maxReturnRows)
+  };
+}
+
+function filterMasterRows(rows, input) {
+  let out = rows;
+  if (Array.isArray(input.codes) && input.codes.length) {
+    const want = new Set(input.codes.map(c => String(c).trim().toLowerCase()).filter(Boolean));
+    out = out.filter(r => want.has(String(r.code ?? '').trim().toLowerCase()));
+  }
+  if (typeof input.keyword === 'string' && input.keyword.trim()) {
+    const kw = input.keyword.trim().toLowerCase();
+    out = out.filter(r => JSON.stringify(r).toLowerCase().includes(kw));
+  }
+  return out;
 }

@@ -86,7 +86,7 @@ function createMcpServer(service = createService(), toolset = 'execution') {
     code: `return await page.evaluate(${designerAction.toString()}, input);`
   }));
 
-  register('run_begin', '【第一步先选 domain_tag】登记产品版本 domain_tag（默认主力服务 "超级版和旗舰版"；高级版/NC Cloud/IP 环境传 "高级版"）、唯一 requestId、目标 goal、url 与验收 criteria。只查入口用 criteria: []，在 goal 保留“只查入口”；如返回 catalogLookup，按它查一次目录。返回中的 editionRoute 会给出本版本可直接使用的 product_tools 快车道。复核已有 run 不要重新登记。', {
+  register('run_begin', '【第一步先选 domain_tag】登记产品版本 domain_tag（旗舰版/超级版填 "超级版和旗舰版"，高级版/NC Cloud/IP 环境填 "高级版"，YonBuilder 填 "YonBuilder"）、唯一 requestId、目标 goal、url 与验收 criteria。未识别且未填版本时 product_tools 不会开放配置操作。只查入口用 criteria: []，在 goal 保留“只查入口”；如返回 catalogLookup，按它查一次目录。返回中的 editionRoute 会给出本版本可直接使用的 product_tools 快车道。复核已有 run 不要重新登记。', {
     domain_tag: domainTag,
     requestId: text, goal: text, url: z.string().url(), criteria: z.array(criterion).max(30),
     context: browserContext.optional(), recipeIds: z.array(text).optional(),

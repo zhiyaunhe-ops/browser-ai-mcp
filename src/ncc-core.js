@@ -8,8 +8,54 @@ const { z } = require('zod');
 
 const nccScriptPath = path.join(__dirname, '..', 'scripts', 'ncc-core.mjs');
 
-// Guard obvious mutating NC Cloud endpoints when caller declares mode: "read".
-const WRITE_ENDPOINT_RE = /(?:save|delete|remove|insert|update|create|commit|approve|unapprove|unassign|batchassign|import|submit|cancel|disable|enable)\w*\.do$/i;
+// Strict allowlist of verified read-only NC Cloud .do endpoints. Any endpoint
+// outside this set MUST run with mode: "write" (purpose: "execute") so it
+// advances lastWriteSequence and never mints an unverified observationId.
+const VERIFIED_READ_ENDPOINTS = new Set([
+  '/nccloud/platform/appregister/searchmenuitem.do',
+  '/nccloud/platform/appregister/queryworkbench.do',
+  '/nccloud/platform/template/getTemplatesOfPage.do',
+  '/nccloud/fip/generate/getAccoutingBookByPkOrg.do',
+  '/nccloud/fip/systempara/query.do',
+  '/nccloud/gl/voucher/getInit.do',
+  '/nccloud/gl/voucher/queryAccountingBook.do',
+  '/nccloud/fa/facard/querylist.do',
+  '/nccloud/fa/fabase/category/querytree.do',
+  '/nccloud/fa/fabase/category/query.do',
+  '/nccloud/fa/fabase/category/querystandard.do',
+  '/nccloud/fa/fabase/depmethod/query.do',
+  '/nccloud/fa/fabase/status/query.do',
+  '/nccloud/fa/fabase/increasemethod/query.do',
+  '/nccloud/arap/payablebill/querygridbyids.do',
+  '/nccloud/arap/payablebill/queryscheme.do',
+  '/nccloud/uapbd/customer/querycustomer.do',
+  '/nccloud/uapbd/supplier/querypage.do',
+  '/nccloud/uapbd/bankacc/queryGridData.do',
+  '/nccloud/uapbd/bankacc/queryCardData.do',
+  '/nccloud/uapbd/bankacc/querycurrorg.do',
+  '/nccloud/baseapp/dept/treeQuery.do',
+  '/nccloud/baseapp/dept/cardquery.do',
+  '/nccloud/uapbd/psndoc/ListPsndocAction.do',
+  '/nccloud/baseapp/psndoc/querypage.do',
+  '/nccloud/baseapp/psndoc/query.do',
+  '/nccloud/baseapp/psndoc/treeQuery.do',
+  '/nccloud/uapbd/account/ListAccountQuickAssistAction.do',
+  '/nccloud/uapbd/account/LoadAccAssItemsAction.do',
+  '/nccloud/uapbd/account/ListAssignAccountAction.do',
+  '/nccloud/riamm/defdoclist/query.do',
+  '/nccloud/baseapp/defdoc/query.do',
+  '/nccloud/baseapp/defdoc/cardquery.do',
+  '/nccloud/baseapp/defdoc/treeQuery.do',
+  '/nccloud/uapbd/inoutbusiclass/InoutbusiclassTreeAction.do',
+  '/nccloud/uapbd/costcenter/loadtreedata.do',
+  '/nccloud/uapbd/costcenter/loadcarddata.do',
+  '/nccloud/uapbd/costcentergrp/querylist.do'
+]);
+
+const MASTER_ARCHIVE_NAMES = [
+  'customer', 'supplier', 'bankacc', 'dept_tree', 'dept_card', 'psndoc',
+  'account', 'accass_items', 'defdoc_list', 'defdoc', 'inoutbusiclass', 'costcenter'
+];
 
 function nccModuleUrl() {
   const hash = createHash('sha256').update(fs.readFileSync(nccScriptPath)).digest('hex').slice(0, 16);
@@ -30,8 +76,6 @@ async function runNccOperation(service, { runId, requestId, pageLabel, timeoutMs
     timeoutMs,
     code
   });
-  // Inline-wait so the agent receives the final structured result in one tool call
-  // without polling run_get in a loop.
   const deadline = Date.now() + timeoutMs + 2000;
   while (execution && ['queued', 'running'].includes(execution.state) && Date.now() < deadline) {
     await new Promise(resolve => setTimeout(resolve, 100));
@@ -90,12 +134,12 @@ function registerNccCore(operations, service) {
     });
 
   add('ncc_ajax',
-    '高级版加密接口直通车：通过页面同源 nc-lightapp-front.ajax 调用 /nccloud/.../*.do（自动处理加密与认证）。默认 mode:"read"（observe，返回 observationId）；写操作必须传 mode:"write"（execute）。',
+    '高级版加密接口直通车：通过页面同源 nc-lightapp-front.ajax 调用 /nccloud/.../*.do（自动处理加密与认证）。默认 mode:"write"（execute，推进写序号）；仅已列入只读白名单的查询接口允许 mode:"read"（observe，返回 observationId）。',
     {
       ...base,
       url: z.string().regex(/^\/nccloud\/[\w./-]+\.do$/, 'url must be a same-origin /nccloud/.../*.do path'),
       data: z.record(z.unknown()).optional(),
-      mode: z.enum(['read', 'write']).default('read'),
+      mode: z.enum(['read', 'write']).default('write'),
       method: z.enum(['POST', 'GET']).default('POST'),
       target: z.enum(['auto', 'frame', 'top']).default('auto'),
       sysAppcode: text.optional(),
@@ -103,13 +147,13 @@ function registerNccCore(operations, service) {
       maxChars: z.number().int().min(500).max(32000).optional()
     },
     ({ runId, requestId, pageLabel, timeoutMs, mode, ...input }) => {
-      if (mode === 'read' && WRITE_ENDPOINT_RE.test(input.url)) {
+      if (mode === 'read' && !VERIFIED_READ_ENDPOINTS.has(input.url)) {
         throw Object.assign(
-          new Error(`Mutating NC Cloud endpoint ${input.url} requires mode: "write".`),
+          new Error(`Endpoint ${input.url} is not in the verified read-only allowlist; pass mode: "write" (purpose: execute) or use a dedicated read-only operation.`),
           { code: 'INVALID_ARGUMENT' }
         );
       }
-      const purpose = mode === 'write' ? 'execute' : 'observe';
+      const purpose = mode === 'read' ? 'observe' : 'execute';
       return runNccOperation(service, { runId, requestId, pageLabel, timeoutMs }, 'ncc_ajax', 'callAjax', purpose, input);
     });
 
@@ -125,7 +169,7 @@ function registerNccCore(operations, service) {
       runNccOperation(service, { runId, requestId, pageLabel, timeoutMs }, 'ncc_inspect', 'inspectPage', 'observe', input));
 
   add('ncc_gl_opening_totals',
-    '高级版总账期初零选择器回读：自动打开总账期初并直调 /nccloud/gl/voucher/getInit.do，按末级科目精确到分汇总借贷累计与差额。',
+    '高级版总账期初零选择器回读：自动打开总账期初并直调 /nccloud/gl/voucher/getInit.do，按末级科目精确到分汇总借贷累计与差额（缺失金额字段时报错）。',
     {
       ...base,
       bookId: text,
@@ -140,7 +184,7 @@ function registerNccCore(operations, service) {
       runNccOperation(service, { runId, requestId, pageLabel, timeoutMs }, 'ncc_gl_opening_totals', 'glOpeningTotals', 'observe', input));
 
   add('ncc_fa_cards_summary',
-    '高级版固定资产卡片零选择器回读：分页直调 /nccloud/fa/facard/querylist.do（自动避开 billtype 陷阱），精确汇总原值、累计折旧、净值与唯一编码数。',
+    '高级版固定资产卡片零选择器回读：分页直调 /nccloud/fa/facard/querylist.do（避开 billtype 陷阱），严格校验响应结构、总条数与分页完整性，精确汇总原值/累折/净值与唯一编码数。',
     {
       ...base,
       pkOrg: text,
@@ -173,6 +217,47 @@ function registerNccCore(operations, service) {
     },
     ({ runId, requestId, pageLabel, timeoutMs, ...input }) =>
       runNccOperation(service, { runId, requestId, pageLabel, timeoutMs }, 'ncc_arap_opening_summary', 'arapOpeningSummary', 'observe', input));
+
+  add('ncc_master_query',
+    '高级版基础数据只读直查（无需 OpenAPI 密钥）：复用浏览器登录态调用已验证的同源只读 .do 接口，支持客户、供应商、银行账户、部门、人员、会计科目、辅助核算项、自定义档案、收支项目和成本中心。严格校验响应结构与分页完整性。',
+    {
+      ...base,
+      archive: z.enum(MASTER_ARCHIVE_NAMES),
+      pkOrg: text.optional(),
+      pkDept: text.optional(),
+      pkAccchart: text.optional(),
+      pkDefdoclist: text.optional(),
+      nodetype: z.enum(['org', 'group']).optional(),
+      enablestate: text.optional(),
+      includeDisabled: z.boolean().optional(),
+      oid: text.optional(),
+      appcode: text.optional(),
+      pagecode: text.optional(),
+      autoOpen: z.boolean().optional(),
+      target: z.enum(['auto', 'frame', 'top']).optional(),
+      keyword: text.optional(),
+      codes: z.array(text).max(200).optional(),
+      pageSize: z.number().int().min(1).max(2000).optional(),
+      maxPages: z.number().int().min(1).max(20).optional(),
+      maxReturnRows: z.number().int().min(1).max(200).optional(),
+      extraData: z.record(z.unknown()).optional()
+    },
+    ({ runId, requestId, pageLabel, timeoutMs, ...input }) => {
+      const requiredByArchive = {
+        bankacc: ['pkOrg'],
+        dept_tree: ['pkOrg'],
+        dept_card: ['pkDept'],
+        account: ['pkAccchart'],
+        defdoc: ['pkDefdoclist'],
+        costcenter: ['pkOrg']
+      };
+      for (const field of requiredByArchive[input.archive] || []) {
+        if (!input[field]) {
+          throw Object.assign(new Error(`${field} is required for archive "${input.archive}".`), { code: 'INVALID_ARGUMENT' });
+        }
+      }
+      return runNccOperation(service, { runId, requestId, pageLabel, timeoutMs }, 'ncc_master_query', 'masterQuery', 'observe', input);
+    });
 }
 
-module.exports = { registerNccCore, WRITE_ENDPOINT_RE };
+module.exports = { registerNccCore, VERIFIED_READ_ENDPOINTS, MASTER_ARCHIVE_NAMES };
