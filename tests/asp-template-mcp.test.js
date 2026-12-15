@@ -42,6 +42,17 @@ async function setup(t, { required = false, ambiguous = false, yoncodeCleanup = 
 }
 
 const args = { requestId: 'request-1', templateId: 'template-1', field: 'department', changes: { required: true } };
+test('UDF inspection and stale preconditions never open an update round', async t => {
+  const { updateTemplateField } = require('../src/asp-template');
+  const identity = { field: 'vdef5', fieldScope: 'header', fieldId: 'slot-5' };
+  const { service, calls } = await setup(t, { identityOverrides: { ...identity, values: { bShowIt: false } } });
+  const input = { ...args, ...identity, changes: { visible: true }, domain_tag: '超级版和旗舰版' };
+  const result = await updateTemplateField(service, input, { preview: true, before: {} });
+  assert.deepEqual(result.before, { bShowIt: false });
+  await assert.rejects(updateTemplateField(service, { ...input, requestId: 'stale' },
+    { preview: false, before: { bShowIt: true } }), /changed/);
+  assert.deepEqual(calls.map(c => c.step), ['locateModel', 'locateModel']);
+});
 async function update(client) {
   const response = await client.callTool({ name: 'asp_ui_template_update_field', arguments: args });
   assert.notEqual(response.isError, true, JSON.stringify(response.structuredContent));

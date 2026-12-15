@@ -7,6 +7,7 @@ const { z } = require('zod');
 const { zodToJsonSchema } = require('zod-to-json-schema');
 
 const defaultGroups = {
+  config_sync: ['snapshot', 'preview', 'apply'],
   metadata: ['yonbuilder_app_list', 'yonbuilder_app_get', 'yonbuilder_bizobj_list', 'yonbuilder_page_list'],
   fields: ['yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set'],
   page: ['yonbuilder_open', 'yonbuilder_current_page'],
@@ -38,6 +39,7 @@ function productCatalog(register, service, toolset) {
       } : { ...defaultGroups };
   if (service.clientContext?.role === 'dsh') delete groups.workflow;
   const operations = new Map();
+  require('./config-sync').registerSync(operations, service, readProductTools);
   register('product_tools', '用于定向目录查询或调用已知高效原生操作。若任务是字段显隐、必填、只读等批量 UI 配置，已有持久化 JS/API 或匹配脚本时直接 browser_run；不要反复枚举目录或逐字段点按。未知字段主键/保存契约才定向查询 fields、designer、workbench 或 template。只查目录时传 {runId, action}，拿到所需操作和参数即可，不调用具体操作或 run_finish。查设计资料：传 {runId, action:"designer", operation:"yonbuilder_design_knowledge", args:{query:"组件与问题"}}。', {
     runId: z.string().min(1), action: z.enum(Object.keys(groups)).optional(),
     specialist: z.enum(Object.keys(specialties)).optional(),
@@ -69,6 +71,7 @@ function productCatalog(register, service, toolset) {
         const parameters = entries.map(({ operation, inputSchema }) =>
           `${operation}：${inputSchema.required?.length ? '必填 ' + inputSchema.required.join('、') : '无固定必填项'}`);
         lookupResult = { example,
+          ...(action === 'config_sync' ? { guidance: 'snapshot reads template fields. Preview exact changes before apply. Use a unique requestId per batch. Never replay an uncertain write. UDFs use the profile-bound designer.' } : {}),
           ...(action === 'designer' ? { scope: '离线 operation 契约', pageActions: '未观察页面。此目录没有页面已注册的 ai.* 名称及参数；仅已打开且获授权的页面才能枚举。' } : {}),
           catalogAnswer: [`只查目录的调用：${example}。此调用只传 runId 和 action，不传 operation 或 args。`, ...parameters].join('\n'),
           next: '只查入口且已找到所需操作时，直接答复。示例引用目录调用；inputSchema 描述的是具体 operation 的参数。' +
