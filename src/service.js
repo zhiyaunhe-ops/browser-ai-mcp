@@ -491,7 +491,7 @@ class BrowserService {
           run.cleanup.afterSessionEnd) throw problem('RUN_CLOSED', 'This run is already finishing or closed');
       if (run.state === 'awaiting_user' && !args.resumeAfterUserAction) throw problem('USER_ACTION_REQUIRED', 'Complete the requested browser action, then resumeAfterUserAction after user confirmation');
       const briefing = this.prepareScripts(run, args, { resume: true });
-      const reason = this.scriptGate(args, briefing);
+      const reason = args.businessTool ? null : this.scriptGate(args, briefing);
       if (reason) return this.scriptRequired(run, args, briefing, reason);
       if (args.script && args.code !== undefined) throw problem('INVALID_ARGUMENT', 'Provide script or code, not both');
       let code = args.code;
@@ -587,6 +587,8 @@ class BrowserService {
       const currentBriefing = this.scriptBriefings.get(run.runId);
       if (currentBriefing) currentBriefing.resumePending = false;
       if (usedScript) this.record(run, executionId, 'incident', { type: 'script-cache', phase: 'use', ...usedScript });
+      else if (args.businessTool) this.record(run, executionId, 'incident', { type: 'script-cache', phase: 'product-tool',
+        businessTool: args.businessTool, context: briefing.context });
       else this.record(run, executionId, 'incident', { type: 'script-cache', phase: 'fallback',
         reason: briefing.matches.length ? args.fallbackReason || 'caller_selected_code_after_briefing' : 'no_matching_package',
         briefingId: args.scriptBriefingId || null, context: briefing.context });

@@ -39,6 +39,9 @@ def resolve_domain(data):
             pass
         else:
             return "高级版"
+        host = (target.hostname or "").lower()
+        if not tag and (host == "yonyoucloud.com" or host.endswith(".yonyoucloud.com")):
+            return SHARED_EDITION
     goal = str(data.get("goal") or "").lower()
     tool = data.get("business_tool")
     path = data.get("document_path") or []

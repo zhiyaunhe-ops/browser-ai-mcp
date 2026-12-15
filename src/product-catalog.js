@@ -1,11 +1,11 @@
 'use strict';
 
-const { productEdition } = require('./product-edition');
+const { DEFAULT_EDITION, productEdition, isAdvancedEdition } = require('./product-edition');
 
 const { z } = require('zod');
 const { zodToJsonSchema } = require('zod-to-json-schema');
 
-const groups = {
+const yonbuilderGroups = {
   config_sync: ['snapshot', 'preview', 'apply'],
   metadata: ['yonbuilder_app_list', 'yonbuilder_app_get', 'yonbuilder_bizobj_list', 'yonbuilder_page_list'],
   designer: ['yonbuilder_designer_action', 'yonbuilder_design_knowledge'],
@@ -14,16 +14,62 @@ const groups = {
   rule: ['yonbuilder_interaction_rule'],
   cli: ['yonbuilder_cli']
 };
-const yonbuilderEditions = new Set(['YonBuilder', '超级版和旗舰版']);
+const advancedGroups = {
+  ncc_core: ['ncc_search_node', 'ncc_open', 'ncc_ajax', 'ncc_inspect'],
+  ncc_opening: ['ncc_gl_opening_totals', 'ncc_fa_cards_summary', 'ncc_arap_opening_summary']
+};
+const groups = { ...yonbuilderGroups, ...advancedGroups };
+const yonbuilderEditions = new Set(['YonBuilder', DEFAULT_EDITION]);
 
 const supportsYonbuilder = edition => yonbuilderEditions.has(productEdition(edition));
 
+function effectiveEdition(domainTag) {
+  if (typeof domainTag !== 'string' || !domainTag.trim()) {
+    return { edition: DEFAULT_EDITION, defaulted: true };
+  }
+  return { edition: productEdition(domainTag), defaulted: false };
+}
+
+function actionsForEdition(edition) {
+  if (isAdvancedEdition(edition)) return Object.keys(advancedGroups);
+  if (supportsYonbuilder(edition)) return Object.keys(yonbuilderGroups);
+  return [];
+}
+
+function editionRoute(run) {
+  const { edition, defaulted } = effectiveEdition(run?.domain_tag);
+  const productToolActions = actionsForEdition(edition);
+  if (isAdvancedEdition(edition)) {
+    return {
+      edition,
+      productToolActions,
+      next: '高级版优先调用 product_tools(action:"ncc_core"|"ncc_opening") 免菜单打开节点、直调 .do 接口、结构化读页与期初回读，不要手写菜单点按或 DOM 盲查。'
+    };
+  }
+  if (supportsYonbuilder(edition)) {
+    return {
+      edition,
+      ...(defaulted ? { defaulted: true } : {}),
+      productToolActions,
+      next: defaulted
+        ? '未显式传入 domain_tag，product_tools 默认按主力版本「超级版和旗舰版」路由；若目标为高级版/NC Cloud，请在 run_begin 开头显式传入 domain_tag:"高级版"。'
+        : '按业务动作调用 product_tools(action:"config_sync"|"fields"|...) 或匹配 script_find 流程。'
+    };
+  }
+  return { edition, productToolActions: [], next: 'script_find' };
+}
+
 function catalogLookup(run) {
   const intent = run.scriptContext?.intent || run.goal;
-  if (run.criteria.length || !supportsYonbuilder(run.domain_tag)) return;
+  if (run.criteria.length) return;
   const onlyLookup = /(?:只|仅).{0,12}(?:查|列|看|发现).{0,48}(?:入口|目录|操作|参数)/.test(intent);
   const listRequest = /^(?:列出|列举)[^。；]*(?:入口|目录|入口名称|所需参数)[。？]?$/.test(intent);
   if (!onlyLookup && !listRequest) return;
+  if (isAdvancedEdition(run.domain_tag)) {
+    const action = /期初|应付|应收|总账|固定资产/.test(intent) ? 'ncc_opening' : 'ncc_core';
+    return { tool: 'product_tools', arguments: { runId: run.runId, action } };
+  }
+  if (!supportsYonbuilder(run.domain_tag)) return;
   let action;
   if (/(?:字段.{0,16}(?:必填|预演|修改|读取)|(?:读取|查看|预演|修改).{0,6}字段)/.test(intent)) action = 'fields';
   else if (/设计器|原生动作/.test(intent)) action = 'designer';
@@ -33,14 +79,32 @@ function catalogLookup(run) {
 function productCatalog(register, service, toolset) {
   const operations = new Map();
   require('./config-sync').registerSync(operations, service, readProductTools);
-  register('product_tools', '按当前 run 的产品版本和业务动作查询操作。首次只传 runId、action 获取参数，再带 operation 和 args 调用。业务流程用 script_find 按意图匹配。', {
-    runId: z.string().min(1), action: z.enum(Object.keys(groups)),
+  require('./ncc-core').registerNccCore(operations, service);
+  register('product_tools', '按当前 run 的 domain_tag（产品版本）和业务动作路由快车道操作。旗舰版/超级版（默认）提供 config_sync/fields/metadata/designer/page/rule/cli；高级版（NC Cloud）提供 ncc_core（免菜单开节点、直调加密 .do、结构化读页）与 ncc_opening（总账/固资/ARAP 零选择器期初回读）。首次可仅传 runId 浏览可用 action，或传 runId+action 获取参数契约，再带 operation 和 args 调用。', {
+    runId: z.string().min(1), action: z.enum(Object.keys(groups)).optional(),
     operation: z.string().optional(), args: z.record(z.unknown()).optional()
   }, readProductTools);
   async function readProductTools({ runId, action, operation, args }) {
     const run = service.run(runId);
-    const edition = run.domain_tag;
-    const names = supportsYonbuilder(edition) ? groups[action] : [];
+    const { edition, defaulted } = effectiveEdition(run.domain_tag);
+    const availableActions = actionsForEdition(edition);
+    const editionNotice = defaulted
+      ? { defaultedEdition: true, editionHint: '当前 run 未显式传 domain_tag，已按默认主力版本「超级版和旗舰版」路由；如为高级版/NC Cloud，请在 run_begin 开头显式传 domain_tag:"高级版"。' }
+      : {};
+    if (!action && operation === undefined && args === undefined) {
+      return {
+        edition: run.domain_tag ?? edition,
+        ...editionNotice,
+        actions: availableActions,
+        next: availableActions.length
+          ? `调用 product_tools({runId:${JSON.stringify(runId)},action:${JSON.stringify(availableActions[0])}}) 查看参数契约。`
+          : 'script_find'
+      };
+    }
+    if (!action) {
+      throw Object.assign(new Error('action is required when calling an operation.'), { code: 'INVALID_ARGUMENT' });
+    }
+    const names = availableActions.includes(action) ? groups[action] : [];
     if (operation === undefined && args === undefined) {
       const entries = names.map(name => {
         const { description, schema } = operations.get(name);
@@ -53,12 +117,14 @@ function productCatalog(register, service, toolset) {
           `${operation}：${inputSchema.required?.length ? '必填 ' + inputSchema.required.join('、') : '无固定必填项'}`);
         lookupResult = { example,
           ...(action === 'designer' ? { scope: '离线 operation 契约', pageActions: '未观察页面。此目录没有页面已注册的 ai.* 名称及参数；仅已打开且获授权的页面才能枚举。' } : {}),
+          ...(action === 'ncc_core' ? { guidance: '高级版通用底座：优先 ncc_search_node / ncc_open 免菜单直达节点，ncc_ajax 走同源加密 .do 接口，ncc_inspect 一次读完页面按钮/表格/弹窗。单次调用内联等待终态，无需循环 run_get。' } : {}),
+          ...(action === 'ncc_opening' ? { guidance: '高级版期初零选择器回读：总账期初走 getInit.do，固资卡片走 querylist.do，AR/AP/期初付款单自动打开节点并解析表头、总条数与合计行。返回的 observationId 可直接用于 run_finish 验收。' } : {}),
           catalogAnswer: [`只查目录的调用：${example}。此调用只传 runId 和 action，不传 operation 或 args。`, ...parameters].join('\n'),
           next: '只查入口且已找到所需操作时，直接答复。示例引用目录调用；inputSchema 描述的是具体 operation 的参数。' +
             (action === 'fields' ? '用户只问入口和必填项时引用 catalogAnswer 即可。不推断枚举的业务含义或参数值。' : '') };
       }
-      return { edition, ...lookupResult, operations: entries,
-        ...(!names.length ? { next: 'script_find' } : {}) };
+      return { edition: run.domain_tag ?? edition, ...editionNotice, ...lookupResult, operations: entries,
+        ...(!names.length ? { ...(availableActions.length ? { availableActions } : {}), next: availableActions.length ? 'product_tools' : 'script_find' } : {}) };
     }
     if (!names.includes(operation) || args?.runId !== undefined && args.runId !== runId) {
       throw Object.assign(new Error('Operation outside the selected run, edition or action.'), { code: 'INVALID_ARGUMENT' });
@@ -74,4 +140,4 @@ function productCatalog(register, service, toolset) {
   } };
 }
 
-module.exports = { productCatalog, catalogLookup, supportsYonbuilder };
+module.exports = { productCatalog, catalogLookup, editionRoute, supportsYonbuilder, actionsForEdition };

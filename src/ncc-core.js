@@ -1,0 +1,178 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { pathToFileURL } = require('node:url');
+const { z } = require('zod');
+
+const nccScriptPath = path.join(__dirname, '..', 'scripts', 'ncc-core.mjs');
+
+// Guard obvious mutating NC Cloud endpoints when caller declares mode: "read".
+const WRITE_ENDPOINT_RE = /(?:save|delete|remove|insert|update|create|commit|approve|unapprove|unassign|batchassign|import|submit|cancel|disable|enable)\w*\.do$/i;
+
+function nccModuleUrl() {
+  const hash = createHash('sha256').update(fs.readFileSync(nccScriptPath)).digest('hex').slice(0, 16);
+  return `${pathToFileURL(nccScriptPath).href}?revision=${hash}`;
+}
+
+async function runNccOperation(service, { runId, requestId, pageLabel, timeoutMs = 30000 }, businessTool, fnName, purpose, input) {
+  const run = service.run(runId);
+  const code = `const ncc = await import(${JSON.stringify(nccModuleUrl())});\nreturn await ncc.${fnName}(page, input);`;
+  let execution = await service.browserRun({
+    runId,
+    requestId,
+    pageLabel,
+    purpose,
+    businessTool,
+    domain_tag: run.domain_tag,
+    args: { ...input, runUrl: run.url },
+    timeoutMs,
+    code
+  });
+  // Inline-wait so the agent receives the final structured result in one tool call
+  // without polling run_get in a loop.
+  const deadline = Date.now() + timeoutMs + 2000;
+  while (execution && ['queued', 'running'].includes(execution.state) && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const snapshot = await service.get({ runId, executionId: execution.executionId, limit: 1 });
+    execution = snapshot.executions[0] || execution;
+  }
+  return {
+    executionId: execution.executionId,
+    state: execution.state,
+    ...(execution.observationId ? { observationId: execution.observationId } : {}),
+    ...(execution.state === 'succeeded' ? { result: execution.result } : { error: execution.error }),
+    ...(execution.recovery ? { recovery: execution.recovery } : {})
+  };
+}
+
+function registerNccCore(operations, service) {
+  const text = z.string().trim().min(1);
+  const base = {
+    runId: text,
+    requestId: text,
+    pageLabel: text.optional(),
+    timeoutMs: z.number().int().min(1000).max(120000).optional()
+  };
+
+  function add(name, description, shape, method) {
+    operations.set(name, { description, schema: z.object(shape).strict(), method });
+  }
+
+  add('ncc_search_node',
+    '高级版免点菜单搜索工作台节点（直调 searchmenuitem.do），返回匹配的 appcode、pagecode 和节点名。',
+    {
+      ...base,
+      keyword: text,
+      limit: z.number().int().min(1).max(50).optional(),
+      target: z.enum(['auto', 'frame', 'top']).optional()
+    },
+    ({ runId, requestId, pageLabel, timeoutMs, ...input }) =>
+      runNccOperation(service, { runId, requestId, pageLabel, timeoutMs }, 'ncc_search_node', 'searchNode', 'observe', input));
+
+  add('ncc_open',
+    '高级版免菜单直达节点：调 openapp2.do 注册 sessionStorage.NCCAPPURL 并切 hash，等待 #mainiframe 与 nc-lightapp-front.ajax 就绪。传 appcode（可配 pagecode）或唯一 keyword。',
+    {
+      ...base,
+      appcode: text.optional(),
+      pagecode: text.optional(),
+      keyword: text.optional(),
+      relPath: text.optional(),
+      marker: text.optional(),
+      requireAjax: z.boolean().optional()
+    },
+    ({ runId, requestId, pageLabel, timeoutMs, ...input }) => {
+      if (!input.appcode && !input.keyword) {
+        throw Object.assign(new Error('Either appcode or keyword is required for ncc_open.'), { code: 'INVALID_ARGUMENT' });
+      }
+      return runNccOperation(service, { runId, requestId, pageLabel, timeoutMs }, 'ncc_open', 'openNode', 'observe', input);
+    });
+
+  add('ncc_ajax',
+    '高级版加密接口直通车：通过页面同源 nc-lightapp-front.ajax 调用 /nccloud/.../*.do（自动处理加密与认证）。默认 mode:"read"（observe，返回 observationId）；写操作必须传 mode:"write"（execute）。',
+    {
+      ...base,
+      url: z.string().regex(/^\/nccloud\/[\w./-]+\.do$/, 'url must be a same-origin /nccloud/.../*.do path'),
+      data: z.record(z.unknown()).optional(),
+      mode: z.enum(['read', 'write']).default('read'),
+      method: z.enum(['POST', 'GET']).default('POST'),
+      target: z.enum(['auto', 'frame', 'top']).default('auto'),
+      sysAppcode: text.optional(),
+      pick: z.array(text).max(30).optional(),
+      maxChars: z.number().int().min(500).max(32000).optional()
+    },
+    ({ runId, requestId, pageLabel, timeoutMs, mode, ...input }) => {
+      if (mode === 'read' && WRITE_ENDPOINT_RE.test(input.url)) {
+        throw Object.assign(
+          new Error(`Mutating NC Cloud endpoint ${input.url} requires mode: "write".`),
+          { code: 'INVALID_ARGUMENT' }
+        );
+      }
+      const purpose = mode === 'write' ? 'execute' : 'observe';
+      return runNccOperation(service, { runId, requestId, pageLabel, timeoutMs }, 'ncc_ajax', 'callAjax', purpose, input);
+    });
+
+  add('ncc_inspect',
+    '高级版结构化读页（替代盲查 DOM 和截图）：一次返回当前 nodeKey、iframe 路径、ajax 状态、可见按钮、查询区条件、表格表头/总条数/合计行/样本行、弹窗与提示。',
+    {
+      ...base,
+      maxRows: z.number().int().min(1).max(50).optional(),
+      maxButtons: z.number().int().min(1).max(80).optional(),
+      frameSelector: text.optional()
+    },
+    ({ runId, requestId, pageLabel, timeoutMs, ...input }) =>
+      runNccOperation(service, { runId, requestId, pageLabel, timeoutMs }, 'ncc_inspect', 'inspectPage', 'observe', input));
+
+  add('ncc_gl_opening_totals',
+    '高级版总账期初零选择器回读：自动打开总账期初并直调 /nccloud/gl/voucher/getInit.do，按末级科目精确到分汇总借贷累计与差额。',
+    {
+      ...base,
+      bookId: text,
+      year: z.union([z.string().regex(/^\d{4}$/), z.number().int().min(1900).max(2999)]),
+      period: z.union([z.string().regex(/^(?:0?[1-9]|1[0-2])$/), z.number().int().min(1).max(12)]),
+      currencyId: text,
+      expectedDifference: z.union([z.number(), z.string()]).optional(),
+      includeStopped: z.boolean().optional(),
+      autoOpen: z.boolean().optional()
+    },
+    ({ runId, requestId, pageLabel, timeoutMs, ...input }) =>
+      runNccOperation(service, { runId, requestId, pageLabel, timeoutMs }, 'ncc_gl_opening_totals', 'glOpeningTotals', 'observe', input));
+
+  add('ncc_fa_cards_summary',
+    '高级版固定资产卡片零选择器回读：分页直调 /nccloud/fa/facard/querylist.do（自动避开 billtype 陷阱），精确汇总原值、累计折旧、净值与唯一编码数。',
+    {
+      ...base,
+      pkOrg: text,
+      pkAccbook: text.optional(),
+      pagecode: text.optional(),
+      appcode: text.optional(),
+      oid: text.optional(),
+      templateId: text.optional(),
+      pageSize: z.number().int().min(1).max(1000).optional(),
+      maxPages: z.number().int().min(1).max(20).optional(),
+      expectedCount: z.number().int().nonnegative().optional(),
+      expectedOriginSum: z.union([z.number(), z.string()]).optional(),
+      autoOpen: z.boolean().optional()
+    },
+    ({ runId, requestId, pageLabel, timeoutMs, ...input }) =>
+      runNccOperation(service, { runId, requestId, pageLabel, timeoutMs }, 'ncc_fa_cards_summary', 'faCardsSummary', 'observe', input));
+
+  add('ncc_arap_opening_summary',
+    '高级版 AR/AP/期初付款单零选择器回读：自动免菜单打开对应期初列表节点，校验模块路径与可选组织条件，直接解析总条数、表头、合计行与样本行。',
+    {
+      ...base,
+      side: z.enum(['ap', 'ar', 'pay']),
+      appcode: text.optional(),
+      pagecode: text.optional(),
+      autoOpen: z.boolean().optional(),
+      expectedOrg: text.optional(),
+      expectedCount: z.number().int().nonnegative().optional(),
+      expectedLocalSum: z.union([z.number(), z.string()]).optional(),
+      maxSampleRows: z.number().int().min(1).max(30).optional()
+    },
+    ({ runId, requestId, pageLabel, timeoutMs, ...input }) =>
+      runNccOperation(service, { runId, requestId, pageLabel, timeoutMs }, 'ncc_arap_opening_summary', 'arapOpeningSummary', 'observe', input));
+}
+
+module.exports = { registerNccCore, WRITE_ENDPOINT_RE };
