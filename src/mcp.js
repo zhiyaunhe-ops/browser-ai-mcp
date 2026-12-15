@@ -8,14 +8,14 @@ const { partialHandoff } = require('./partial-handoff');
 const { createService } = require('./service');
 const { registerEvaluationTools, reviewMemorySchema, sessionSource } = require('./review');
 const { link: improvementLink } = require('./review/improvements');
-const { productCatalog, catalogLookup, supportsYonbuilder } = require('./product-catalog');
+const { productCatalog, catalogLookup, editionRoute, supportsYonbuilder } = require('./product-catalog');
 const { designerAction } = require('./designer-action');
 const { designKnowledge } = require('./design-knowledge');
 const { interactionRule } = require('./interaction-rule');
 const packageInfo = require('../package.json');
 
 const text = z.string().min(1);
-const domainTag = text.optional().describe('Product edition for reusable knowledge. Use the same exact domain_tag across environments.');
+const domainTag = text.optional().describe('【第一步先选】产品版本标签，同一 run 默认服务单一版本：旗舰版/超级版填 "超级版和旗舰版"（主力默认），高级版/NC Cloud/IP 主机填 "高级版"，YonBuilder 离线开发填 "YonBuilder"。');
 const idempotent = { runId: text, requestId: text };
 const pagination = { cursor: z.number().int().nonnegative().optional(), limit: z.number().int().min(1).max(500).optional() };
 const browserContext = z.object({
@@ -26,7 +26,7 @@ const criterion = z.object({ id: text, path: z.string(), equals: z.unknown() });
 function createMcpServer(service = createService(), toolset = 'execution') {
   const instructions = {
     all: 'Browser AI provides YonBuilder queries, durable browser runs and evidence review.',
-    execution: 'Start a run with its product edition, match scripts by business intent and use product_tools for task-specific operations.',
+    execution: 'First choose domain_tag at run_begin (default primary edition: "超级版和旗舰版"; use "高级版" for NC Cloud/IP environments). Then use product_tools for edition fast paths or script_find for reusable procedures.',
     review: 'Review browser run evidence, submit assessments and track improvements.'
   };
   if (!Object.hasOwn(instructions, toolset)) throw new Error('Expected --tools all, execution or review.');
@@ -86,12 +86,14 @@ function createMcpServer(service = createService(), toolset = 'execution') {
     code: `return await page.evaluate(${designerAction.toString()}, input);`
   }));
 
-  register('run_begin', '登记唯一 requestId、目标 goal、url、验收 criteria 和已知 domain_tag。只查入口用 criteria: []，在 goal 保留“只查入口”；如返回 catalogLookup，按它查一次目录。复核已有 run 不要重新登记。', {
+  register('run_begin', '【第一步先选 domain_tag】登记产品版本 domain_tag（旗舰版/超级版填 "超级版和旗舰版"，高级版/NC Cloud/IP 环境填 "高级版"，YonBuilder 填 "YonBuilder"）、唯一 requestId、目标 goal、url 与验收 criteria。未识别且未填版本时 product_tools 不会开放配置操作。只查入口用 criteria: []，在 goal 保留“只查入口”；如返回 catalogLookup，按它查一次目录。返回中的 editionRoute 会给出本版本可直接使用的 product_tools 快车道。复核已有 run 不要重新登记。', {
+    domain_tag: domainTag,
+    requestId: text, goal: text, url: z.string().url(), criteria: z.array(criterion).max(30),
+    context: browserContext.optional(), recipeIds: z.array(text).optional(),
     catalog: z.literal('fields').optional().describe('只读：登记时同时返回完整字段目录。'),
     designQuery: z.string().trim().min(1).optional().describe('只读：登记时同时返回带出处的设计资料。'),
-    requestId: text, goal: text, url: z.string().url(), context: browserContext.optional(), criteria: z.array(criterion).max(30), recipeIds: z.array(text).optional(),
     continueFromRunId: text.optional().describe('YonCode only. Explicitly continue a previous run on its still-retained Ego space in the same application.'),
-    domain_tag: domainTag, improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
+    improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
   }, async ({ catalog: group, designQuery, ...args }) => {
     if ((group || designQuery) && (args.criteria.length || (group && designQuery))) {
       throw Object.assign(new Error('Choose one read-only lookup with criteria: [].'), { code: 'INVALID_ARGUMENT' });
@@ -104,9 +106,10 @@ function createMcpServer(service = createService(), toolset = 'execution') {
         await catalog.read({ runId: run.runId, action: 'designer', operation: 'yonbuilder_design_knowledge', args: { query: designQuery } });
       return { runId: run.runId, edition, lookupResult };
     }
+    const route = editionRoute(run);
     const lookup = catalogLookup(run);
-    if (!lookup) return run;
-    return { catalogLookup: lookup, ...run, scriptCache: { ...run.scriptCache, productDiscovery: lookup } };
+    if (!lookup) return { ...run, editionRoute: route };
+    return { catalogLookup: lookup, editionRoute: route, ...run, scriptCache: { ...run.scriptCache, productDiscovery: lookup } };
   });
   catalog.add('yonbuilder_interaction_rule', 'Read a rule, capture one successful unchanged save in page memory, rename with readback, or release the capture. Use the same designer document for all rounds.', {
     ...idempotent, pageLabel: text.optional(), operation: z.enum(['read', 'capture', 'rename', 'release']),

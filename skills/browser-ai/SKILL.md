@@ -1,15 +1,28 @@
 ---
 name: browser-ai
-description: 按用友产品版本和业务域查找流程或工具，执行页面任务并回读验收结果。
+description: 启动 MCP 时先按 domain_tag 锁定用友产品版本，再走对应版本的 product_tools 快车道或可复用流程，执行页面任务并回读验收结果。
 ---
 
 # Browser AI
 
-## 按产品版本和业务域找工具
+## 第一步：启动 MCP 时先选 `domain_tag`（禁止放到最后）
 
-1. **确定版本。** 在 `run_begin` 登记目标 URL，已确认版本就填标准 `domain_tag`，例如 `高级版`。未指定版本时，`/nccloud` 环境或 IP 主机归高级版；超级版和旗舰版共用一个分类。项目名和环境名不要拼入版本标签。
-2. **用业务域、对象和动作找流程。** 把三者写进 `goal`，例如「供应商管理：查看供应商-集团的导入入口」或「费用管理：核对报销单表头金额」。先看 `run_begin.scriptCache.matches`。任务中途换域或换动作，在同一 run 用 `script_find`，将本步业务意图填入 `intent`。只查目录时可传 `criteria: []`；实际执行业务时登记独立验收条件。
-3. **按动作找工具。** `product_tools` 的 `operations` 为空，只表示这一版没有对应的 YonBuilder 操作。单据业务先看 `script_find` 的命中和 `availableProcedures`；例如查应收或应付期初单据用高级版流程的 `arapOpening`，不走总账期初。确需 YonBuilder 操作时，在 `product_tools` 按动作选 `fields`、`metadata`、`page`、`rule` 或 `cli`，并按命中操作的参数结构调用。
+调用 `run_begin` 时，**先把 `domain_tag` 选好放在最前面**。单次任务默认只服务一个版本（除非明确是跨版本对比）；确定 `domain_tag` 后，`product_tools` 和 `script_find` 会直接锁定该版本的快车道：
+
+| 场景 | `domain_tag` 填写值 | 自动识别规则 | 快车道加载方式 |
+| --- | --- | --- | --- |
+| **旗舰版 / 超级版（默认主力）** | `超级版和旗舰版` | 网址主机含 `yonyoucloud`（不含 `/nccloud`）自动归入 | 确认版本后注入旗舰版 `product_tools`（`config_sync`、`fields`、`metadata`、`designer`、`page`、`rule`、`cli`）与旗舰版流程/记忆 |
+| **高级版 / NC Cloud** | `高级版` | IP 主机或 `/nccloud` 路径自动归入 | 确认版本后按需弹出高级版 `product_tools` 与高级版流程/记忆（详见[高级版快车道](../../ncc-fastpath.md)） |
+| **YonBuilder 离线开发** | `YonBuilder` | 显式传入 | 确认版本后注入 YonBuilder 工具目录 |
+
+项目名和环境名（如 UAT、生产、组织编码）不要拼入 `domain_tag`。未识别且未显式传入 `domain_tag` 时，`product_tools` 保持关闭并要求先确认版本，不注入另一版本的工具契约、流程简报和历史经验。
+
+## 第二步：按 `editionRoute` 走本版本快车道与业务流程
+
+1. **先看 `run_begin` 返回的 `editionRoute` 和 `scriptCache.matches`。** 优先调用 `editionRoute.productToolActions` 对应的 `product_tools` 快车道或已命中流程，不要一上来手写裸 DOM 点按和截图试错。
+2. **旗舰版 / 超级版：** 批量配置优先用 [配置快车道](../../config-sync.md)（`product_tools(action:"config_sync")`），其余按动作选 `fields`、`metadata`、`designer`、`page`、`rule` 或 `cli`。
+3. **高级版（NC Cloud）：** 选定 `domain_tag: "高级版"` 后，按 `run_begin.editionRoute` 弹出的高级版分组调用 `product_tools`，需要详细契约时再读 [高级版快车道](../../ncc-fastpath.md)。
+4. **用业务域、对象和动作匹配流程。** 把三者写进 `goal`，例如「供应商管理：查看供应商-集团的导入入口」或「费用管理：核对报销单表头金额」。任务中途换域或换动作，在同一 run 用 `script_find`，将本步业务意图填入 `intent`。只查目录时传 `criteria: []`；实际执行业务时登记独立验收条件。
 
 只问入口时引用目录的操作名、必填参数和示例，不调用具体操作。只查已有验收时，用已有 runId 调用 `run_get(view:"status")` 取回观察与最终引用；不传 view 仍返回完整历史。查询设计资料可用 designer 组的 `yonbuilder_design_knowledge`，引用命中项的版本和文档 ID。离线目录不能证明当前页面已注册哪些动作。
 

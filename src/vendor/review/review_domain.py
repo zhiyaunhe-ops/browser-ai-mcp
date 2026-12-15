@@ -39,6 +39,11 @@ def resolve_domain(data):
             pass
         else:
             return "高级版"
+        host = (target.hostname or "").lower()
+        # Only auto-classify fresh untagged runs; never overwrite historical runs
+        # (classifyLegacyRuns passes previous_tag) or explicit custom domain tags.
+        if "previous_tag" not in data and not label and "yonyoucloud" in host:
+            return SHARED_EDITION
     goal = str(data.get("goal") or "").lower()
     tool = data.get("business_tool")
     path = data.get("document_path") or []
