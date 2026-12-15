@@ -307,12 +307,14 @@ test('MCP routes domain_tag first, defaults flagship, unlocks ncc_core/ncc_openi
   const client = await withClient(t, service, dataDir);
   const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent.data;
 
-  // 1. domain_tag is listed first in run_begin schema
+  // 1. domain_tag is listed first in run_begin schema AND tools/list stays free of 高级版 tool details until selected
   const tools = (await client.listTools()).tools;
   const runBeginTool = tools.find(tool => tool.name === 'run_begin');
   assert.equal(Object.keys(runBeginTool.inputSchema.properties)[0], 'domain_tag');
+  const listedJson = JSON.stringify(tools);
+  assert.doesNotMatch(listedJson, /ncc_core|ncc_opening|ncc_open|ncc_ajax|openapp2|nc-lightapp-front/);
 
-  // 2. *.yonyoucloud.com auto-resolves to default flagship edition
+  // 2. *.yonyoucloud.com auto-resolves to default flagship edition with zero 高级版 leakage
   const cloudRun = await call('run_begin', {
     requestId: 'cloud-1',
     goal: '核对报销单字段',
@@ -321,6 +323,7 @@ test('MCP routes domain_tag first, defaults flagship, unlocks ncc_core/ncc_openi
   });
   assert.equal(cloudRun.domain_tag, '超级版和旗舰版');
   assert.ok(cloudRun.editionRoute.productToolActions.includes('config_sync'));
+  assert.doesNotMatch(JSON.stringify(cloudRun), /ncc_core|ncc_opening|premium-readbacks|ncc-fastpath/);
 
   // 3. Generic untagged run defaults product_tools to flagship with notice
   const untaggedRun = await call('run_begin', {
@@ -357,6 +360,8 @@ test('MCP routes domain_tag first, defaults flagship, unlocks ncc_core/ncc_openi
   });
   assert.equal(advRun.domain_tag, '高级版');
   assert.deepEqual(advRun.editionRoute.productToolActions, ['ncc_core', 'ncc_opening']);
+  assert.deepEqual(advRun.editionRoute.operations.ncc_core, ['ncc_search_node', 'ncc_open', 'ncc_ajax', 'ncc_inspect']);
+  assert.equal(advRun.editionRoute.guide, 'ncc-fastpath.md');
   assert.ok(advRun.scriptCache.matches.some(m => m.id === 'premium-readbacks'));
 
   const coreCatalog = await call('product_tools', { runId: advRun.runId, action: 'ncc_core' });

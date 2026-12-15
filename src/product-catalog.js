@@ -43,7 +43,9 @@ function editionRoute(run) {
     return {
       edition,
       productToolActions,
-      next: '高级版优先调用 product_tools(action:"ncc_core"|"ncc_opening") 免菜单打开节点、直调 .do 接口、结构化读页与期初回读，不要手写菜单点按或 DOM 盲查。'
+      operations: { ...advancedGroups },
+      guide: 'ncc-fastpath.md',
+      next: '已锁定高级版（NC Cloud）：优先调用 product_tools(action:"ncc_core"|"ncc_opening") 免菜单直达节点、直调同源加密 .do 接口、结构化读页与零选择器期初回读；写接口须在 ncc_ajax 传 mode:"write"。'
     };
   }
   if (supportsYonbuilder(edition)) {
@@ -52,7 +54,7 @@ function editionRoute(run) {
       ...(defaulted ? { defaulted: true } : {}),
       productToolActions,
       next: defaulted
-        ? '未显式传入 domain_tag，product_tools 默认按主力版本「超级版和旗舰版」路由；若目标为高级版/NC Cloud，请在 run_begin 开头显式传入 domain_tag:"高级版"。'
+        ? '未显式传入 domain_tag，product_tools 默认按主力版本「超级版和旗舰版」路由；其他版本请在 run_begin 开头显式传入 domain_tag。'
         : '按业务动作调用 product_tools(action:"config_sync"|"fields"|...) 或匹配 script_find 流程。'
     };
   }
@@ -80,8 +82,9 @@ function productCatalog(register, service, toolset) {
   const operations = new Map();
   require('./config-sync').registerSync(operations, service, readProductTools);
   require('./ncc-core').registerNccCore(operations, service);
-  register('product_tools', '按当前 run 的 domain_tag（产品版本）和业务动作路由快车道操作。旗舰版/超级版（默认）提供 config_sync/fields/metadata/designer/page/rule/cli；高级版（NC Cloud）提供 ncc_core（免菜单开节点、直调加密 .do、结构化读页）与 ncc_opening（总账/固资/ARAP 零选择器期初回读）。首次可仅传 runId 浏览可用 action，或传 runId+action 获取参数契约，再带 operation 和 args 调用。', {
-    runId: z.string().min(1), action: z.enum(Object.keys(groups)).optional(),
+  register('product_tools', '按当前 run 的 domain_tag 路由本版本专属快车道操作（仅注入当前选定版本的工具与契约）。首次可仅传 runId 浏览可用 action，或传 runId+action 获取参数契约，再带 operation 和 args 调用。', {
+    runId: z.string().min(1),
+    action: z.string().min(1).optional().describe('当前版本可用的 action 分组，见 run_begin.editionRoute 或 product_tools({runId})。'),
     operation: z.string().optional(), args: z.record(z.unknown()).optional()
   }, readProductTools);
   async function readProductTools({ runId, action, operation, args }) {
@@ -89,7 +92,7 @@ function productCatalog(register, service, toolset) {
     const { edition, defaulted } = effectiveEdition(run.domain_tag);
     const availableActions = actionsForEdition(edition);
     const editionNotice = defaulted
-      ? { defaultedEdition: true, editionHint: '当前 run 未显式传 domain_tag，已按默认主力版本「超级版和旗舰版」路由；如为高级版/NC Cloud，请在 run_begin 开头显式传 domain_tag:"高级版"。' }
+      ? { defaultedEdition: true, editionHint: '当前 run 未显式传 domain_tag，已按默认主力版本「超级版和旗舰版」路由；其他版本请在 run_begin 开头显式传 domain_tag。' }
       : {};
     if (!action && operation === undefined && args === undefined) {
       return {
@@ -101,8 +104,8 @@ function productCatalog(register, service, toolset) {
           : 'script_find'
       };
     }
-    if (!action) {
-      throw Object.assign(new Error('action is required when calling an operation.'), { code: 'INVALID_ARGUMENT' });
+    if (!action || !Object.hasOwn(groups, action)) {
+      throw Object.assign(new Error(`Unknown or missing action${availableActions.length ? '; available for this edition: ' + availableActions.join(', ') : ''}.`), { code: 'INVALID_ARGUMENT' });
     }
     const names = availableActions.includes(action) ? groups[action] : [];
     if (operation === undefined && args === undefined) {
