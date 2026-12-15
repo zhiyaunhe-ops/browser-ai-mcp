@@ -16,7 +16,7 @@ function validateDesignerUrl(designerUrl) {
   }
 }
 
-async function updateTemplateField(service, input) {
+async function updateTemplateField(service, input, guard) {
   const { requestId, templateId, templateName, transactionType, field, changes, designerUrl: directUrl } = input;
   const { documentName, documentPath, pageType, fieldScope, detailEntity, fieldId, fieldNid } = input;
   const selection = { documentName, documentPath, pageType, fieldScope: fieldScope ?? (detailEntity ? 'detail' : undefined),
@@ -96,6 +96,16 @@ async function updateTemplateField(service, input) {
     if (identity.status) {
       await finish('cancelled', identity.status);
       return { ...runScope, ...identity };
+    }
+    if (guard) {
+      const same = identity.templateId === templateId && identity.fieldId === fieldId &&
+        identity.fieldScope === fieldScope && identity.field === field &&
+        require('node:util').isDeepStrictEqual(before, guard.before);
+      if (guard.preview || !same) {
+        await finish('cancelled', 'Configuration inspection only');
+        if (!same && !guard.preview) throw new Error('UDF identity or value changed');
+        return { ...runScope, before, expected: desired, inspected: true, same, matches };
+      }
     }
     const target = { ...identity, designerUrl, desired, fieldNid };
     let write;
