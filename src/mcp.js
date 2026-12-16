@@ -26,7 +26,7 @@ const criterion = z.object({ id: text, path: z.string(), equals: z.unknown() });
 function createMcpServer(service = createService(), toolset = 'execution') {
   const instructions = {
     all: 'Browser AI provides YonBuilder queries, durable browser runs and evidence review.',
-    execution: 'First choose domain_tag at run_begin (default primary edition: "超级版和旗舰版"; use "高级版" for NC Cloud/IP environments). Then use product_tools for edition fast paths or script_find for reusable procedures.',
+    execution: 'First choose domain_tag at run_begin (default primary edition: "超级版和旗舰版"; use "高级版" for NC Cloud/IP environments). Then follow run_begin.editionRoute to use product_tools fast paths (including local baselines, targeted snapshots and guarded preview/apply) or script_find before raw DOM loops.',
     review: 'Review browser run evidence, submit assessments and track improvements.'
   };
   if (!Object.hasOwn(instructions, toolset)) throw new Error('Expected --tools all, execution or review.');

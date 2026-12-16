@@ -8,8 +8,31 @@ export const OPENING_NODES = {
   fa: { appcode: '201201504A', pagecode: '201201504A_list_1', modulePath: '/nccloud/resources/fa/' },
   ap: { appcode: '20080PBM402', pagecode: '20080PBM_LIST', modulePath: '/nccloud/resources/arap/payablebill/' },
   ar: { appcode: '20060RBM402', pagecode: '20060RBM_LIST', modulePath: '/nccloud/resources/arap/receivablebill/' },
-  pay: { appcode: '20080EBM404', pagecode: '20080EBM_LIST', modulePath: '/nccloud/resources/arap/paybill/' }
+  pay: { appcode: '20080EBM404', pagecode: '20080EBM_LIST', modulePath: '/nccloud/resources/arap/paybill/' },
+  rec: { appcode: '20060GBM402', pagecode: '20060GBM_LIST', modulePath: '/nccloud/resources/arap/gatheringbill/' }
 };
+
+export const COMMON_NODES = [
+  { appcode: '20020401', pagecode: '20020401PAGE', aliases: ['总账期初', '期初余额', 'GL Opening Balance', 'Opening Balance'] },
+  { appcode: '201201504A', pagecode: '201201504A_list_1', aliases: ['固定资产卡片', 'FA Card', 'Asset Card'] },
+  { appcode: '20080PBM402', pagecode: '20080PBM_LIST', aliases: ['期初应付单', '应付期初', 'Opening Payable'] },
+  { appcode: '20060RBM402', pagecode: '20060RBM_LIST', aliases: ['期初应收单', '应收期初', 'Opening Receivable'] },
+  { appcode: '20080EBM404', pagecode: '20080EBM_LIST', aliases: ['期初付款单', 'Opening Payment'] },
+  { appcode: '20060GBM402', pagecode: '20060GBM_LIST', aliases: ['期初收款单', 'Opening Receipt', 'Opening Collection'] },
+  { appcode: '10140ACCO', pagecode: '10140ACCO_main', aliases: ['会计科目-组织', '会计科目-财务组织', 'Account Title - Org', 'Account-Org'] },
+  { appcode: '10140ACCG', pagecode: '10140ACCG_main', aliases: ['会计科目-集团', 'Account Title - Group'] },
+  { appcode: '10180TM', pagecode: '10180TM_page', aliases: ['模板设置-集团', 'Template Setting - Group'] },
+  { appcode: '10180TMO', pagecode: '10180TMO_page', aliases: ['模板设置-业务单元', 'Template Setting - Org'] },
+  { appcode: '10140CUG', pagecode: '10140CUG_list', aliases: ['客户-集团', 'Customer - Group'] },
+  { appcode: '10140SUG', pagecode: '10140SUG_list', aliases: ['供应商-集团', 'Supplier - Group'] },
+  { appcode: '10140BACCO', pagecode: '10140BACCO_baseInfo', aliases: ['银行账户-财务组织', 'Bank Account - Org'] },
+  { appcode: '10100DEPT', pagecode: '10100DEPT_dept', aliases: ['部门', 'Department'] },
+  { appcode: '10140PSN', pagecode: '10140PSN_list', aliases: ['人员', 'Personnel', 'Staff'] },
+  { appcode: '10140UDDO', pagecode: '10140UDDO_page', aliases: ['自定义档案-业务单元', 'User-defined File - Org'] },
+  { appcode: '10140UDDDB', pagecode: '10140UDDDB_page', aliases: ['自定义档案定义', 'User-defined File Settings'] },
+  { appcode: '10140IOIG', pagecode: '10140IOIG_tree', aliases: ['收支项目', 'Income/Expense Item'] },
+  { appcode: '10100CC', pagecode: '10100CC_costcenter', aliases: ['成本中心', 'Cost Center'] }
+];
 
 export const MASTER_ARCHIVES = {
   customer: {
@@ -196,38 +219,101 @@ async function waitFor(check, timeoutMs, message) {
   throw new Error(message);
 }
 
-async function ensureNcCloudUrl(page, fallbackUrl, timeoutMs = 15000) {
+export function isLoginOrSsoUrl(u) {
+  if (!u) return false;
+  const href = typeof u === 'string' ? u : u.href || '';
+  return /(?:login\.microsoftonline\.com|\/uap\/rbac\/login\/|\/sso\/login\b|\/cas\/login\b|\/oauth2\/.*authorize)/i.test(href);
+}
+
+export async function ensureNcCloudUrl(page, fallbackUrl, timeoutMs = 15000) {
   let current = null;
   try { current = new URL(await page.url()); } catch { /* about:blank or malformed */ }
-  const isNcCloud = u => Boolean(u && /^https?:$/.test(u.protocol) && /^\/nccloud(?:\/|$)/.test(u.pathname));
+  const isNcCloud = u => Boolean(u && /^https?:$/.test(u.protocol) && /^\/nccloud(?:\/|$)/.test(u.pathname) && !isLoginOrSsoUrl(u));
+  if (isLoginOrSsoUrl(current)) {
+    throw Object.assign(
+      new Error(`NC Cloud session requires login (current: ${current.href})`),
+      { code: 'NCC_SESSION_EXPIRED', currentUrl: current.href }
+    );
+  }
   if (isNcCloud(current)) return current;
   let target = null;
   try { target = fallbackUrl ? new URL(fallbackUrl) : null; } catch { /* ignore */ }
-  if (isNcCloud(target) && typeof page.goto === 'function') {
-    await page.goto(target.href, { waitUntil: 'commit', timeout: timeoutMs });
-    const after = new URL(await page.url());
+  let navTarget = null;
+  if (isNcCloud(target)) {
+    navTarget = target;
+  } else if (target && /^https?:$/.test(target.protocol) && !isLoginOrSsoUrl(target) && (target.pathname === '/' || target.pathname === '')) {
+    // Allow root-origin run_begin URLs (e.g. https://erp.example.test/) for 高级版 runs.
+    navTarget = new URL(WORKBENCH_PATH, target.origin);
+  }
+  if (navTarget && typeof page.goto === 'function') {
+    await page.goto(navTarget.href, { waitUntil: 'commit', timeout: timeoutMs });
+    let after = null;
+    try { after = new URL(await page.url()); } catch { /* ignore */ }
+    if (isLoginOrSsoUrl(after)) {
+      throw Object.assign(
+        new Error(`NC Cloud redirected to login (current: ${after.href})`),
+        { code: 'NCC_SESSION_EXPIRED', currentUrl: after.href }
+      );
+    }
     if (isNcCloud(after)) return after;
   }
   throw new Error(`Open a YonBIP 高级版 NC Cloud page first (current: ${current?.href || 'unknown'})`);
 }
 
-async function ensureWorkbenchReady(page, fallbackUrl, timeoutMs = 15000) {
+export async function ensureWorkbenchReady(page, fallbackUrl, timeoutMs = 15000) {
   const current = await ensureNcCloudUrl(page, fallbackUrl, timeoutMs);
   const shell = new URL(WORKBENCH_PATH, current.origin);
   if (current.pathname !== WORKBENCH_PATH) {
     shell.hash = '#/';
     await page.goto(shell.href, { waitUntil: 'commit', timeout: timeoutMs });
   }
-  await waitFor(() => page.evaluate(() => {
+  const readyState = await waitFor(() => page.evaluate(() => {
+    const href = location.href || '';
+    if (/(?:login\.microsoftonline\.com|\/uap\/rbac\/login\/|\/sso\/login\b)/i.test(href)) {
+      return { sessionExpired: true, message: `Redirected to login (${href})` };
+    }
+    const modalText = [...document.querySelectorAll('.nc-modal, .u-modal, .ant-modal, [role="dialog"]')]
+      .filter(el => el && el.getClientRects && el.getClientRects().length > 0)
+      .map(el => (el.innerText || '').replace(/\s+/g, ' ').trim())
+      .join(' ');
+    const bodyText = (document.body?.innerText || '').slice(0, 1200);
+    const expired = (modalText + ' ' + bodyText).match(/用户会话已失效[^。！\n]*|异常退出警告[^。！\n]*|请重新登录[^。！\n]*|The user has not logged in[^\n.]*|Redirecting to the login page[^\n.]*|Session expired[^\n.]*|用户未登录[^\n.]*/i);
+    if (expired) {
+      return { sessionExpired: true, message: expired[0].trim() };
+    }
     const nf = window['nc-lightapp-front'];
     return typeof nf?.ajax === 'function';
   }), timeoutMs, 'NC Cloud workbench nc-lightapp-front.ajax is not ready; verify login state');
+  if (readyState && typeof readyState === 'object' && readyState.sessionExpired) {
+    throw Object.assign(
+      new Error(`NC Cloud session expired: ${readyState.message}`),
+      { code: 'NCC_SESSION_EXPIRED' }
+    );
+  }
   return shell;
 }
 
-async function evalAjax(page, { url, data = {}, method = 'POST', target = 'auto', sysAppcode, timeoutMs = 15000 }) {
+export async function evalAjax(page, { url, data = {}, method = 'POST', target = 'auto', sysAppcode, timeoutMs = 15000 }) {
   return page.evaluate(({ url, data, method, target, sysAppcode, timeoutMs }) => {
+    const href = location.href || '';
+    if (/(?:login\.microsoftonline\.com|\/uap\/rbac\/login\/|\/sso\/login\b)/i.test(href)) {
+      return { ok: false, targetUsed: null, success: false, reason: 'session_expired', code: 'NCC_SESSION_EXPIRED', error: `NC Cloud redirected to login (${href})` };
+    }
     const frameWin = document.querySelector('#mainiframe')?.contentWindow;
+    const checkExpired = doc => {
+      if (!doc) return null;
+      const modals = [...doc.querySelectorAll('.nc-modal, .u-modal, .ant-modal, [role="dialog"]')]
+        .filter(el => el && el.getClientRects && el.getClientRects().length > 0)
+        .map(el => (el.innerText || '').replace(/\s+/g, ' ').trim())
+        .join(' ');
+      const probe = (modals + ' ' + (doc.body?.innerText || '').slice(0, 1200));
+      const m = probe.match(/用户会话已失效[^。！\n]*|异常退出警告[^。！\n]*|请重新登录[^。！\n]*|The user has not logged in[^\n.]*|Redirecting to the login page[^\n.]*|Session expired[^\n.]*|用户未登录[^\n.]*/i);
+      return m ? m[0].trim() : null;
+    };
+    const expiredMsg = checkExpired(document) || checkExpired(frameWin?.document);
+    if (expiredMsg) {
+      return { ok: false, targetUsed: null, success: false, reason: 'session_expired', code: 'NCC_SESSION_EXPIRED', error: `NC Cloud session expired: ${expiredMsg}` };
+    }
     const topApi = window['nc-lightapp-front'];
     const frameApi = frameWin?.['nc-lightapp-front'];
     let api = null;
@@ -325,12 +411,50 @@ export function flattenMenuItems(node, out = [], seen = new Set(), depth = 0) {
   return out;
 }
 
+export async function workbenchCatalog(page, input = {}) {
+  const timeoutMs = Number.isInteger(input.timeoutMs) && input.timeoutMs > 0 ? input.timeoutMs : 20000;
+  await ensureNcCloudUrl(page, input.runUrl, timeoutMs);
+  const call = () => evalAjax(page, {
+    url: '/nccloud/platform/appregister/queryworkbench.do',
+    method: 'POST',
+    target: input.target || 'top',
+    data: {},
+    timeoutMs
+  });
+  let res = await call();
+  if (!res.ok && /nc-lightapp-front\.ajax is unavailable/i.test(res.error || '')) {
+    await ensureWorkbenchReady(page, input.runUrl, timeoutMs);
+    res = await call();
+  }
+  if (!res.ok) {
+    return {
+      ok: false,
+      ...(res.reason ? { reason: res.reason } : {}),
+      ...(res.code ? { code: res.code } : {}),
+      error: res.error || 'queryworkbench.do failed'
+    };
+  }
+  const items = flattenMenuItems(res.response?.data ?? res.response);
+  return { ok: true, count: items.length, items };
+}
+
+function matchCommonNodeAliases(keyword) {
+  const q = keyword.trim().toLowerCase();
+  const out = [];
+  for (const entry of COMMON_NODES) {
+    if (entry.appcode.toLowerCase() === q || entry.aliases.some(a => a.toLowerCase().includes(q) || q.includes(a.toLowerCase()))) {
+      out.push({ appcode: entry.appcode, pagecode: entry.pagecode, name: entry.aliases[0], aliases: entry.aliases, source: 'alias' });
+    }
+  }
+  return out;
+}
+
 export async function searchNode(page, input = {}) {
   const keyword = requiredText(input.keyword, 'keyword');
   const limit = Number.isInteger(input.limit) && input.limit > 0 ? Math.min(input.limit, 50) : 20;
   const timeoutMs = Number.isInteger(input.timeoutMs) && input.timeoutMs > 0 ? input.timeoutMs : 15000;
   await ensureNcCloudUrl(page, input.runUrl, timeoutMs);
-  const res = await evalAjax(page, {
+  const callSearch = () => evalAjax(page, {
     url: '/nccloud/platform/appregister/searchmenuitem.do',
     method: 'POST',
     target: input.target || 'auto',
@@ -338,15 +462,75 @@ export async function searchNode(page, input = {}) {
     data: { search_content: keyword, apptype: '1' },
     timeoutMs
   });
-  if (!res.ok) return { ok: false, keyword, error: res.error || 'searchmenuitem.do failed' };
+  let res = await callSearch();
+  if (!res.ok && /nc-lightapp-front\.ajax is unavailable/i.test(res.error || '')) {
+    await ensureWorkbenchReady(page, input.runUrl, timeoutMs);
+    res = await callSearch();
+  }
+  if (!res.ok) {
+    return {
+      ok: false,
+      keyword,
+      ...(res.reason ? { reason: res.reason } : {}),
+      ...(res.code ? { code: res.code } : {}),
+      error: res.error || 'searchmenuitem.do failed'
+    };
+  }
   const all = flattenMenuItems(res.response?.data ?? res.response);
+  if (all.length > 0) {
+    return {
+      ok: true,
+      keyword,
+      source: 'searchmenuitem',
+      count: Math.min(all.length, limit),
+      totalMatches: all.length,
+      truncated: all.length > limit,
+      items: all.slice(0, limit)
+    };
+  }
+  // Bilingual / English-UI fallback: queryworkbench.do + built-in common node aliases.
+  const aliasHits = matchCommonNodeAliases(keyword);
+  const aliasCodes = new Set(aliasHits.map(a => a.appcode.toLowerCase()));
+  const q = keyword.toLowerCase();
+  const wb = await workbenchCatalog(page, { runUrl: input.runUrl, target: input.target || 'top', timeoutMs });
+  if (wb.ok && wb.items.length) {
+    const matched = wb.items.filter(item =>
+      item.name.toLowerCase().includes(q) ||
+      item.appcode.toLowerCase().includes(q) ||
+      (item.pagecode && item.pagecode.toLowerCase().includes(q)) ||
+      aliasCodes.has(item.appcode.toLowerCase())
+    );
+    if (matched.length > 0) {
+      return {
+        ok: true,
+        keyword,
+        source: 'workbench_fallback',
+        count: Math.min(matched.length, limit),
+        totalMatches: matched.length,
+        truncated: matched.length > limit,
+        items: matched.slice(0, limit)
+      };
+    }
+  }
+  if (aliasHits.length > 0) {
+    return {
+      ok: true,
+      keyword,
+      source: 'alias_fallback',
+      count: Math.min(aliasHits.length, limit),
+      totalMatches: aliasHits.length,
+      truncated: aliasHits.length > limit,
+      items: aliasHits.slice(0, limit)
+    };
+  }
   return {
     ok: true,
     keyword,
-    count: Math.min(all.length, limit),
-    totalMatches: all.length,
-    truncated: all.length > limit,
-    items: all.slice(0, limit)
+    source: 'searchmenuitem',
+    count: 0,
+    totalMatches: 0,
+    truncated: false,
+    items: []
   };
 }
 
@@ -385,7 +569,14 @@ export async function openNode(page, input = {}) {
     timeoutMs
   });
   if (!openRes.ok) {
-    return { ok: false, reason: 'openapp_failed', appcode, pagecode, error: openRes.error };
+    return {
+      ok: false,
+      reason: openRes.reason || 'openapp_failed',
+      ...(openRes.code ? { code: openRes.code } : {}),
+      appcode,
+      pagecode,
+      error: openRes.error
+    };
   }
   const meta = openRes.response?.data?.data ?? openRes.response?.data ?? openRes.response;
   if (!meta || typeof meta !== 'object') {
@@ -479,6 +670,8 @@ export async function callAjax(page, input = {}) {
       method,
       targetUsed: res.targetUsed,
       success: res.success ?? false,
+      ...(res.reason ? { reason: res.reason } : {}),
+      ...(res.code ? { code: res.code } : {}),
       error: res.error || 'NC Cloud ajax failed'
     };
   }
@@ -502,7 +695,7 @@ export async function inspectPage(page, input = {}) {
   const timeoutMs = Number.isInteger(input.timeoutMs) && input.timeoutMs > 0 ? input.timeoutMs : 15000;
   await ensureNcCloudUrl(page, input.runUrl, timeoutMs);
 
-  return page.evaluate(({ maxRows, maxButtons, frameSelector }) => {
+  const sampleOnce = () => page.evaluate(({ maxRows, maxButtons, frameSelector }) => {
     const visible = el => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
     const clean = text => String(text ?? '').replace(/\s+/g, ' ').trim();
     const parseTotal = text => {
@@ -546,26 +739,49 @@ export async function inspectPage(page, input = {}) {
     }
 
     const searchFields = [];
+    const seenSearch = new Set();
+    const pushSearch = (label, value) => {
+      const l = clean(label).slice(0, 40);
+      const v = clean(value).slice(0, 80);
+      if (!l && !v) return;
+      const k = l + '|' + v;
+      if (seenSearch.has(k) || searchFields.length >= 25) return;
+      seenSearch.add(k);
+      searchFields.push({ label: l, value: v });
+    };
     const searchRoot = doc.querySelector('.nc-bill-search-area, .search-area, .NCC-search-area') || doc;
-    for (const item of searchRoot.querySelectorAll('.search-area-contant .refer-wrapper, .u-form-item, .form-item, .search-item')) {
+    for (const item of searchRoot.querySelectorAll('.search-area-contant .refer-wrapper, .u-form-item, .form-item, .search-item, .refer-wrapper, .nc-search-item')) {
       if (!visible(item)) continue;
-      const label = clean(item.querySelector('label, .form-item-label, .item-label, .refer-placeholder')?.innerText);
+      const label = item.querySelector('label, .form-item-label, .item-label, .refer-placeholder')?.innerText
+        || item.querySelector('input')?.getAttribute('placeholder')
+        || item.getAttribute('fieldid') || '';
       const inputEl = item.querySelector('input, textarea, select');
-      const val = clean(inputEl?.value ?? item.querySelector('.refer-input, .u-select-selection-selected-value')?.innerText);
-      if (label || val) searchFields.push({ label: label.slice(0, 40), value: val.slice(0, 80) });
-      if (searchFields.length >= 25) break;
+      const tags = [...item.querySelectorAll('.u-tag, .refer-selected-item, .u-select-selection-selected-value, .refer-input')]
+        .filter(visible).map(el => clean(el.innerText)).filter(Boolean);
+      const val = inputEl?.value || tags.join(', ') || '';
+      pushSearch(label, val);
     }
 
     const bodyText = clean(doc.body?.innerText || '');
     const pageTotal = parseTotal(bodyText);
     const tables = [];
-    for (const table of doc.querySelectorAll('table')) {
-      if (!visible(table)) continue;
-      const headers = [...table.querySelectorAll('thead th, tr:first-child th')].map(th => clean(th.innerText)).filter(Boolean);
-      const bodyRows = [...table.querySelectorAll('tbody tr')].filter(visible);
-      const footerRows = [...table.querySelectorAll('tfoot tr')].filter(visible);
+    const consumedTables = new Set();
+    const toCells = tr => [...tr.querySelectorAll('td, th')].map(td => clean(td.innerText));
+
+    // Pair split u-table containers (header table + body table rendered as siblings in NC Cloud).
+    for (const container of doc.querySelectorAll('.u-table-content, .u-table-scroll, .nc-table, .lightapp-component-simpleTable')) {
+      if (!visible(container) || tables.length >= 5) continue;
+      const headerTbl = container.querySelector('.u-table-header table');
+      const bodyTbl = container.querySelector('.u-table-body table');
+      if (!headerTbl || !bodyTbl || headerTbl === bodyTbl || consumedTables.has(bodyTbl)) continue;
+      const headers = [...headerTbl.querySelectorAll('thead th, tr:first-child th')].map(th => clean(th.innerText)).filter(Boolean);
+      const bodyRows = [...bodyTbl.querySelectorAll('tbody tr')].filter(visible);
+      const footerTbl = container.querySelector('.u-table-footer table');
+      const footerRows = footerTbl ? [...footerTbl.querySelectorAll('tr')].filter(visible) : [];
       if (!headers.length && !bodyRows.length) continue;
-      const toCells = tr => [...tr.querySelectorAll('td, th')].map(td => clean(td.innerText));
+      consumedTables.add(headerTbl);
+      consumedTables.add(bodyTbl);
+      if (footerTbl) consumedTables.add(footerTbl);
       const sampleRows = bodyRows.slice(0, maxRows).map(tr => {
         const cells = toCells(tr);
         if (headers.length && cells.length === headers.length) {
@@ -580,7 +796,28 @@ export async function inspectPage(page, input = {}) {
         ...(footerSummary ? { footerSummary: footerSummary.slice(0, 30) } : {}),
         sampleRows
       });
-      if (tables.length >= 5) break;
+    }
+
+    for (const table of doc.querySelectorAll('table')) {
+      if (!visible(table) || consumedTables.has(table) || tables.length >= 5) continue;
+      const headers = [...table.querySelectorAll('thead th, tr:first-child th')].map(th => clean(th.innerText)).filter(Boolean);
+      const bodyRows = [...table.querySelectorAll('tbody tr')].filter(visible);
+      const footerRows = [...table.querySelectorAll('tfoot tr')].filter(visible);
+      if (!headers.length && !bodyRows.length) continue;
+      const sampleRows = bodyRows.slice(0, maxRows).map(tr => {
+        const cells = toCells(tr);
+        if (headers.length && cells.length === headers.length) {
+          return Object.fromEntries(headers.map((h, i) => [h, cells[i]]));
+        }
+        return cells;
+      });
+      const footerSummary = footerRows.length ? toCells(footerRows[0]) : null;
+      tables.push({
+        headers: headers.slice(0, 30),
+        visibleRows: bodyRows.length,
+        ...(footerSummary ? { footerSummary: footerSummary.slice(0, 30) } : {}),
+        sampleRows
+      });
     }
 
     const modals = [];
@@ -608,8 +845,12 @@ export async function inspectPage(page, input = {}) {
       }
     }
 
+    const expiredProbe = modals.map(m => m.text).join(' ') + ' ' + bodyText.slice(0, 1200);
+    const expiredMatch = expiredProbe.match(/用户会话已失效[^。！\n]*|异常退出警告[^。！\n]*|请重新登录[^。！\n]*|The user has not logged in[^\n.]*|Redirecting to the login page[^\n.]*|Session expired[^\n.]*|用户未登录[^\n.]*/i);
+
     return {
-      ok: true,
+      ok: !expiredMatch,
+      ...(expiredMatch ? { sessionExpired: true, reason: 'session_expired', code: 'NCC_SESSION_EXPIRED', error: expiredMatch[0].trim() } : {}),
       topUrl,
       hash,
       nodeKey,
@@ -628,6 +869,24 @@ export async function inspectPage(page, input = {}) {
       toasts
     };
   }, { maxRows, maxButtons, frameSelector });
+
+  let result = await sampleOnce();
+  if (input.waitReady !== false && result && !result.sessionExpired &&
+      !result.hasTopAjax && !result.hasFrameAjax && !result.title &&
+      !(result.buttons && result.buttons.length) && !(result.tables && result.tables.length) &&
+      !(result.modals && result.modals.length)) {
+    const deadline = Date.now() + Math.min(timeoutMs, 4000);
+    while (Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 250));
+      result = await sampleOnce();
+      if (!result || result.sessionExpired || result.hasTopAjax || result.hasFrameAjax || result.title ||
+          (result.buttons && result.buttons.length) || (result.tables && result.tables.length) ||
+          (result.modals && result.modals.length)) {
+        break;
+      }
+    }
+  }
+  return result;
 }
 
 export async function glOpeningTotals(page, input = {}) {
@@ -694,7 +953,7 @@ export async function glOpeningTotals(page, input = {}) {
   };
 }
 
-function extractRowsAndTotal(body) {
+export function extractRowsAndTotal(body) {
   if (!body || typeof body !== 'object') return { rows: null, total: null };
   let rows = null;
   let totalRaw = null;
@@ -877,7 +1136,7 @@ export async function faCardsSummary(page, input = {}) {
 
 export async function arapOpeningSummary(page, input = {}) {
   const side = input.side;
-  if (!['ap', 'ar', 'pay'].includes(side)) throw new Error('side must be ap, ar, or pay');
+  if (!['ap', 'ar', 'pay', 'rec'].includes(side)) throw new Error('side must be ap, ar, pay, or rec');
   const spec = OPENING_NODES[side];
   const timeoutMs = Number.isInteger(input.timeoutMs) && input.timeoutMs > 0 ? input.timeoutMs : 20000;
   const maxSampleRows = Number.isInteger(input.maxSampleRows) && input.maxSampleRows > 0
@@ -916,44 +1175,121 @@ export async function arapOpeningSummary(page, input = {}) {
     const bodyText = clean(doc.body.innerText || '');
     const totalMatch = bodyText.match(/(?:查询成功[，,]\s*)?共\s*([\d,]+)\s*条/i) ||
       bodyText.match(/\bTotal\s*[:：]?\s*([\d,]+)/i);
-    const parsedTotal = totalMatch ? Number(totalMatch[1].replace(/,/g, '')) : null;
+    let parsedTotal = totalMatch ? Number(totalMatch[1].replace(/,/g, '')) : null;
     const emptyState = /暂无数据|No\s+data/i.test(bodyText);
 
     const searchFields = [];
+    const seenSearch = new Set();
     const searchRoot = doc.querySelector('.nc-bill-search-area, .search-area, .NCC-search-area') || doc;
-    for (const item of searchRoot.querySelectorAll('.search-area-contant .refer-wrapper, .u-form-item, .form-item, .search-item')) {
+    for (const item of searchRoot.querySelectorAll('.search-area-contant .refer-wrapper, .u-form-item, .form-item, .search-item, .refer-wrapper, .nc-search-item')) {
       if (!visible(item)) continue;
-      const label = clean(item.querySelector('label, .form-item-label, .item-label')?.innerText);
-      const val = clean(item.querySelector('input, textarea, select')?.value ?? item.querySelector('.refer-input')?.innerText);
-      if (label || val) searchFields.push({ label, value: val });
-      if (searchFields.length >= 20) break;
+      const label = clean(item.querySelector('label, .form-item-label, .item-label, .refer-placeholder')?.innerText
+        || item.querySelector('input')?.getAttribute('placeholder')
+        || item.getAttribute('fieldid') || '');
+      const tags = [...item.querySelectorAll('.u-tag, .refer-selected-item, .u-select-selection-selected-value, .refer-input')]
+        .filter(visible).map(el => clean(el.innerText)).filter(Boolean);
+      const val = clean(item.querySelector('input, textarea, select')?.value || tags.join(', ') || '');
+      const k = label + '|' + val;
+      if ((label || val) && !seenSearch.has(k)) {
+        seenSearch.add(k);
+        searchFields.push({ label, value: val });
+      }
+      if (searchFields.length >= 25) break;
     }
-
-    const candidateTables = [...doc.querySelectorAll('table')].filter(visible);
-    candidateTables.sort((a, b) =>
-      (b.querySelectorAll('tbody tr').length + b.querySelectorAll('th').length) -
-      (a.querySelectorAll('tbody tr').length + a.querySelectorAll('th').length));
-    const table = candidateTables[0] || null;
 
     let headers = [];
     let rows = [];
     let footerRow = null;
-    if (table) {
-      headers = [...table.querySelectorAll('thead th, tr:first-child th')].map(th => clean(th.innerText));
-      const allBodyRows = [...table.querySelectorAll('tbody tr')].filter(visible);
-      for (const tr of allBodyRows) {
-        const cells = [...tr.querySelectorAll('td')].map(td => clean(td.innerText));
-        if (!cells.length) continue;
-        if (cells.some(c => /^(?:合计|Total)$/i.test(c))) {
-          footerRow = cells;
-          continue;
+    let dataSource = 'dom';
+
+    // 1. Prefer split u-table pairing (.u-table-header + .u-table-body) used by NC Cloud grids.
+    for (const container of doc.querySelectorAll('.u-table-content, .u-table-scroll, .nc-table, .lightapp-component-simpleTable')) {
+      if (!visible(container)) continue;
+      const hTbl = container.querySelector('.u-table-header table');
+      const bTbl = container.querySelector('.u-table-body table');
+      if (!hTbl || !bTbl || hTbl === bTbl) continue;
+      const h = [...hTbl.querySelectorAll('thead th, tr:first-child th')].map(th => clean(th.innerText));
+      const bRows = [...bTbl.querySelectorAll('tbody tr')].filter(visible);
+      if (h.length || bRows.length) {
+        headers = h;
+        for (const tr of bRows) {
+          const cells = [...tr.querySelectorAll('td')].map(td => clean(td.innerText));
+          if (!cells.length) continue;
+          if (cells.some(c => /^(?:合计|Total)$/i.test(c))) {
+            footerRow = cells;
+            continue;
+          }
+          rows.push(cells);
         }
-        rows.push(cells);
+        const fTbl = container.querySelector('.u-table-footer tr, tfoot tr');
+        if (!footerRow && fTbl) footerRow = [...fTbl.querySelectorAll('td, th')].map(td => clean(td.innerText));
+        dataSource = 'split_table';
+        break;
       }
-      if (!footerRow) {
-        const tfoot = [...table.querySelectorAll('tfoot tr')].filter(visible)[0] ||
-          doc.querySelector('.u-table-footer tr, .table-footer tr');
-        if (tfoot) footerRow = [...tfoot.querySelectorAll('td, th')].map(td => clean(td.innerText));
+    }
+
+    // 2. Fallback to standard single <table>.
+    if (!rows.length) {
+      const candidateTables = [...doc.querySelectorAll('table')].filter(visible);
+      candidateTables.sort((a, b) => {
+        const aBody = a.querySelectorAll('tbody tr').length;
+        const bBody = b.querySelectorAll('tbody tr').length;
+        if (bBody !== aBody) return bBody - aBody;
+        return b.querySelectorAll('th').length - a.querySelectorAll('th').length;
+      });
+      const table = candidateTables[0] || null;
+      if (table) {
+        if (!headers.length) headers = [...table.querySelectorAll('thead th, tr:first-child th')].map(th => clean(th.innerText));
+        const allBodyRows = [...table.querySelectorAll('tbody tr')].filter(visible);
+        for (const tr of allBodyRows) {
+          const cells = [...tr.querySelectorAll('td')].map(td => clean(td.innerText));
+          if (!cells.length) continue;
+          if (cells.some(c => /^(?:合计|Total)$/i.test(c))) {
+            footerRow = cells;
+            continue;
+          }
+          rows.push(cells);
+        }
+        if (!footerRow) {
+          const tfoot = [...table.querySelectorAll('tfoot tr')].filter(visible)[0] ||
+            doc.querySelector('.u-table-footer tr, .table-footer tr');
+          if (tfoot) footerRow = [...tfoot.querySelectorAll('td, th')].map(td => clean(td.innerText));
+        }
+      }
+    }
+
+    // 3. React Fiber table fallback when DOM rows are virtualized or split across fixed panes.
+    let reactRows = null;
+    if (!rows.length) {
+      const hotEls = [...doc.querySelectorAll('[id^="hot-key-"]')];
+      for (const el of hotEls) {
+        const gridId = el.id.slice('hot-key-'.length);
+        const fKey = Object.keys(el).find(k => k.startsWith('__reactInternalInstance$') || k.startsWith('__reactFiber$'));
+        if (!fKey) continue;
+        let fiber = el[fKey];
+        let depth = 0;
+        while (fiber && depth < 60) {
+          const tbl = fiber.stateNode?.props?.table;
+          if (tbl && typeof tbl.getAllTableData === 'function') {
+            try {
+              const td = tbl.getAllTableData(gridId);
+              if (Array.isArray(td?.rows) && td.rows.length) {
+                reactRows = td.rows;
+                if (parsedTotal === null && typeof tbl.getTablePageInfo === 'function') {
+                  const pi = tbl.getTablePageInfo(gridId);
+                  if (pi?.total !== undefined && pi?.total !== null && Number.isSafeInteger(Number(pi.total))) {
+                    parsedTotal = Number(pi.total);
+                  }
+                }
+                dataSource = 'react_fiber';
+                break;
+              }
+            } catch { /* try next */ }
+          }
+          fiber = fiber.return;
+          depth++;
+        }
+        if (reactRows) break;
       }
     }
 
@@ -961,6 +1297,54 @@ export async function arapOpeningSummary(page, input = {}) {
     const codeCol = findCol(/单据编号|单据号|Bill\s*No|Voucher\s*No|Code/i);
     const currCol = findCol(/币种|Currency/i);
     const localCol = findCol(/组织本币|本币金额|本币余额|本币|Local\s*Amount|Local\s*Balance/i);
+
+    if (reactRows) {
+      const pickVal = (vals, ...keys) => {
+        for (const k of keys) {
+          const v = vals?.[k];
+          if (v !== undefined && v !== null) {
+            const s = clean(typeof v === 'object' ? (v.display ?? v.value ?? '') : v);
+            if (s !== '') return s;
+          }
+        }
+        return '';
+      };
+      const pickNum = (vals, ...keys) => {
+        for (const k of keys) {
+          const v = vals?.[k];
+          if (v !== undefined && v !== null) {
+            const s = clean(typeof v === 'object' ? (v.value ?? v.display ?? '') : v);
+            if (s !== '') return s;
+          }
+        }
+        return '';
+      };
+      const parsedFromReact = reactRows.map(r => {
+        const vals = r?.values || r || {};
+        return {
+          code: pickVal(vals, 'billno', 'code', 'vbillcode'),
+          currency: pickVal(vals, 'pk_currtype', 'currtype'),
+          localAmount: pickNum(vals, 'local_money', 'local_money_cr', 'local_money_de', 'local_balance', 'money')
+        };
+      });
+      return {
+        actualPath,
+        dataSource,
+        parsedTotal,
+        emptyState,
+        searchFields,
+        headers,
+        columns: { codeCol: 0, currCol: 1, localCol: 2 },
+        visibleCount: parsedFromReact.length,
+        parsedRows: parsedFromReact,
+        sampleRows: parsedFromReact.slice(0, maxSampleRows),
+        footerSummary: footerRow
+          ? (headers.length && footerRow.length === headers.length
+            ? Object.fromEntries(headers.map((h, i) => [h || `col_${i}`, footerRow[i]]).filter(([, v]) => v))
+            : footerRow.filter(Boolean))
+          : null
+      };
+    }
 
     const parsedRows = rows.map(cells => ({
       code: codeCol >= 0 ? (cells[codeCol] || '') : (cells[1] || cells[0] || ''),
@@ -971,6 +1355,7 @@ export async function arapOpeningSummary(page, input = {}) {
 
     return {
       actualPath,
+      dataSource,
       parsedTotal,
       emptyState,
       searchFields,
@@ -1068,7 +1453,7 @@ function flattenMasterTree(nodes, out = [], depth = 0) {
   return out;
 }
 
-function normalizeMasterRow(archive, row) {
+export function normalizeMasterRow(archive, row) {
   const bag = row?.values || row || {};
   const scalar = key => {
     const v = bag[key];
@@ -1341,7 +1726,7 @@ export async function masterQuery(page, input = {}) {
   };
 }
 
-function filterMasterRows(rows, input) {
+export function filterMasterRows(rows, input) {
   let out = rows;
   if (Array.isArray(input.codes) && input.codes.length) {
     const want = new Set(input.codes.map(c => String(c).trim().toLowerCase()).filter(Boolean));
