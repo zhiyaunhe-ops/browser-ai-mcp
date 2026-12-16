@@ -19,6 +19,7 @@ const defaultGroups = {
 };
 
 const advancedGroups = {
+  ncc_config: ['ncc_config_snapshot', 'ncc_config_preview', 'ncc_config_apply', 'ncc_baseline_read', 'ncc_baseline_diff'],
   ncc_core: ['ncc_search_node', 'ncc_open', 'ncc_ajax', 'ncc_inspect'],
   ncc_opening: ['ncc_gl_opening_totals', 'ncc_fa_cards_summary', 'ncc_arap_opening_summary'],
   ncc_master: ['ncc_master_query']
@@ -43,7 +44,7 @@ function editionRoute(run, yonbuilderActions = Object.keys(defaultGroups)) {
       productToolActions: Object.keys(advancedGroups),
       operations: { ...advancedGroups },
       guide: 'ncc-fastpath.md',
-      next: '已锁定高级版（NC Cloud）：优先调用 product_tools(action:"ncc_core"|"ncc_opening"|"ncc_master") 免菜单直达节点、结构化读页、只读直查基础数据与期初回读；写接口须在 ncc_ajax 显式传 mode:"write"。'
+      next: '已锁定高级版（NC Cloud）：先用 product_tools(action:"ncc_config") 查本地基线(ncc_baseline_read)或做定向配置快照/预演/受控批量应用(ncc_config_snapshot/preview/apply)；节点直达与结构化读页用 ncc_core，期初回读用 ncc_opening，基础数据直查用 ncc_master。'
     };
   }
   if (supportsYonbuilder(edition)) {
@@ -63,11 +64,13 @@ function catalogLookup(run) {
   const listRequest = /^(?:列出|列举)[^。；]*(?:入口|目录|入口名称|所需参数)[。？]?$/.test(intent);
   if (!onlyLookup && !listRequest) return;
   if (isAdvancedEdition(run.domain_tag)) {
-    const action = /期初|应付|应收|总账|固定资产/.test(intent)
-      ? 'ncc_opening'
-      : /基础数据|档案|客商|客户|供应商|银行账户|部门|人员|科目|自定义档案|收支项目|成本中心/.test(intent)
-        ? 'ncc_master'
-        : 'ncc_core';
+    const action = /配置|模板|辅助核算|系统参数|基线|快照|预演|差异|自定义项/.test(intent)
+      ? 'ncc_config'
+      : /期初|应付|应收|总账|固定资产/.test(intent)
+        ? 'ncc_opening'
+        : /基础数据|档案|客商|客户|供应商|银行账户|部门|人员|科目|自定义档案|收支项目|成本中心/.test(intent)
+          ? 'ncc_master'
+          : 'ncc_core';
     return { tool: 'product_tools', arguments: { runId: run.runId, action } };
   }
   if (!supportsYonbuilder(run.domain_tag)) return;
@@ -90,6 +93,7 @@ function productCatalog(register, service, toolset) {
   const operations = new Map();
   require('./config-sync').registerSync(operations, service, readProductTools);
   require('./ncc-core').registerNccCore(operations, service);
+  require('./ncc-config').registerNccConfig(operations, service);
   register('product_tools', '用于定向目录查询或调用已知高效原生操作。核对同一 PC 模板多个字段时只调一次 config_sync/snapshot，select 传 dataSource、fields 和可选 expected（visible/required/editable），无需逐字段查询。已定位批量变更用 config_sync 先 preview；不要反复枚举目录或逐字段点按。未知字段主键/保存契约才定向查询 fields、designer、workbench 或 template。只查目录时传 {runId, action}，拿到所需操作和参数即可，不调用具体操作或 run_finish。查设计资料：传 {runId, action:"designer", operation:"yonbuilder_design_knowledge", args:{query:"组件与问题"}}。', {
     runId: z.string().min(1),
     action: z.string().min(1).optional().describe('当前版本可用的 action 分组，见 run_begin.editionRoute 或 product_tools({runId})。'),
@@ -125,11 +129,16 @@ function productCatalog(register, service, toolset) {
         specialties: Object.fromEntries(Object.entries(specialties).map(([key, entry]) => [key, entry.scope])),
         actions: Object.keys(groups) };
     }
-    if (specialist || !action) throw Object.assign(new Error('Use specialist alone, or action for an operation.'), { code: 'INVALID_ARGUMENT' });
-    if (!Object.hasOwn(allGroups, action)) {
+    let resolvedAction = action;
+    if (!specialist && !resolvedAction && operation) {
+      const owners = availableActions.filter(a => allGroups[a].includes(operation));
+      if (owners.length === 1) resolvedAction = owners[0];
+    }
+    if (specialist || !resolvedAction) throw Object.assign(new Error('Use specialist alone, or action for an operation.'), { code: 'INVALID_ARGUMENT' });
+    if (!Object.hasOwn(allGroups, resolvedAction)) {
       throw Object.assign(new Error(`Unknown action${availableActions.length ? '; available for this edition: ' + availableActions.join(', ') : ''}.`), { code: 'INVALID_ARGUMENT' });
     }
-    const names = availableActions.includes(action) ? allGroups[action] : [];
+    const names = availableActions.includes(resolvedAction) ? allGroups[resolvedAction] : [];
     if (operation === undefined && args === undefined) {
       const entries = names.map(name => {
         const { description, schema } = operations.get(name);
@@ -137,18 +146,19 @@ function productCatalog(register, service, toolset) {
       });
       let lookupResult = {};
       if (entries.length) {
-        const example = `product_tools(${JSON.stringify({ runId, action })})`;
+        const example = `product_tools(${JSON.stringify({ runId, action: resolvedAction })})`;
         const parameters = entries.map(({ operation, inputSchema }) =>
           `${operation}：${inputSchema.required?.length ? '必填 ' + inputSchema.required.join('、') : '无固定必填项'}`);
         lookupResult = { example,
-          ...(action === 'config_sync' ? { guidance: 'snapshot reads template fields. Preview exact changes before apply. Use a unique requestId per batch. Never replay an uncertain write. UDFs use the profile-bound designer.' } : {}),
-          ...(action === 'designer' ? { scope: '离线 operation 契约', pageActions: '未观察页面。此目录没有页面已注册的 ai.* 名称及参数；仅已打开且获授权的页面才能枚举。' } : {}),
-          ...(action === 'ncc_core' ? { guidance: '高级版通用底座：优先 ncc_search_node / ncc_open 免菜单直达节点，ncc_inspect 一次读完页面按钮/表格/弹窗；ncc_ajax 仅对严格白名单只读 .do 开放 mode:"read"，其余接口必须显式传 mode:"write"。单次调用内联等待终态，无需循环 run_get。' } : {}),
-          ...(action === 'ncc_opening' ? { guidance: '高级版期初零选择器回读：总账期初走 getInit.do，固资卡片走 querylist.do，AR/AP/期初付款单自动打开节点并解析表头、总条数与合计行。缺少金额或总条数时严格报错，不静默补 0 或误判 complete。' } : {}),
-          ...(action === 'ncc_master' ? { guidance: '高级版基础数据只读直查（免 OpenAPI 密钥）：复用浏览器登录态走已验证同源只读 .do 接口，支持客户、供应商、银行账户、部门、人员、会计科目、辅助核算项、自定义档案、收支项目与成本中心。返回 observationId 可直接用于 run_finish 验收。' } : {}),
+          ...(resolvedAction === 'config_sync' ? { guidance: 'snapshot reads template fields. Preview exact changes before apply. Use a unique requestId per batch. Never replay an uncertain write. UDFs use the profile-bound designer.' } : {}),
+          ...(resolvedAction === 'designer' ? { scope: '离线 operation 契约', pageActions: '未观察页面。此目录没有页面已注册的 ai.* 名称及参数；仅已打开且获授权的页面才能枚举。' } : {}),
+          ...(resolvedAction === 'ncc_config' ? { guidance: '高级版配置快车道：先用 ncc_baseline_read 零浏览器查本地基线；活查与定向核对用 ncc_config_snapshot（传 select 只回差异并自动落本地基线）；批量写入先 ncc_config_preview 再 ncc_config_apply（带 confirmHost、一次性 requestId 账本与独立回读）；变更后用 ncc_baseline_diff 核验越界范围。' } : {}),
+          ...(resolvedAction === 'ncc_core' ? { guidance: '高级版通用底座：优先 ncc_search_node / ncc_open 免菜单直达节点，ncc_inspect 一次读完页面按钮/表格/弹窗；ncc_ajax 仅对严格白名单只读 .do 开放 mode:"read"，其余接口必须显式传 mode:"write"。只读操作可省略 requestId，单次调用内联等待终态，无需循环 run_get。' } : {}),
+          ...(resolvedAction === 'ncc_opening' ? { guidance: '高级版期初零选择器回读：总账期初走 getInit.do，固资卡片走 querylist.do，AR/AP/期初付款单/期初收款单自动打开节点并支持分体表格与 React Fiber 直读。缺少金额或总条数时严格报错，不静默补 0 或误判 complete。' } : {}),
+          ...(resolvedAction === 'ncc_master' ? { guidance: '高级版基础数据只读直查（免 OpenAPI 密钥）：复用浏览器登录态走已验证同源只读 .do 接口，支持客户、供应商、银行账户、部门、人员、会计科目、辅助核算项、自定义档案、收支项目与成本中心。返回 observationId 可直接用于 run_finish 验收。' } : {}),
           catalogAnswer: [`只查目录的调用：${example}。此调用只传 runId 和 action，不传 operation 或 args。`, ...parameters].join('\n'),
           next: '只查入口且已找到所需操作时，直接答复。示例引用目录调用；inputSchema 描述的是具体 operation 的参数。' +
-            (action === 'fields' ? '用户只问入口和必填项时引用 catalogAnswer 即可。不推断枚举的业务含义或参数值。' : '') };
+            (resolvedAction === 'fields' ? '用户只问入口和必填项时引用 catalogAnswer 即可。不推断枚举的业务含义或参数值。' : '') };
       }
       return { edition, ...lookupResult, operations: entries,
         ...(!names.length ? { ...(availableActions.length ? { availableActions } : {}), next: availableActions.length ? 'product_tools' : 'script_find' } : {}),
@@ -158,7 +168,9 @@ function productCatalog(register, service, toolset) {
       throw Object.assign(new Error(!edition ? MISSING_EDITION : 'Operation outside the selected run, edition or action.'), { code: 'INVALID_ARGUMENT' });
     }
     const { schema, method } = operations.get(operation);
-    const parsed = schema.safeParse(schema.shape.runId ? { ...args, runId } : args ?? {});
+    const cleanedArgs = args && typeof args === 'object' ? { ...args } : {};
+    if (cleanedArgs.operation === operation) delete cleanedArgs.operation;
+    const parsed = schema.safeParse(schema.shape.runId ? { ...cleanedArgs, runId } : cleanedArgs);
     if (!parsed.success) throw Object.assign(new Error(parsed.error.message), { code: 'INVALID_ARGUMENT' });
     return method(parsed.data, run.scriptContext?.intent || run.goal);
   }
