@@ -396,7 +396,7 @@ test('MCP ncc_config supports snapshot->baseline->preview->batched apply, host g
 
   const changes = [
     {
-      kind: 'account_aux', pkAccchart: 'CHART-1', accountCode: '6001010403', pkAccasoa: 'SOA-1',
+      kind: 'account_aux', pkAccchart: 'CHART-1', accountCode: '6001010403', pk_accasoa: 'SOA-1',
       auxCode: 'BG004', auxPk: 'AUX-AIR', before: { attached: true, isempty: false }, value: { isempty: true }
     },
     {
@@ -570,5 +570,87 @@ test('configPreviewBatch shares one read per chart, catches pk_account trap, and
   const lines = fs.readFileSync(path.join(dataDir, 'ncc-config-sync', 'apply-uncertain-1.jsonl'), 'utf8')
     .trim().split('\n').map(l => JSON.parse(l));
   assert.equal(lines[lines.length - 1].state, 'needs_verification');
+});
+
+test('ncc_config_snapshot hydrates full >25KB result before saving baseline and returning compact selectResult', async t => {
+  const dataDir = tempDir();
+  const bigAccounts = Array.from({ length: 300 }, (_, i) => ({
+    code: i === 0 ? '6001010403' : `6001${String(i).padStart(6, '0')}`,
+    name: `Account ${i} ${'x'.repeat(80)}`,
+    pk_accasoa: `SOA-${i}`,
+    pk_account: `ACC-${i}`,
+    accass: [{ pk_entity: 'AUX-AIR', isempty: true, isnonleafused: false }]
+  }));
+  const service = createService({
+    dataDir,
+    waitMs: 5,
+    egoAdapter: {
+      async run() {
+        return {
+          state: 'succeeded',
+          spaceId: 99,
+          executionStopped: true,
+          result: {
+            ok: true,
+            kind: 'account_aux',
+            pkAccchart: 'CHART-BIG',
+            total: bigAccounts.length,
+            auxItems: [{ code: 'BG004', name: 'Aircraft Type', pk_accassitem: 'AUX-AIR' }],
+            accounts: bigAccounts,
+            selectResult: {
+              ok: true,
+              count: 1,
+              matched: 1,
+              accounts: [{ accountCode: '6001010403', pk_accasoa: 'SOA-0', status: 'ok', isempty: true }]
+            }
+          }
+        };
+      },
+      async finish() { return { state: 'succeeded', executionStopped: true }; },
+      async recover() { return null; }
+    }
+  });
+  const client = await withClient(t, service, dataDir);
+  const begin = await client.callTool({
+    name: 'run_begin',
+    arguments: {
+      domain_tag: '高级版',
+      requestId: 'big-snap-run',
+      goal: 'test full result hydration',
+      url: 'https://uat.example.test/nccloud/resources/workbench/public/common/main/index.html',
+      criteria: []
+    }
+  });
+  const runId = begin.structuredContent.data.runId;
+  const snap = await client.callTool({
+    name: 'product_tools',
+    arguments: {
+      runId,
+      action: 'ncc_config',
+      operation: 'ncc_config_snapshot',
+      args: {
+        kind: 'account_aux',
+        pkAccchart: 'CHART-BIG',
+        select: { accountCodes: ['6001010403'], auxCode: 'BG004', expected: { attached: true, isempty: true } }
+      }
+    }
+  });
+  assert.equal(snap.isError, undefined);
+  assert.equal(snap.structuredContent.data.result.truncated, undefined, 'selectResult response must NOT be truncated');
+  assert.equal(snap.structuredContent.data.result.selectResult.matched, 1);
+  assert.equal(snap.structuredContent.data.baseline.saved, true);
+
+  const read = await client.callTool({
+    name: 'product_tools',
+    arguments: {
+      runId,
+      action: 'ncc_config',
+      operation: 'ncc_baseline_read',
+      args: { kind: 'account_aux', scopeKey: 'CHART-BIG', codes: ['6001010403'] }
+    }
+  });
+  assert.equal(read.structuredContent.data.found, true);
+  assert.equal(read.structuredContent.data.totalRecords, 300, 'full 300 accounts must be persisted in baseline');
+  assert.equal(read.structuredContent.data.records[0].pk_accasoa, 'SOA-0');
 });
 
