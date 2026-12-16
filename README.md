@@ -79,3 +79,6 @@ return await bip.openBill(input.code, { headerFields: ["vouchdate", "nsummny"] }
 - [安装、升级与 skill 迁移](install.md)
 - [浏览器评估报告](reviews/browser/README.md)
 - [业务脚本库](procedures/README.md)
+- [多账号与工作台验收](references/browser-workflows.md)
+- [YonCode 运行评估示例](references/mcp-evaluation.md)
+- [YonCode 原有技能入口](yoncode/skills/iuap-yonbuilder-browser/SKILL.md)

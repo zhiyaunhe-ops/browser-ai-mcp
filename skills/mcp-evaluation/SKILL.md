@@ -39,4 +39,4 @@ description: 复核智能体任务的答案、业务结果和引用证据；诊�
 
 ## Related documents
 
-- [应用示例：YonCode 的目录、资料查询与历史验收](https://github.com/zhiyaunhe-ops/browser-ai-mcp/blob/yoncode/references/mcp-evaluation.md)
+- [应用示例：YonCode 的目录、资料查询与历史验收](https://github.com/zhiyaunhe-ops/browser-ai-mcp/blob/main/references/mcp-evaluation.md)

@@ -78,6 +78,8 @@ console.log(JSON.stringify({ mcpServers: { 'browser-ai': server } }, null, 2))
 
 ## YonCode 的执行空间
 
+安装与更新统一使用 `main`。普通客户端继续用 `node src/mcp.js`，YonCode 使用 `node src/mcp.js --tools execution --yoncode`。启用绑定后以 `browserRole` 指定原账号，按返回的实际 `profileId` 操作；仅指定槽位时不自动登录。独立配置仍可给出 CLI 会话和目标租户。
+
 要在 YonCode 启用跨会话续接，请在 `browser-ai` 的启动参数中追加 `--yoncode`。YonCode 将会话标记为完成时，已交接的 MCP run 对应的 Ego Lite space 保留 30 秒。清理进程通过本机 YonCode Kanban 识别该次交接，无法关联时用 MCP 连接退出时间兜底。已有空间且执行已停止的未交接运行也可进入延迟清理，其业务状态待核验。正在执行、等待人工操作或执行结果不确定的 run 需要先解决相应状态。
 
 清理任务和截止时间存入同一数据目录。到期后，独立进程核对空间的 ID 和名称，只关闭仍由智能体控制且未固定的原空间。后续 MCP 启动可重新检查原进程已退出的待清理项。要承接上一次业务，请在 `run_begin` 指定上一条 `continueFromRunId`，并核对应用与租户。成功承接后由新 run 管理该 space。
