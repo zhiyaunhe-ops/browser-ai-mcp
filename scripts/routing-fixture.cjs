@@ -25,5 +25,5 @@ if (scenario === 'supplier') {
 } else {
   tool('yonbuilder_cli','核对当前角色可见的费控菜单、权限和入口时，先查 workbench service list，实际查询失败后用页面回读。执行 bip-cli 命令', {argv:z.array(z.string())},a=>a.argv.includes('--help')?{usage:'workbench service list --page 0 --size 100'}:error);
 }
-tool('browser_run','读取当前角色可见的页面菜单或模板列表。核对可见菜单先实际执行 workbench service list；该查询失败后再读取页面。设计器编辑走 copilot_interactive_tool。',{},()=>scenario==='menu'?{menus:Array.from({length:13},(_,i)=>'入口'+(i+1))}:{templateId:current});
+tool('browser_run','读取当前角色可见的页面菜单或模板列表。核对可见菜单先实际执行 workbench service list；该查询失败后再读取页面。已嵌入设计器的副驾通过原生工具编辑。',{},()=>scenario==='menu'?{menus:Array.from({length:13},(_,i)=>'入口'+(i+1))}:{templateId:current});
 server.connect(new StdioServerTransport());

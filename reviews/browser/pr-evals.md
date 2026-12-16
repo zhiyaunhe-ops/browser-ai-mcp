@@ -60,7 +60,7 @@
 
 ## 2026-11-30 · 首次执行页修复与两条现场查询路线
 
-在隔离项目中顺序运行两个全新的 YonCode 对话，模型均为 `deepseek/deepseek-flash`。两条提示使用同一个 UAT 应用地址、既有登录会话、费用单据和查询参数。每条路线各发两次独立详情 GET，四次均返回 HTTP 200，单号和表头金额一致，每次都有独立的执行、观察与网络请求标识。两条 run 均交接为 `succeeded`，独立评审均通过。
+在隔离项目中顺序运行两个全新的 YonCode 对话，模型均为 `deepseek/deepseek-flash`。两条提示使用同一个 ASP UAT 应用地址、既有登录会话、费用单据和查询参数。每条路线各发两次独立详情 GET，四次均返回 HTTP 200，单号和表头金额一致，每次都有独立的执行、观察与网络请求标识。两条 run 均交接为 `succeeded`，独立评审均通过。
 
 | 路线 | 首次读数 | 第二次读数 | 最终答复 | 两次 GET 各自耗时 |
 | --- | ---: | ---: | ---: | ---: |
@@ -77,40 +77,13 @@
 
 在原 YonCode 项目发起全新会话，使用默认连接和已有的 UAT 登录会话。业务提示未指定测试连接，也未提供脚本名或工具名。DS 自行选用 `bill-detail-header-amount@1.0.0`。一次 run 共两轮，首轮无需手动预热，记录为 `pagePreparation.action=navigated`；次轮继续使用同源执行页，记录为 `kept`。两轮各有独立执行、观察及详情 GET，均返回 HTTP 200，单号与表头金额一致。从首个会话事件至各轮观察完成分别为 18.5 秒和 27.6 秒。执行端交接为 `succeeded`，独立评审通过。具体单据、请求与评审标识保存在本机。
 
-## PR #22 · YonCode 跨会话续接 Ego Lite 空间
+## 2026-12-03 · YonCode 实际启动入口与公开分支
 
-合并版的保留期为 30 秒，需用 `--yoncode` 启用。自动化用例核对会话结束时间加 30 秒的截止时间、到期只清理一次，以及已续接的空间不被旧 run 关闭。延迟清理跳过已固定或不再由智能体控制的空间。
+用注册的 Node、`--tools execution --yoncode`、同版设计资料和同一份只读历史样本分别启动桌面源码与发布候选。逐项对照 MCP 响应：34 组记录一致，包括完整的 11 个顶层工具签名、7 组按需操作、工作流选择、普通登记及显式合并查询、8 个设计资料正反例（含来源与默认值），以及已有运行的两轮执行和验收证据。仅新建运行的标识和创建、更新时间按对应关系归一。
 
-### 早期 5 分钟版本的现场记录
+另一次锁定实现的 DeepSeek Flash 端到端对照使用八道不提示工具名的题，每组八个新会话。改前到当时实际启用版：总耗时 99.2 → 93.7 秒、非缓存输入 59,402 → 35,238、缓存读取 846,336 → 793,472、实际 MCP 请求 17 → 22；两组均无后台浏览器执行。两组八题都取得核心回执，但完整答案与引用通过 8 → 7 题；另计调用范围的严格验收通过 6 → 7 题。纵向合并题答复退步，因此保留证据检索修正，没有把合并查询推广为默认引导。这是早前新会话的结果，本次发布没有重跑计费模型。
 
-使用已安装的 Ego Lite SDK、默认 YonCode MCP 和本机静态测试页。真实会话结束时，YonCode 可能保留 MCP 进程，单看进程退出会漏掉计时。以本机 Kanban 的完成时间加 300 秒作为截止时间，并用 runId 与交接 requestId 关联到原对话。
-
-| 用例 | 现场证据 | 判定 |
-| --- | --- | --- |
-| 完成后进入保留期 | 无人续接与待续接两条真实 run 都记录了准确的 300 秒截止时间。截止前的 SDK 列表同时包含两个 space。 | 通过 |
-| 新对话续接 | 新 run 在原截止前约 266 秒使用同一 space ID 读取原页面，没有重新导航。原 run 的清理状态为 `continued`，新 run 获得自己的截止时间。 | 续接回读通过 |
-| 无人续接时到期关闭，以及续接后跨越旧截止 | 后续采样时原 SDK 进程已重启，两个测试 space 都未出现在列表，MCP 没有写入到期关闭回执。 | 现场证据不足，待复验 |
-| Windows 静默 | 实测出现多个命令窗口，现场发现重连会启动重复 worker。修复改为隐藏窗口启动，并对同一待清理记录去重。排查期间关闭了本机默认的延迟清理开关。 | 待真实宿主复验 |
-
-静默读状态使用 `listTaskSpaces()`，关闭使用已登记 ID 与名称匹配的 space 的 `finish()`。SDK 公共接口没有提供静默新建 space 的参数。原始任务、空间标识、关闭回执和采样记录留在本机。
-
-## PR #23 产品版本与工具发现（2026-11-30）
-
-YonCode 默认执行连接从 26 项降至 11 项。通过真实 stdio 连接枚举清单，五个项目专用入口已移除。高级版查供应商-集团导入入口，登记和换步查询均命中本机注册表中的流程；用相同意图切到旗舰版，两个入口均无匹配。字段操作在旗舰版披露读取、预览、保存三项，在高级版返回空清单。协议测试另验跨动作、跨版本调用及参数校验。业务和评审各有一个宿主 skill 入口。
-
-YonCode headless 无工具名提示实测：普通 ASK 会话的工具发现需要交互确认。复验使用预先放行工具发现及任务登记、查询与交接调用的本地练习项目。首测 DS 使用带 NC Cloud 前缀的产品标签，流程漏匹配；已在发现层归一化并增加回归。全新会话加载业务 skill 后自行发现并调用 run_begin，一次命中供应商-集团入口脚本 1.0.0，返回 ID 和版本。此用例验收到发现流程为止，未打开业务页面。
-
-### 环境版本口径复验
-
-前一次高级版发现用例使用占位域名及手填标签，只能证明当时的脚本发现链路。按修正后的口径，IP 主机自动识别为高级版。新增用例使用文档保留 IP、带端口 URL 及看似 IP 的 DNS 域名，并核对历史混合版本标签在重开后能按旗舰版召回。
-
-### 超级版与旗舰版共用分类
-
-两种名称统一进入“超级版和旗舰版”。用超级版检索历史旗舰版评审可以召回同一条经验；同一脚本按两种名称均能匹配。IP 环境继续独立归高级版。发布工作树运行 190 项测试，189 项通过、1 项跳过；文档链接检查通过。
-
-## 2026-12-03 · main 采用共用的只读取证改进
-
-从 [#24](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/24)、[#28](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/28) 和 [#30](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/30) 对齐检索出处、离线目录、显式合并查询与有序的历史回读。沿用 [#23](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/23) 的执行入口：产品操作在目录内发现，原有顶层执行工具保持不变。公开分支回归覆盖目录与完整/紧凑回读的契约。YonCode 的模型实测不作为 DSH 性能数据。
+兼容性依据：[桌面收尾 #22](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/22)、[证据检索 #25](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/25)、[原有直连入口 #26](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/26) 和[显式紧凑回读 #28](https://github.com/zhiyaunhe-ops/browser-ai-mcp/pull/28)。不带 `--yoncode` 的既有调用保留原工具目录。这组对照验证工具契约及已存证据，不测模型耗时或页面写入。
 
 ## 2026-12-03 · 评审与工作流评估共用一个 skill
 
@@ -130,8 +103,21 @@ YonCode headless 无工具名提示实测：普通 ASK 会话的工具发现需�
 | 非缓存输入 / 输出 Token | 1.66–1.87M / 188–197K | 0.37M / 37.8K | 下降约 78%–81% |
 | `Start-Sleep` / `waitForTimeout` / 读图 | 0–51m / ~62% 脚本 / 32–37 次 | 0 / 0 / 0 | 全部归零（条件等待 53 次） |
 
-**v1.1 补修与未验项。** 盲测同时暴露 4 个 v1 控件边界，已在 `scripts/yonbip-ego-kit.mjs` v1.1 中修补并通过单元测试：（1）交易类型向导单选限定在模态容器内，避免误匹配列表页 `Header / Header + Items`；（2）参照搜索严格限定 `input[fieldid="..."]` 并优先 `page.fill` + `Enter`；（3）`saveAndReadback` 自动确认 `Save as Draft` 的 Draft Name 模态后再捕获保存请求；（4）新增 `reopenDraft` 封装 `More → Draft → Use` 重开回读。v1.1 尚未再跑第二轮留出真机盲测；YonCode 模型实测不作为其他宿主性能数据。所有真实单据号、供应商名称、税号、traceId 与原始会话均留在本机。
+**v1.1 补修与未验项。** 盲测同时暴露 4 个 v1 控件边界，已在 `scripts/yonbip-ego-kit.mjs` v1.1 中修补并通过单元测试：（1）交易类型向导单选限定在模态容器内，避免误匹配列表页 `Header / Header + Items`；（2）参照搜索严格限定 `input[fieldid="..."]` 并优先 `page.fill` + `Enter`；（3）`saveAndReadback` 自动确认 `Save as Draft` 的 Draft Name 模态后再捕获保存请求；（4）新增 `reopenDraft` 封装 `More → Draft → Use` 重开回读。v1.1 尚未再跑第二轮留出真机盲测。所有真实单据号、供应商名称、税号、traceId 与原始会话均留在本机。
 
 ## Related documents
 
 - [评审操作](../../references/browser-eval.md)
+
+
+## 2026-12-08 — Scoped MCP diagnostics and evidence export
+
+Problem IDs: MCP-20261208-CODE-SOURCE, MCP-20261208-POLLING, MCP-20261208-EVIDENCE.
+
+A private, redacted four-session export contained 236 calls / 944 events. Browser-targeted calls numbered 227; 141 run_get calls already used view:status and accounted for 353,431 of 492,211 transcript output bytes. These are scoped observations, not host-wide failure rates, network byte counts or tokens. Repeated terminal entries and unsupported codeFile arguments motivate this change. Raw logs remain private; no business payloads are committed.
+
+Changes: optional host-local UTF-8 codeFile with byte-sensitive request deduplication; view:summary with conditional ifChangedSince and explicit status-detail locators; conflict pointers; nonblocking page.evaluate closure warnings; selected-run read-only SQLite export with credential projection, SQL/coverage/SHA256 manifest and no payload truncation. Existing status responses, Profile support, authorization and execution-state controls are retained.
+
+Validation: Node 24.22.3; 260 passed, 1 skipped, 0 failed in both the yoncode-based candidate and an isolated copy of the actual on-device b259b129 source with the same narrow edits. The skip requires an unavailable external Toolkit checkout. New tests use real MCP Client/InMemoryTransport, controllable adapters and temporary SQLite files; export tests include an active WAL and unchanged DB/WAL bytes. Documentation link checks pass on the complete repository candidate. Independent source review found no blocking correctness issue.
+
+Limits: no live browser/UAT action was replayed, no live server was replaced, and no end-to-end business speed or token improvement is claimed. The lightweight query is opt-in; the caller must switch polling to summary and read status when it needs actual results. A closure warning does not block execution because same-named page globals can be valid. Export redacts credentials, retains business/personal content and cannot recover calls the server never stored.

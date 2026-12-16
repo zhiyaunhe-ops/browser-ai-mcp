@@ -1,17 +1,20 @@
 'use strict';
 
+const { clientEnv, reviewHost } = require('../client-context');
+
 const { spawnSync } = require('node:child_process');
 const { existsSync } = require('node:fs');
 const path = require('node:path');
 
-const toolkitEntry = () => process.env.BROWSER_AI_REVIEW_TOOLKIT || path.join(__dirname, '..', 'vendor', 'review', 'review.py');
+const toolkitEntry = () => clientEnv().BROWSER_AI_REVIEW_TOOLKIT || path.join(__dirname, '..', 'vendor', 'review', 'review.py');
 
 function callReviewToolkit(command, input, args = []) {
   const entry = toolkitEntry();
-  const python = process.env.BROWSER_AI_REVIEW_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+  const python = clientEnv().BROWSER_AI_REVIEW_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const failure = (code, message) => Object.assign(new Error(message), { code });
   const result = spawnSync(python, ['-B', '-X', 'utf8', entry, command, ...args], {
-    windowsHide: true, encoding: 'utf8', input: JSON.stringify(input)
+    windowsHide: true, encoding: 'utf8', input: JSON.stringify(input),
+    env: { ...clientEnv(), BROWSER_AI_REVIEW_HOST: reviewHost() }
   });
   if (result.error?.code === 'ENOENT') {
     throw failure('EVAL_PYTHON_MISSING', 'Local evaluation needs Python 3.11+. Set BROWSER_AI_REVIEW_PYTHON to its executable.');

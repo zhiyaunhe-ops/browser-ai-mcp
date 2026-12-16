@@ -7,6 +7,23 @@ const path = require('node:path');
 // SDK, not an allowlist of JavaScript or browser capabilities.
 const UNKNOWN = Symbol('unknown literal');
 const DOM_GLOBALS = new Set(['document', 'window', 'location']);
+// Diagnostic exemptions, not a browser capability allowlist. Unbound page
+// globals remain valid; an outer binding with the same name need not be a capture.
+const PAGE_GLOBALS = new Set([...DOM_GLOBALS,
+  'globalThis', 'self', 'console', 'navigator', 'history', 'localStorage', 'sessionStorage',
+  'performance', 'crypto', 'fetch', 'URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder',
+  'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'queueMicrotask',
+  'requestAnimationFrame', 'cancelAnimationFrame', 'atob', 'btoa', 'AbortController', 'AbortSignal',
+  'Event', 'CustomEvent', 'Node', 'Element', 'HTMLElement', 'MutationObserver', 'DOMParser', 'CSS',
+  'undefined', 'NaN', 'Infinity', 'Object', 'Function', 'Array', 'Number', 'BigInt', 'Boolean',
+  'String', 'Symbol', 'Date', 'RegExp', 'Error', 'EvalError', 'RangeError', 'ReferenceError',
+  'SyntaxError', 'TypeError', 'URIError', 'AggregateError', 'Math', 'JSON', 'Promise',
+  'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'FinalizationRegistry', 'ArrayBuffer',
+  'SharedArrayBuffer', 'DataView', 'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array',
+  'Uint16Array', 'Int32Array', 'Uint32Array', 'Float32Array', 'Float64Array', 'BigInt64Array',
+  'BigUint64Array', 'Atomics', 'Reflect', 'Proxy', 'Intl', 'WebAssembly', 'parseInt', 'parseFloat',
+  'isNaN', 'isFinite', 'decodeURI', 'decodeURIComponent', 'encodeURI', 'encodeURIComponent', 'eval'
+]);
 const UNSUPPORTED = new Set(['$', 'locator', 'frames', 'wait']);
 
 function validateCall(method, args = []) {
@@ -152,6 +169,15 @@ function inspectProgram(code) {
     }
     return null;
   }
+  function outsideBinding(name, scope, boundary) {
+    let outside = false;
+    while (scope) {
+      if (scope.bindings.has(name)) return outside ? scope.bindings.get(name) : null;
+      if (scope === boundary) outside = true;
+      scope = scope.parent;
+    }
+    return null;
+  }
   function chain(node) {
     if (node.type === 'ChainExpression') return chain(node.expression);
     if (node.type === 'Identifier') return !resolve(node.name, scopes.get(node)) ? node.name : null;
@@ -186,8 +212,9 @@ function inspectProgram(code) {
     if (parent?.type === 'UnaryExpression' && parent.operator === 'typeof') return false;
     return true;
   }
-  function check(node, inBrowser = false, functionDepth = 0) {
-    const browser = inBrowser || browserFunctions.has(node);
+  const warnedCaptures = new WeakMap();
+  function check(node, inBrowser = null, functionDepth = 0) {
+    const browser = inBrowser || (browserFunctions.has(node) ? node : null);
     const depth = functionDepth + (isFunction(node) ? 1 : 0);
     const parent = parents.get(node);
     if (['ImportDeclaration', 'ExportNamedDeclaration', 'ExportDefaultDeclaration', 'ExportAllDeclaration'].includes(node.type)) {
@@ -202,6 +229,22 @@ function inspectProgram(code) {
       } else if (node.name === 'ctx' && parent?.type === 'MemberExpression' && parent.object === node) {
         add(depth ? warnings : issues, node, 'ctx is not injected; browser_run provides task, page and input.',
           depth ? 'EGO_CONTEXT_UNCERTAIN' : 'EGO_NODE_CONTEXT');
+      }
+    }
+    if (browser && node.type === 'Identifier' && reference(node, parent) && !PAGE_GLOBALS.has(node.name)) {
+      const binding = outsideBinding(node.name, scopes.get(node), scopes.get(browser));
+      // A serialized named function keeps its own name, including declarations
+      // whose original lexical binding lives outside their function scope.
+      const selfReference = binding === browser && browser.id?.name === node.name;
+      if (binding && !selfReference) {
+        const names = warnedCaptures.get(browser) || new Set();
+        if (!names.has(node.name)) {
+          add(warnings, node,
+            `${node.name} is declared outside this page.evaluate() callback. Node.js closures are not transferred to the Page; pass the value as the second argument and declare a callback parameter. If this is an intentional page global, access it through globalThis.`,
+            'EGO_PAGE_CLOSURE');
+          names.add(node.name);
+          warnedCaptures.set(browser, names);
+        }
       }
     }
     if (!browser && node.type === 'MemberExpression' && chain(node.object) === 'page'

@@ -11,7 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 PROMPTS = {
-    "supplier": "把供应商付款模板 fixture-supplier-001 的供应商字段改为必填，保存并独立回读。当前打开的是 Expense Confirmation。",
+    "supplier": "当前会话明确嵌在 YonBuilder 设计器副驾。把供应商付款模板 fixture-supplier-001 的供应商字段改为必填，保存并独立回读。当前打开的是 Expense Confirmation。",
     "menu": "核对当前角色实际可见的费控菜单，看看是否只有 13 个入口。",
 }
 

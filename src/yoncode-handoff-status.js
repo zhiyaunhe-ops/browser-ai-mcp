@@ -37,9 +37,13 @@ function kanbanClient() {
 
 function matchesHandoff(events, run) {
   return events.some(event => {
-    if (event.sessionUpdate !== 'tool_call' || !event.title?.endsWith('__run_finish')) return false;
+    if (event.sessionUpdate !== 'tool_call') return false;
     try {
-      const args = JSON.parse(event.rawInput);
+      const input = typeof event.rawInput === 'string' ? JSON.parse(event.rawInput) : event.rawInput;
+      const direct = event.title?.endsWith('__run_finish');
+      const viaHost = event.title === 'mcp' && input?.server_name === 'browser-ai' && input.tool_name === 'run_finish';
+      if (!direct && !viaHost) return false;
+      const args = viaHost ? input.arguments : input;
       return args.runId === run.runId && args.requestId === run.feedback?.requestId;
     } catch {
       return false;
@@ -50,9 +54,11 @@ function matchesHandoff(events, run) {
 async function attemptForHandoff(get, run) {
   const projects = await get('/projects');
   const lists = await Promise.all(projects.map(project => get(`/projects/${idSegment(project.id)}/tasks`)));
-  const tasks = lists.flat().filter(task => time(task.updatedAt) >= run.createdAt);
+  // A running task can retain its start timestamp while new tool events arrive.
+  const tasks = lists.flat().filter(task => task.status !== 'DONE' || time(task.updatedAt) >= run.createdAt);
   const attempts = (await Promise.all(tasks.map(task => get(`/tasks/${idSegment(task.id)}/attempts`)))).flat()
-    .filter(attempt => time(attempt.createdAt) <= run.feedback.submittedAt && time(attempt.updatedAt) >= run.createdAt)
+    .filter(attempt => time(attempt.createdAt) <= run.feedback.submittedAt &&
+      (!TERMINAL.has(attempt.status) || time(attempt.updatedAt) >= run.createdAt))
     .sort((a, b) => time(b.updatedAt) - time(a.updatedAt));
   for (const attempt of attempts) {
     if (matchesHandoff(await get(`/attempts/${idSegment(attempt.id)}/logs`), run)) return attempt;
@@ -60,15 +66,17 @@ async function attemptForHandoff(get, run) {
 }
 
 async function readYoncodeHandoff(run, attemptId, get) {
-  if (!run.feedback?.requestId) return null;
+  if (!run.feedback?.requestId) return { unmatched: true };
   try {
     get ||= kanbanClient();
     const attempt = attemptId ? await get(`/attempts/${idSegment(attemptId)}`) : await attemptForHandoff(get, run);
-    if (!attempt) return null;
+    if (!attempt) return attemptId ? null : { unmatched: true };
     const endedAt = time(attempt.updatedAt);
     return { attemptId: attempt.id, endedAt: TERMINAL.has(attempt.status) && Number.isFinite(endedAt) &&
       endedAt >= run.feedback.submittedAt ? endedAt : null };
-  } catch {
+  } catch (error) {
+    // Standalone YonCode sessions may have no local Kanban endpoint.
+    if (!attemptId && error.code === 'ENOENT') return { unmatched: true };
     return null;
   }
 }

@@ -5,7 +5,20 @@ const assert = require('node:assert/strict');
 const { mkdtemp, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { loginEnv } = require('../src/cli-login-env');
+const { loginEnv, employeeRouteRole } = require('../src/cli-login-env');
+
+test('employee route reads the bound account preference without changing explicit account bindings', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'employee-role-'));
+  t.after(() => rm(dir, { force: true, recursive: true }));
+  const file = join(dir, '.env');
+  assert.equal(await employeeRouteRole({}), 'employee');
+  await writeFile(file, 'OTHER=fixture\n');
+  assert.equal(await employeeRouteRole({ file }), 'employee');
+  await writeFile(file, 'ASP_UAT_EMPLOYEE_ROLE=yonyou\n');
+  assert.equal(await employeeRouteRole({ file }), 'yonyou');
+  await writeFile(file, 'ASP_UAT_EMPLOYEE_ROLE=configuration\n');
+  await assert.rejects(employeeRouteRole({ file }), { code: 'UAT_ROLE_UNBOUND' });
+});
 
 test('a bound password reaches only the matching CLI login child', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'cli-login-env-'));
