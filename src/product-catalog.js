@@ -90,7 +90,7 @@ function productCatalog(register, service, toolset) {
   const operations = new Map();
   require('./config-sync').registerSync(operations, service, readProductTools);
   require('./ncc-core').registerNccCore(operations, service);
-  register('product_tools', '用于定向目录查询或调用已知高效原生操作。若任务是字段显隐、必填、只读等批量 UI 配置，已有持久化 JS/API 或匹配脚本时直接 browser_run；不要反复枚举目录或逐字段点按。未知字段主键/保存契约才定向查询 fields、designer、workbench 或 template。只查目录时传 {runId, action}，拿到所需操作和参数即可，不调用具体操作或 run_finish。查设计资料：传 {runId, action:"designer", operation:"yonbuilder_design_knowledge", args:{query:"组件与问题"}}。', {
+  register('product_tools', '用于定向目录查询或调用已知高效原生操作。核对同一 PC 模板多个字段时只调一次 config_sync/snapshot，select 传 dataSource、fields 和可选 expected（visible/required/editable），无需逐字段查询。已定位批量变更用 config_sync 先 preview；不要反复枚举目录或逐字段点按。未知字段主键/保存契约才定向查询 fields、designer、workbench 或 template。只查目录时传 {runId, action}，拿到所需操作和参数即可，不调用具体操作或 run_finish。查设计资料：传 {runId, action:"designer", operation:"yonbuilder_design_knowledge", args:{query:"组件与问题"}}。', {
     runId: z.string().min(1),
     action: z.string().min(1).optional().describe('当前版本可用的 action 分组，见 run_begin.editionRoute 或 product_tools({runId})。'),
     specialist: z.enum(Object.keys(specialties)).optional(),
