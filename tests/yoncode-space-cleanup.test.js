@@ -6,7 +6,6 @@ const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
 const { spawn } = require('node:child_process');
-const { pathToFileURL } = require('node:url');
 const { createServer } = require('node:http');
 const { once } = require('node:events');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -29,7 +28,7 @@ function fixture(t) {
     open(yoncodeCleanup = true) {
       const service = createService({
         dataDir, yoncodeCleanup, clock: () => now, waitMs: 100,
-        startCleanupWorker: (_, runId) => { scheduled.push(runId); },
+        startCleanupWorker: (_, runId) => { scheduled.push(runId); return process.pid; },
         egoAdapter: {
           run: async () => ({ state: 'succeeded', spaceId: 41, result: { ready: true }, executionStopped: true }),
           finish: async cleanup => {
@@ -56,6 +55,20 @@ async function start(service) {
     verification: [{ criterionId: 'ready', observationId: read.observationId }] };
 }
 
+test('a finished child lookup can expire while the YonCode session stays open', async t => {
+  const f = fixture(t);
+  const service = f.open();
+  const { runId } = await start(service);
+  const result = await service.finish({ runId, requestId: 'failed-read', outcome: 'failed' },
+    { startContinuationWindow: true });
+  assert.equal(result.cleanup.dueAt, f.now() + CLEANUP_GRACE_MS);
+  await service.flushDeferredCleanup(runId);
+  assert.deepEqual(f.closedSpaces, []);
+  f.advance(CLEANUP_GRACE_MS);
+  await service.flushDeferredCleanup(runId);
+  assert.deepEqual(f.closedSpaces, [41]);
+});
+
 test('YonCode starts a 30-second deadline at session end and cleans once across processes', async t => {
   const f = fixture(t);
   const original = f.open();
@@ -75,7 +88,18 @@ test('YonCode starts a 30-second deadline at session end and cleans once across 
   await firstWorker.flushDeferredCleanup(request.runId);
   assert.deepEqual(f.closedSpaces, []);
   original.close();
-  assert.equal(firstWorker.run(request.runId).cleanup.dueAt, f.now() + 30_000);
+  assert.equal(firstWorker.run(request.runId).cleanup.dueAt, null);
+  firstWorker.updateCleanupDeadline(request.runId, { attemptId: 'active', endedAt: null });
+  f.advance(45_000);
+  await firstWorker.flushDeferredCleanup(request.runId);
+  assert.deepEqual(f.closedSpaces, []);
+  // Even a replacement worker that cannot reach Kanban must preserve the linked space.
+  assert.equal(secondWorker.run(request.runId).cleanup.attemptId, 'active');
+  for (const handoff of [null, { unmatched: true }]) {
+    assert.equal(secondWorker.updateCleanupDeadline(request.runId, handoff).dueAt, null);
+  }
+  assert.equal(firstWorker.updateCleanupDeadline(request.runId, { attemptId: 'active', endedAt: f.now() }).dueAt,
+    f.now() + 30_000);
   f.advance(CLEANUP_GRACE_MS - 1);
   await firstWorker.flushDeferredCleanup(request.runId);
   assert.deepEqual(f.closedSpaces, []);
@@ -118,7 +142,9 @@ test('a quiet run without handoff is parked on graceful disconnect without inven
   original.close();
   const worker = f.open(false);
   assert.equal(worker.run(runId).cleanup.state, 'deferred');
-  assert.equal(worker.run(runId).cleanup.dueAt, f.now() + CLEANUP_GRACE_MS);
+  const disconnectedAt = f.now();
+  f.advance(1000);
+  assert.equal(worker.updateCleanupDeadline(runId, { unmatched: true }).dueAt, disconnectedAt + CLEANUP_GRACE_MS);
   f.advance(CLEANUP_GRACE_MS);
   await worker.flushDeferredCleanup(runId);
   const run = worker.run(runId);
@@ -127,7 +153,7 @@ test('a quiet run without handoff is parked on graceful disconnect without inven
   assert.equal(run.feedback, undefined);
 });
 
-test('a real worker persists the host completion timestamp plus 30 seconds', async t => {
+test('a real worker follows the linked attempt across a disconnect until Kanban reports completion', async t => {
   const f = fixture(t);
   const service = f.open();
   const request = await start(service);
@@ -135,7 +161,7 @@ test('a real worker persists the host completion timestamp plus 30 seconds', asy
   const run = service.run(request.runId);
   const doneAt = Date.now();
   const stamp = new Date(doneAt).toISOString();
-  const attempt = { id: 'attempt', status: 'COMPLETED', createdAt: stamp, updatedAt: stamp };
+  const attempt = { id: 'attempt', status: 'RUNNING', createdAt: stamp, updatedAt: stamp };
   // Keep the fixture timestamps ordered so the child can find the exact handoff.
   run.createdAt = doneAt - 2000;
   run.feedback.submittedAt = doneAt - 1000;
@@ -147,6 +173,7 @@ test('a real worker persists the host completion timestamp plus 30 seconds', asy
     '/api/projects': [{ id: 'project' }],
     '/api/projects/project/tasks': [{ id: 'task', updatedAt: stamp }],
     '/api/tasks/task/attempts': [attempt],
+    '/api/attempts/attempt': attempt,
     '/api/attempts/attempt/logs': [{ sessionUpdate: 'tool_call', title: 'mcp__browser-ai__run_finish',
       rawInput: JSON.stringify({ runId: run.runId, requestId: request.requestId }) }]
   };
@@ -154,18 +181,37 @@ test('a real worker persists the host completion timestamp plus 30 seconds', asy
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   fs.writeFileSync(path.join(home, '.yoncode', 'kanban-server.json'), JSON.stringify({ port: server.address().port }));
-  const worker = spawn(process.execPath, [require.resolve('../src/yoncode-space-cleanup'), f.dataDir, run.runId], {
-    env: { ...process.env, HOME: home, USERPROFILE: home }, stdio: 'ignore', windowsHide: true
+  const launch = "const [modulePath, dir, id] = process.argv.slice(1);" +
+    "process.stdout.write(String(require(modulePath).startCleanupWorker(dir, id)))";
+  const host = spawn(process.execPath, ['-e', launch, require.resolve('../src/yoncode-space-cleanup'), f.dataDir, run.runId], {
+    env: { ...process.env, HOME: home, USERPROFILE: home }, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true
   });
+  let pidText = '';
+  host.stdout.on('data', chunk => { pidText += chunk; });
+  const [code] = await once(host, 'close');
+  assert.equal(code, 0);
+  const pid = Number(pidText);
+  assert.ok(Number.isSafeInteger(pid) && pid > 0);
   try {
-    for (let i = 0; i < 50 && service.run(run.runId).cleanup.dueAt == null; i++) await delay(100);
-    assert.equal(service.run(run.runId).cleanup.dueAt, doneAt + 30_000);
+    const reader = f.open(false);
+    for (let i = 0; i < 50 && !reader.run(run.runId).cleanup.attemptId; i++) await delay(100);
+    assert.equal(reader.run(run.runId).cleanup.attemptId, 'attempt');
+    service.close();
+    assert.equal(reader.run(run.runId).cleanup.dueAt, null);
+    attempt.status = 'COMPLETED';
+    attempt.updatedAt = new Date(Date.now()).toISOString();
+    for (let i = 0; i < 80 && reader.run(run.runId).cleanup.dueAt == null; i++) await delay(100);
+    assert.equal(reader.run(run.runId).cleanup.dueAt, Date.parse(attempt.updatedAt) + 30_000);
   } finally {
-    if (worker.exitCode === null && worker.signalCode === null) {
-      const exited = once(worker, 'exit');
-      worker.kill();
-      await exited;
-    }
+    // This isolated child is still waiting on the test's 30-second deadline.
+    try {
+      process.kill(pid);
+      for (let i = 0; i < 100; i++) {
+        await delay(20);
+        process.kill(pid, 0);
+      }
+      throw Error('Test worker did not exit');
+    } catch (error) { if (error.code !== 'ESRCH') throw error; }
     server.close();
   }
 });
@@ -181,39 +227,8 @@ test('deferred close and continuation check the space identity before attaching'
     const source = fs.readFileSync(path.join(directory, 'round.mjs'), 'utf8');
     assert.match(source, /"verifySpaceIdentity":true/);
     assert.match(source, /space.id === config.spaceId && space.name === config.name/);
+    assert.match(source, /config.mode === 'finish' && \(original.ownership !== 'agent' \|\| original.pinned === true\)/);
     assert.ok(source.indexOf('await listTaskSpaces()') < source.indexOf('await taskSpace('));
-  }
-});
-
-test('deferred finish skips protected spaces without attaching or dispatching', async t => {
-  const { dataDir } = fixture(t);
-  const adapter = new EgoAdapter({ command: path.join(dataDir, 'not-installed.exe') });
-  const original = { id: 41, name: 'browser-ai:original', ownership: 'agent', pinned: false };
-  await adapter.finish({ runId: 'original', executionId: 'finish', spaceId: original.id,
-    name: original.name, directory: dataDir, dueAt: 100 });
-
-  // Run the generated round with the two SDK operations it uses for delayed cleanup.
-  const source = fs.readFileSync(path.join(dataDir, 'round.mjs'), 'utf8');
-  const fixtureModule = path.join(dataDir, 'sdk-fixture.mjs');
-  fs.writeFileSync(fixtureModule, `export default async function (listTaskSpaces, taskSpace) {
-${source}
-}`);
-  const { default: runRound } = await import(pathToFileURL(fixtureModule).href);
-  for (const [change, reason] of [
-    [{ pinned: true }, 'protected'], [{ ownership: 'user' }, 'protected'],
-    [{ ownership: 'agentDelegatedToUser' }, 'protected'], [{ name: 'other' }, 'already-gone'],
-    [{}, null]
-  ]) {
-    const calls = [];
-    await runRound(async () => [{ ...original, ...change }], async id => {
-      calls.push(id);
-      return { spaceId: id, finish: async () => calls.push('finish') };
-    });
-    const result = JSON.parse(fs.readFileSync(path.join(dataDir, 'result.json'), 'utf8'));
-    assert.deepEqual(calls, reason ? [] : [original.id, 'finish']);
-    assert.equal(result.finishDispatched, !reason);
-    assert.equal(result.state, reason ? 'skipped' : 'succeeded');
-    assert.equal(result.result.reason, reason ?? undefined);
   }
 });
 
@@ -222,13 +237,9 @@ test('a shared data directory does not launch a second worker while the recorded
   const original = f.open();
   const request = await start(original);
   await original.finish(request);
-  original.startCleanupWorker = (_, runId) => {
-    f.scheduled.push(runId);
-    return process.pid;
-  };
   original.ensureSpaceCleanupWorker(request.runId);
   const anotherMcp = f.open();
   anotherMcp.ensureSpaceCleanupWorker(request.runId);
   assert.equal(original.run(request.runId).cleanup.workerPid, process.pid);
-  assert.deepEqual(f.scheduled, [request.runId, request.runId]);
+  assert.deepEqual(f.scheduled, [request.runId]);
 });

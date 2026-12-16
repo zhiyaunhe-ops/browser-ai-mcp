@@ -40,6 +40,25 @@ test('YonCode completion binds the deadline to the exact completed handoff', asy
   assert.deepEqual(calls, ['/attempts/related']);
 });
 
+test('a running attempt with an older task timestamp is linked by the generic MCP handoff', async () => {
+  const run = { runId: 'run', createdAt: 1000, feedback: { submittedAt: 2000, requestId: 'finish' } };
+  const earlier = new Date(500).toISOString();
+  const routes = {
+    '/projects': [{ id: 'project' }],
+    '/projects/project/tasks': [{ id: 'task', status: 'IN_PROGRESS', updatedAt: earlier }],
+    '/tasks/task/attempts': [{ id: 'attempt', status: 'RUNNING', createdAt: earlier, updatedAt: earlier }],
+    '/attempts/attempt/logs': [{ sessionUpdate: 'tool_call', title: 'mcp', rawInput: {
+      server_name: 'browser-ai', tool_name: 'run_finish', arguments: { runId: 'run', requestId: 'finish' }
+    } }]
+  };
+  assert.deepEqual(await readYoncodeHandoff(run, null, async route => routes[route]), { attemptId: 'attempt', endedAt: null });
+});
+
+test('a successful lookup without a matching handoff permits the disconnect fallback', async () => {
+  assert.deepEqual(await readYoncodeHandoff({ feedback: { requestId: 'unmatched' } }, null, async () => []), { unmatched: true });
+  assert.deepEqual(await readYoncodeHandoff({}), { unmatched: true });
+});
+
 test('an unavailable YonCode backend cannot supply a completion timestamp', async () => {
   const run = { feedback: { requestId: 'fixture', submittedAt: 100 } };
   const result = await readYoncodeHandoff(run, 'related', async () => { throw Error('offline'); });

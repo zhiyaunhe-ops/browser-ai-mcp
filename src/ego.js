@@ -1,10 +1,13 @@
 'use strict';
 
+const { clientEnv } = require('./client-context');
+
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
+const { browserBinding } = require('./uat-browser-session');
 
 function read(file) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
@@ -21,9 +24,17 @@ function notStarted(error) {
     error: { code: error?.code || 'EGO_PREPARATION_FAILED', message: String(error?.message || error), executionStarted: false } };
 }
 
+function normalizeProfileId(value) {
+  if (value == null) return null;
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  const match = /^profile\s*(\d+)$/i.exec(trimmed);
+  return match ? `Profile ${match[1]}` : trimmed;
+}
+
 class EgoAdapter {
   constructor(options = {}) {
-    this.command = options.command || process.env.BROWSER_AI_EGO_BIN || 'ego-browser';
+    this.command = options.command || clientEnv().BROWSER_AI_EGO_BIN || 'ego-browser';
     this.children = new Map();
   }
 
@@ -37,8 +48,15 @@ class EgoAdapter {
     const directory = options.directory;
     fs.mkdirSync(directory, { recursive: true });
     const script = path.join(directory, 'round.mjs');
+    const profileId = normalizeProfileId(options.profileId);
+    const browserLogin = options.mode === 'run' && browserBinding(options.runUrl, options.accountProfileId || profileId, clientEnv());
+    if (options.accountProfileId) {
+      if (!browserLogin || !profileId) throw new Error('Missing role binding');
+      Object.assign(browserLogin, { profileId, observeOnlyLogin: true });
+    }
     const configuration = { runId: options.runId, executionId: options.executionId,
-      spaceId: options.spaceId ?? null, name: options.name || `browser-ai:${options.runId}`,
+      spaceId: options.spaceId ?? null, profileId,
+      name: options.name || `browser-ai:${options.runId}`,
       pageLabel: options.pageLabel || 'p1', args: options.args ?? null, pageMemoRead: options.pageMemoRead,
       preparePage: options.preparePage ?? null,
       verifySpaceIdentity: options.verifySpaceIdentity === true || options.dueAt != null,
@@ -48,12 +66,15 @@ class EgoAdapter {
     // ego-browser nodejs, not in the MCP host's ordinary Node environment.
     // 每轮注入的 memo prelude：在 page 可见处安装补丁（坐标点击自动补 label、计数、ys 助手）。
     // 用户代码放在其后，行号会整体后移，报错位置按诊断里的 stack 对齐即可。
+    const loginModule = pathToFileURL(require.resolve('./uat-browser-session')).href;
     const memoPath = path.join(__dirname, '..', 'scripts', 'ego-memo.mjs');
     const networkPath = path.join(__dirname, '..', 'scripts', 'ego-network.mjs');
     const cookieGuardPath = path.join(__dirname, '..', 'scripts', 'ego-cookie-guard.mjs');
     const preparePath = path.join(__dirname, '..', 'scripts', 'ego-page-prepare.mjs');
+    const controlsPath = path.join(__dirname, '..', 'scripts', 'ego-controls.mjs');
     const memoRevision = createHash('sha256');
-    for (const file of [memoPath, networkPath, cookieGuardPath, preparePath, path.join(__dirname, 'memo.js'),
+    for (const file of [controlsPath, path.join(__dirname, '..', 'scripts', 'yonbip-ego-kit.mjs'),
+      memoPath, networkPath, cookieGuardPath, preparePath, path.join(__dirname, 'memo.js'),
       path.join(__dirname, '..', 'scripts', 'ys-locate.mjs'),
       path.join(__dirname, '..', 'scripts', 'ys-page.mjs'),
       path.join(__dirname, '..', 'scripts', 'ys-transfer.mjs'), path.join(__dirname, 'program-contract.js')]) {
@@ -65,7 +86,7 @@ class EgoAdapter {
     const networkUrl = `${pathToFileURL(networkPath).href}?revision=${revision}`;
     const cookieGuardUrl = `${pathToFileURL(cookieGuardPath).href}?revision=${revision}`;
     const prepareUrl = `${pathToFileURL(preparePath).href}?revision=${revision}`;
-    const memoEnabled = options.memo !== false && process.env.EGO_MEMO !== '0';
+    const memoEnabled = options.memo !== false && clientEnv().EGO_MEMO !== '0';
     const prelude = `
 const { createNetworkCapture } = await import(${JSON.stringify(networkUrl)});
 networkCapture = createNetworkCapture(config.executionId);
@@ -87,11 +108,22 @@ let memoModule;
 let memoPage;
 let networkCapture;
 let pagePreparation = null;
+let browserSession;
 let finishDispatched = false;
+const roundStart = performance.now();
+let scriptStart;
+let scriptEnd;
 try {
   await save('started.json', { executionId: config.executionId, pid: process.pid, startedAt: Date.now() });
+  const checkProfile = config.mode === 'run' && config.spaceId != null && config.profileId;
+  const spaces = checkProfile || config.verifySpaceIdentity ? await listTaskSpaces() : [];
+  if (checkProfile) {
+    const current = spaces.find(space => space.id === config.spaceId);
+    if (current?.profileId !== config.profileId) {
+      throw Object.assign(new Error('Existing TaskSpace does not match the requested Profile.'), { code: 'PROFILE_MISMATCH' });
+    }
+  }
   if (config.verifySpaceIdentity) {
-    const spaces = await listTaskSpaces();
     const original = spaces.find(space => space.id === config.spaceId && space.name === config.name);
     if (!original) {
       throw Object.assign(new Error('The original Ego space is no longer present'), { code: 'EGO_TASK_SPACE_IDENTITY_CHANGED' });
@@ -102,7 +134,10 @@ try {
   }
   task = config.resumeAfterUserAction
     ? await takeOverTaskSpace(config.spaceId)
-    : await taskSpace(config.spaceId ?? config.name);
+    : await taskSpace(
+        config.spaceId ?? config.name,
+        config.spaceId == null && config.profileId ? { profileId: config.profileId } : undefined
+      );
   await save('context.json', { executionId: config.executionId, spaceId: task.spaceId });
   let result;
   if (config.mode === 'finish') {
@@ -113,17 +148,23 @@ try {
     const page = task.page(config.pageLabel);
     const { installCookieGuard } = await import(${JSON.stringify(cookieGuardUrl)});
     installCookieGuard(task, page);
+${browserLogin ? `    const { ensureBrowserSession } = await import(${JSON.stringify(loginModule)});
+    browserSession = await ensureBrowserSession(task, page, ${JSON.stringify(browserLogin)});` : ''}
     if (config.preparePage) {
       const { preparePage } = await import(${JSON.stringify(prepareUrl)});
       pagePreparation = await preparePage(page, config.preparePage.url);
     }
     const input = config.args;
+    const { bindControls } = await import(${JSON.stringify(pathToFileURL(controlsPath).href + '?revision=' + revision)});
+    const { ui, bip } = bindControls(page);
 ${prelude}
     // Bind helpers to this execution instead of the daemon's mutable global.
     const ys = ${memoEnabled} ? page.ys : undefined;
+    scriptStart = performance.now();
     result = await (async () => {
 ${options.mode === 'run' ? options.code : ''}
     })();
+    scriptEnd = performance.now();
   }
   envelope = { executionId: config.executionId, runId: config.runId,
     spaceId: task.spaceId, state: 'succeeded', result: result === undefined ? null : result,
@@ -131,8 +172,17 @@ ${options.mode === 'run' ? options.code : ''}
   // Serialize before saving so non-JSON return values become a captured error.
   JSON.stringify(envelope);
 } catch (error) {
-  const message = String(error?.message || error);
+  let message = String(error?.message || error);
   const code = error?.code || error?.error_code || 'EGO_EXECUTION_FAILED';
+  if (!task && config.spaceId == null && config.profileId && code === 'EGO_PROFILE_NOT_FOUND') {
+    message += '; requested profileId=' + JSON.stringify(config.profileId);
+    try {
+      const available = (await profiles()).map(({ id, name }) => ({ id, name }));
+      message += '; available profiles (use id, not display name): ' + JSON.stringify(available);
+    } catch {
+      message += '; this Ego instance could not list its available profile IDs';
+    }
+  }
   pagePreparation = error?.pagePreparation || pagePreparation;
   const late = error?.mayHaveLateEffects === true || error?.executionStopped === false;
   // Cleanup (mode 'finish') has no verification step of its own. A space that is
@@ -154,6 +204,8 @@ ${options.mode === 'run' ? options.code : ''}
         message, mayHaveLateEffects: late }, finishedAt: Date.now() };
   }
 }
+const captureStart = performance.now();
+if (browserSession) envelope.browserSession = browserSession;
 if (pagePreparation) envelope.pagePreparation = pagePreparation;
 // Capture settled reads even when user code failed. No memo means unavailable,
 // rather than a fabricated zero-reader round. Never replace the original error.
@@ -172,6 +224,11 @@ if (${memoEnabled} && memoModule && memoPage && config.pageMemoRead && envelope.
   try { envelope.pageContext = await memoModule.readMemoContext(memoPage, config.pageMemoRead); }
   catch { /* A closed or navigating page can no longer supply a reminder. */ }
 }
+if (scriptStart != null) envelope.timings = {
+  setupMs: Math.round(scriptStart - roundStart),
+  scriptMs: Math.round((scriptEnd ?? captureStart) - scriptStart),
+  captureMs: Math.round(performance.now() - captureStart)
+};
 await save('result.json', envelope);
 `;
     fs.writeFileSync(script, source, 'utf8');
@@ -338,4 +395,4 @@ await save('result.json', envelope);
   }
 }
 
-module.exports = { EgoAdapter };
+module.exports = { EgoAdapter, normalizeProfileId };

@@ -1,5 +1,7 @@
 'use strict';
 
+const { clientEnv } = require('./client-context');
+
 const { execFile } = require('node:child_process');
 const path = require('node:path');
 const { promisify } = require('node:util');
@@ -35,11 +37,11 @@ function tableQuery(schema, name) {
 }
 
 async function liveQuery(query) {
-  if (!process.env.BROWSER_AI_SCHEMA_CONNECTION) throw error('DB_SCHEMA_SETUP','Set BROWSER_AI_SCHEMA_CONNECTION to a read-only SQL Server connection string.');
+  if (!clientEnv().BROWSER_AI_SCHEMA_CONNECTION) throw error('DB_SCHEMA_SETUP','Set BROWSER_AI_SCHEMA_CONNECTION to a read-only SQL Server connection string.');
   const sql = `SELECT (SELECT DB_NAME() AS databaseName,SYSUTCDATETIME() AS queriedAt,JSON_QUERY((${query} FOR JSON PATH)) AS items FOR JSON PATH, WITHOUT_ARRAY_WRAPPER) AS payload`;
   try {
     const {stdout} = await run('pwsh', ['-NoProfile','-NonInteractive','-File',path.join(__dirname,'schema-read.ps1')], {
-      timeout:45000,windowsHide:true,maxBuffer:8*1024*1024,env:{...process.env,BROWSER_AI_SCHEMA_QUERY:sql}
+      timeout:45000,windowsHide:true,maxBuffer:8*1024*1024,env:{...clientEnv(),BROWSER_AI_SCHEMA_QUERY:sql}
     });
     return JSON.parse(stdout);
   } catch { throw error('DB_SCHEMA_READ','Could not read metadata from the configured database.'); }

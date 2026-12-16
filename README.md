@@ -25,10 +25,60 @@
 
 ## 开发
 
+本仓库统一在 `main` 维护。默认启动使用版本目录；YonCode 使用 `node src/mcp.js --tools execution --yoncode`，无需切换分支。角色绑定的工作台续登、查询回执和空间交接按宿主启用。独立配置继续支持显式 CLI 会话和指定目标租户。
+
+### 在员工菜单打开的 MDF 列表核对单据
+
+只知道页面文字，不知道字段键时，从员工工作台一次查单并读表头：
+
+```json
+{"runId":"RUN_ID","purpose":"execute","mdf":{"menu":"菜单全名","billCode":"目标单号","headerLabels":["Total (Incl. Tax)","Cost Department"]}}
+```
+
+已在列表时省略 `menu`；已在详情时用 `purpose:"observe"` 和 `mdf:{"headerLabels":["Cost Department"]}`，不重开。可同时用 `headerFields` 查已知键。以上调用都不传 code 或 args。
+
+ASP UAT 普通员工查单：`run_begin` 按角色绑定账号，用返回的实际 `profileId`。把预期姓名、部门全名和工作台标题（或标题前缀）放在 `mdf.employee`，即可在点击前核实现场身份、租户、非管理员标志及菜单，无需拼装页面脚本。例：
+
+```json
+{"runId":"RUN_ID","profileId":"实际 Profile","purpose":"execute","mdf":{"menu":"菜单全名","employee":{"name":"员工姓名","department":"部门全名","title":"工作台标题"},"billCode":"目标单号","headerLabels":["Amount"]}}
+```
+
+题目另有指定租户 ID 时可填 `employee.tenant`，它只用于比对，不会改绑。用 `result.workbench` 核对返回的姓名、租户、部门、标题和实际菜单；YonCode 的 `queryReceipt.workbench` 也包含此证据。只核入口不进业务时改用 `purpose:"observe"`，在 `mdf` 中只保留 `employee` 和 `menu`。观察只确认已加载的菜单节点，不能代替实际点击和列表回读。
+
+检查 `result.ok` 和 `result.mdf`。按当前活动详情可见的 MDF 表头标签精确匹配，只合并空白，不猜同义词。匹配范围不受 `fieldLabels` 前 36 项预览限制。
+
+- `labelMatches[标签]` 的 `visibleCount` 和 `hiddenCount` 是活动页签里该表头标签的可见和隐藏节点数。`status` 为 `matched` 时，按返回的 `key` 读 `fields[key].display`。按标签只读显示，不额外取原值。
+- `hidden` 表示活动页签内只找到隐藏的同名表头标签，不返回隐藏值；`not_visible` 表示未见精确标签；`ambiguous` 表示重名或有多个控件。看到 `lookup.nextAction:"report_gap"` 直接说明缺口，不用近似字段替代。没有可用标签时为 `unavailable`，标签可见但不能读值时为 `unreadable`。
+
+查单自动核对单号和日期，唯一状态标签见 `mdf.statusText`。查单结果及 `run_get(view:"status")` 最新执行的 `lookup` 只覆盖本次回读。`verified` 是同号摘要，`notRendered` 指未渲染，`missing` 列出缺项。所问已齐且 `nextAction:"answer"` 即可答复；正式验收仍需独立观察。不指定字段时只确认单据基本信息；目标中的双下划线控件键及 vdef、ndefnum 数字键会补查标签和状态，不因推断出键而导出字段值。
+
+YonCode 查单时，拿到顶层 `queryReceipt` 就能按 `document`、`fields` 和 `missing` 答复。`answered_with_gaps` 表示已查完本页，部分标签隐藏、重名或没找到。漏传末尾冒号时，`variants` 单列带冒号的可见标签计数，不按近似键取值。仅查询时不用 `run_finish`。
+
+同一连接取到该回包后仍可补查。若此前只有已结束的只读观察且最后一次观察成功，此后没有新步骤或显式交接，连接断开时自动以 `lookup_returned` 进入评估。若宿主先退出，下次执行服务恢复时按原回执补交接。评估可按 `feedback.query.executionId` 定位原结果，业务验收结论仍是 `unknown`。正式验收、此前有其他执行操作、结果不明或只取得轮询摘要时不会自动交接。
+
+组合操作时也可用 `args:{code:"目标单号"}` 加以下脚本：
+
+```js
+return await bip.openBill(input.code, { headerFields: ["vouchdate", "nsummny"] });
+```
+
+列表控件出现可能早于数据。脚本等待行模型和渲染的单号链接匹配，点击一次，再核对活动页签、详情控件和模型单号。只查当前已渲染的行，不翻页、不改筛选。`bill_not_visible` 不能证明单据不存在；`detail_not_confirmed` 时先检查当前页，不重复点击。批量步骤用 `{do:"openBill", code:input.code}`。成功只表示同号详情已打开。
+
+### 哪些调用可以省略 requestId
+
+- MCP 的 `run_begin` 和 `browser_run(purpose:"observe")` 省略时分别新建 run、获取新观察，并返回生成的 `requestId`。重试原请求时沿用原键；已拿到执行编号则用 `run_get`。
+- `browser_run(purpose:"execute", mdf:…)` 省略时，同一 run、相同页签和 MDF 参数的重试复用原执行，调整 `waitMs` 不重复点击。需要新读数用 `observe`；确需再次导航时显式给新键。
+- YonCode 的 `mdf.billCode` 查单同时省略 `requestId` 和 `waitMs` 时，MCP 会等到该轮完成，最多 15 秒。其他调用仍默认等 4 秒。显式 `waitMs` 范围仍为 0–5000 毫秒。若仍在执行，用原 `executionId` 查 `run_get`。
+- 普通 `run_finish` 会对同轮相同交接去重。脚本执行（`execute` 的 `code`、`codeFile`、`script`）和显式重试清理（`retryCleanup:true`）仍须指定 `requestId`。
+
+
 运行 `npm test`；文档链接用 `npm run check:docs` 检查。已安装 Ego Lite 时可运行 `npm run test:e2e`。
 
 ## Related documents
 
 - [安装、升级与 skill 迁移](install.md)
 - [浏览器评估报告](reviews/browser/README.md)
-- [YonCode 维护分支及业务脚本库](https://github.com/zhiyaunhe-ops/browser-ai-mcp/tree/yoncode/procedures)
+- [业务脚本库](procedures/README.md)
+- [多账号与工作台验收](references/browser-workflows.md)
+- [YonCode 运行评估示例](references/mcp-evaluation.md)
+- [YonCode 原有技能入口](yoncode/skills/iuap-yonbuilder-browser/SKILL.md)

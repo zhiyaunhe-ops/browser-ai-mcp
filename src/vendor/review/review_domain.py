@@ -1,4 +1,5 @@
 """Product-edition scope for reusable review knowledge."""
+import os
 import re
 from ipaddress import ip_address
 from urllib.parse import urlsplit
@@ -26,8 +27,6 @@ def resolve_domain(data):
     label = tag or previous or ""
     if SHARED_LABEL.fullmatch(label):
         return SHARED_EDITION
-    if PREMIUM_LABEL.fullmatch(label):
-        return "高级版"
     url = data.get("url")
     if url:
         target = urlsplit(url)
@@ -55,7 +54,11 @@ def resolve_domain(data):
     known = HISTORICAL_DOMAINS.get(data.get("review_id"))
     if known or tool == "asp_workbench_query_general_applications" or default_expense_template or (
             asp and any(term in context for term in EXPENSE_TERMS)):
+        if tag and not SHARED_LABEL.fullmatch(tag) and os.environ.get("BROWSER_AI_REVIEW_HOST") != "yoncode":
+            raise ValueError(f"ASP 费控的产品版本标签是「{SHARED_EDITION}」")
         return SHARED_EDITION
+    if PREMIUM_LABEL.fullmatch(label):
+        return "高级版"
     if tag and (tag in ("测试", "生产", "开发") or ENVIRONMENT.fullmatch(tag) or
                 (("版" in tag or "用友" in context or "yonbip" in context or asp) and ENVIRONMENT.search(tag))):
         raise ValueError("用友的 domain_tag 使用产品版本；环境请记录在运行证据中")

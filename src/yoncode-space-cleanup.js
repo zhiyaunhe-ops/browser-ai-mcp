@@ -9,7 +9,8 @@ const POLL_MS = 1000;
 
 function startCleanupWorker(directory, runId) {
   const child = spawn(process.execPath, [__filename, directory, runId], {
-    detached: process.platform !== 'win32', stdio: 'ignore', windowsHide: true, cwd: __dirname
+    // A non-detached child belongs to the Windows host job and dies with stdio.
+    detached: true, stdio: 'ignore', windowsHide: true, cwd: __dirname
   });
   child.on('error', error => process.stderr.write(`Unable to start Ego space cleanup: ${error.message}\n`));
   child.unref();
@@ -26,17 +27,14 @@ function hostAlive(pid) {
 }
 
 async function cleanupAfterHost(service, runId) {
-  let attemptId;
   let checkAgainAt = 0;
   while (true) {
     const run = service.run(runId);
     let { cleanup } = run;
     if (cleanup.state !== 'deferred') return;
     if (cleanup.dueAt == null && service.now() >= checkAgainAt) {
-      const handoff = await readYoncodeHandoff(run, attemptId);
-      attemptId = handoff?.attemptId ?? attemptId;
-      if (handoff?.endedAt != null) cleanup = service.markYoncodeSessionEnded(runId, handoff.endedAt);
-      else if (!attemptId && !hostAlive(cleanup.hostPid)) cleanup = service.markYoncodeSessionEnded(runId);
+      const handoff = await readYoncodeHandoff(run, cleanup.attemptId);
+      cleanup = service.updateCleanupDeadline(runId, handoff);
       checkAgainAt = service.now() + 5000;
     }
     if (cleanup.state !== 'deferred') return;
@@ -49,7 +47,7 @@ async function cleanupAfterHost(service, runId) {
   }
 }
 
-module.exports = { CLEANUP_GRACE_MS, startCleanupWorker, hostAlive };
+module.exports = { CLEANUP_GRACE_MS, startCleanupWorker, hostAlive, cleanupAfterHost };
 
 if (require.main === module) {
   const [, , dataDir, runId] = process.argv;

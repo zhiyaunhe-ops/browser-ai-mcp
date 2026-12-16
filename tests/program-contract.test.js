@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const vm = require('node:vm');
 const { inspectProgram, assertProgram, validateCall, assertCall } = require('../src/program-contract');
 
 function issueCodes(code) {
@@ -31,6 +32,94 @@ test('program inspection warns when an unmarked function closes over browser glo
   const result = inspectProgram('function readLater() { return document.title; }');
   assert.deepEqual(result.issues, []);
   assert.ok(result.warnings.some(warning => warning.code === 'EGO_CONTEXT_UNCERTAIN'));
+});
+
+test('observed outer sel capture is diagnosed and passing it as an argument works across realms', async () => {
+  // Reproduce the two-round shape of the recorded failure without opening a
+  // browser or replaying its preceding UI action.
+  const code = `const sel = await page.evaluate(() => true);
+const out = await page.evaluate(() => {
+  const txt = 'Browser fixture';
+  return sel ? txt.slice(0, 900) : txt.slice(0, 400);
+});
+return { sel, out };`;
+  const browser = vm.createContext({});
+  const page = { evaluate(callback, argument) {
+    browser.__input = argument;
+    return vm.runInContext(`(${callback.toString()})(__input)`, browser);
+  } };
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  await assert.rejects(new AsyncFunction('page', code)(page), error =>
+    error.name === 'ReferenceError' && /sel is not defined/.test(error.message));
+  const result = assertProgram(code);
+  assert.deepEqual(result.issues, []);
+  assert.equal(result.warnings.length, 1);
+  assert.equal(result.warnings[0].code, 'EGO_PAGE_CLOSURE');
+  assert.equal(result.warnings[0].line, 4);
+  assert.match(result.warnings[0].message, /sel.*second argument/);
+
+  const corrected = code.replace('page.evaluate(() => {', 'page.evaluate((sel) => {')
+    .replace('\n});\nreturn', '\n}, sel);\nreturn');
+  assert.deepEqual(inspectProgram(corrected), { issues: [], warnings: [] });
+  assert.deepEqual(await new AsyncFunction('page', corrected)(page), { sel: true, out: 'Browser fixture' });
+});
+
+test('capture warnings follow outer bindings through named callbacks, aliases and nested functions', () => {
+  for (const code of [
+    'const sel = true; await page.evaluate(() => sel);',
+    'let sel = true; const read = () => sel; const alias = read; await page.evaluate(alias);',
+    'const sel = true; function read() { return sel; } await page.evaluate(read);',
+    'async function run(sel) { return page.evaluate(() => sel); }',
+    'for (const sel of [true]) { await page.evaluate(() => sel); }',
+    'const sel = true; await page.evaluate(() => { const nested = () => sel; return nested(); });',
+    'const sel = true; await page.evaluate(() => { { const sel = false; } return sel; });',
+    'const sel = true; await page.evaluate(() => ({ sel }));',
+    'const sel = "key"; await page.evaluate(() => ({ [sel]: true }));'
+  ]) {
+    const result = inspectProgram(code);
+    assert.deepEqual(result.issues, [], code);
+    assert.equal(result.warnings.length, 1, code);
+    assert.equal(result.warnings[0].code, 'EGO_PAGE_CLOSURE', code);
+    assert.match(result.warnings[0].message, /^sel is declared outside/, code);
+  }
+  const result = inspectProgram('const sel = true; await page.evaluate(() => [sel, sel, sel]);');
+  assert.equal(result.warnings.length, 1, 'one actionable warning per name and callback');
+});
+
+test('callback parameters and local bindings remain available to nested browser functions', () => {
+  for (const code of [
+    'const sel = true; await page.evaluate(sel => sel, sel);',
+    'const sel = true; await page.evaluate(({ sel }) => { const inner = () => sel; return inner(); }, { sel });',
+    'const sel = true; await page.evaluate(() => { const sel = false; return () => sel; });',
+    'const sel = true; await page.evaluate(() => { var sel = false; return sel; });',
+    'const sel = true; await page.evaluate(() => { try { throw false; } catch (sel) { return sel; } });',
+    'const sel = true; await page.evaluate(() => { for (const sel of [false]) return sel; });',
+    'const sel = true; await page.evaluate(() => { function inner(sel) { return sel; } return inner(false); });',
+    'const sel = true; await page.evaluate(() => { class sel { read() { return sel; } } return new sel(); });',
+    'function read() { return read; } await page.evaluate(read);',
+    'await page.evaluate(function read() { return read; });'
+  ]) assert.deepEqual(inspectProgram(code), { issues: [], warnings: [] }, code);
+});
+
+test('page globals, property names and optional global probes are not reported as captures', () => {
+  for (const code of [
+    'await page.evaluate(() => [document.title, navigator.language, customPageGlobal]);',
+    'const document = {}; const JSON = {}; const URL = {}; await page.evaluate(() => [document.title, JSON.stringify(1), new URL(location.href).host]);',
+    'const sel = true; await page.evaluate(() => ({ sel: globalThis.sel }));',
+    'const sel = true; await page.evaluate(() => ({ sel() { return document.title; } }));',
+    'const sel = true; await page.evaluate(() => typeof sel);',
+    'const sel = true; const page = { evaluate(fn) { return fn(); } }; page.evaluate(() => sel);'
+  ]) assert.deepEqual(inspectProgram(code), { issues: [], warnings: [] }, code);
+});
+
+test('possible outer captures stay warnings because a page can independently define the same global', async () => {
+  const code = 'const sel = false; return await page.evaluate(() => sel);';
+  const result = assertProgram(code);
+  assert.equal(result.warnings[0].code, 'EGO_PAGE_CLOSURE');
+  const browser = vm.createContext({ sel: true });
+  const page = { evaluate: callback => vm.runInContext(`(${callback.toString()})()`, browser) };
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  assert.equal(await new AsyncFunction('page', code)(page), true);
 });
 
 test('assertProgram exposes a stable contract error with located issues', () => {

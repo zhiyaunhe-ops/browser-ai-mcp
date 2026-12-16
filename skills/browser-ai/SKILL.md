@@ -28,6 +28,8 @@ description: 启动 MCP 时先按 domain_tag 锁定用友产品版本，再走�
 
 ## 页面操作与验收
 
+从工作台查单时，在同一 run 传 `browser_run({runId,purpose:"execute",mdf:{menu:"菜单名",billCode:"单号",headerLabels:["页面标签"]}})`。只查显示用空 criteria。绑定的普通员工可加 `mdf.employee:{name,department,title}` 核对姓名、部门和工作台标题。YonCode 省略 requestId 和 waitMs 时自动等候查单结果，收到 queryReceipt 后按字段和缺口答复，无须另行 run_finish。脚本写入仍须唯一 requestId 和独立回读。
+
 1. 用 `run_begin` 登记目标、URL 和可独立读取的验收条件。有原始会话标识时填入 `sessionSource`。
 2. 查看返回的流程与适用条件。匹配的流程可把 `invoke.script` 直接传给 `browser_run`。自定义脚本按当前 ego-browser 的 Page 与 TaskSpace API 编写。
 3. 在同一 run 中按顺序执行，用 `run_get` 查看该轮的 `executionId`。定位用友控件时，按页面、表格行和字段缩小范围。核对业务请求时，用 `evidence_query` 读取该轮的 API 记录。

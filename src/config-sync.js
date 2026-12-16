@@ -7,6 +7,7 @@ const os = require('node:os');
 const { Script } = require('node:vm');
 const { isDeepStrictEqual: equal } = require('node:util');
 const { updateTemplateField } = require('./asp-template');
+const { clientEnv } = require('./client-context');
 
 const id = z.string().regex(/^[\w][\w.:-]*$/);
 const text = z.string().trim().min(1);
@@ -33,7 +34,7 @@ const udf = z.object({
     formula: text.optional(), properties: z.object({ cControlType: id, cEnumType: id.optional(),
       bEnum: z.boolean().optional() }).strict().optional() }).strict()
 }).strict();
-const scope = { runId: text, sessionId: id, targetTenantId: id };
+const scope = { runId: text, sessionId: id.optional(), targetTenantId: id };
 const batch = { ...scope, requestId: z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),
   changes: z.array(z.discriminatedUnion('kind', [field, enumeration, script, udf])).min(1).max(50) };
 
@@ -71,10 +72,11 @@ function registerSync(operations, service, read) {
   function client(a) {
     const { runId, sessionId, targetTenantId } = a;
     const run = service.run(runId);
+    check(sessionId || run.profileId, 'Provide sessionId or use a profile-bound run');
     check(!run.browserRole || run.browserRole === 'configuration', 'Configuration role required');
     const cli = (...argv) => read({ runId, action: 'cli', operation: 'yonbuilder_cli',
       args: { entry: 'bip-cli', targetTenantId, argv: [...argv, '--format', 'json',
-        '--session-id', sessionId] } });
+        ...(sessionId ? ['--session-id', sessionId] : [])] } });
     const visibilityHelp = () => read({ runId, action: 'cli', operation: 'yonbuilder_cli',
       args: { entry: 'bip-cli', argv: ['yonbuilder', 'ui', 'set-prop', '--help'] } });
     return { cli, run, visibilityHelp, fieldSet: args => read({ runId, action: 'fields', operation: 'yonbuilder_field_set',
@@ -299,8 +301,9 @@ async function prepare(ctx, c, index) {
   }
   if (c.kind === 'udf') {
     const { kind, before, ...input } = c;
-    check(process.env.BROWSER_AI_TARGET_TENANT_ID === ctx.targetTenantId && (c.fieldScope === 'detail') === Boolean(c.detailEntity) &&
-      Object.keys(c.changes).length && (!ctx.writing || Object.keys(before).length), 'Set BROWSER_AI_TARGET_TENANT_ID for the dedicated configuration browser and provide exact UDF scope');
+    const bound = ctx.run.profileId || clientEnv().BROWSER_AI_TARGET_TENANT_ID === ctx.targetTenantId;
+    check(bound && (c.fieldScope === 'detail') === Boolean(c.detailEntity) &&
+      Object.keys(c.changes).length && (!ctx.writing || Object.keys(before).length), 'Bind a configuration profile or dedicated target tenant and provide exact UDF scope');
     const identity = await cli('whoami');
     check(identity.tenantid === ctx.targetTenantId, 'UDF tenant mismatch');
     const key = [c.templateId, c.fieldId, c.field].join('/');
