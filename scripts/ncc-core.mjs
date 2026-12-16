@@ -414,13 +414,18 @@ export function flattenMenuItems(node, out = [], seen = new Set(), depth = 0) {
 export async function workbenchCatalog(page, input = {}) {
   const timeoutMs = Number.isInteger(input.timeoutMs) && input.timeoutMs > 0 ? input.timeoutMs : 20000;
   await ensureNcCloudUrl(page, input.runUrl, timeoutMs);
-  const res = await evalAjax(page, {
+  const call = () => evalAjax(page, {
     url: '/nccloud/platform/appregister/queryworkbench.do',
     method: 'POST',
     target: input.target || 'top',
     data: {},
     timeoutMs
   });
+  let res = await call();
+  if (!res.ok && /nc-lightapp-front\.ajax is unavailable/i.test(res.error || '')) {
+    await ensureWorkbenchReady(page, input.runUrl, timeoutMs);
+    res = await call();
+  }
   if (!res.ok) {
     return {
       ok: false,
@@ -449,7 +454,7 @@ export async function searchNode(page, input = {}) {
   const limit = Number.isInteger(input.limit) && input.limit > 0 ? Math.min(input.limit, 50) : 20;
   const timeoutMs = Number.isInteger(input.timeoutMs) && input.timeoutMs > 0 ? input.timeoutMs : 15000;
   await ensureNcCloudUrl(page, input.runUrl, timeoutMs);
-  const res = await evalAjax(page, {
+  const callSearch = () => evalAjax(page, {
     url: '/nccloud/platform/appregister/searchmenuitem.do',
     method: 'POST',
     target: input.target || 'auto',
@@ -457,6 +462,11 @@ export async function searchNode(page, input = {}) {
     data: { search_content: keyword, apptype: '1' },
     timeoutMs
   });
+  let res = await callSearch();
+  if (!res.ok && /nc-lightapp-front\.ajax is unavailable/i.test(res.error || '')) {
+    await ensureWorkbenchReady(page, input.runUrl, timeoutMs);
+    res = await callSearch();
+  }
   if (!res.ok) {
     return {
       ok: false,

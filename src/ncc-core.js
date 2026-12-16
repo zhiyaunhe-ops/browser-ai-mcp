@@ -81,7 +81,7 @@ function nccModuleUrl() {
   return `${pathToFileURL(nccScriptPath).href}?revision=${hash}`;
 }
 
-async function runNccOperation(service, { runId, requestId, pageLabel, timeoutMs = 30000 }, businessTool, fnName, purpose, input, scriptPath = nccScriptPath) {
+async function runNccOperation(service, { runId, requestId, pageLabel, timeoutMs = 30000, hydrateFullResult = false }, businessTool, fnName, purpose, input, scriptPath = nccScriptPath) {
   const run = service.run(runId);
   const resolvedRequestId = requestId || `auto-${businessTool}-${randomUUID().slice(0, 8)}`;
   const hash = createHash('sha256').update(fs.readFileSync(scriptPath)).digest('hex').slice(0, 16);
@@ -104,11 +104,23 @@ async function runNccOperation(service, { runId, requestId, pageLabel, timeoutMs
     const snapshot = await service.get({ runId, executionId: execution.executionId, limit: 1 });
     execution = snapshot.executions[0] || execution;
   }
+  let result = execution.result;
+  if (hydrateFullResult && execution.state === 'succeeded' && result?.truncated === true) {
+    const stored = service.store?.get?.('execution', execution.executionId);
+    if (stored && stored.result !== undefined && stored.result?.truncated !== true) {
+      result = stored.result;
+    } else if (execution.resultArtifact && fs.existsSync(execution.resultArtifact)) {
+      try {
+        const artifact = JSON.parse(fs.readFileSync(execution.resultArtifact, 'utf8'));
+        if (artifact && artifact.result !== undefined) result = artifact.result;
+      } catch { /* keep truncated result if artifact unreadable */ }
+    }
+  }
   return {
     executionId: execution.executionId,
     state: execution.state,
     ...(execution.observationId ? { observationId: execution.observationId } : {}),
-    ...(execution.state === 'succeeded' ? { result: execution.result } : { error: execution.error }),
+    ...(execution.state === 'succeeded' ? { result } : { error: execution.error }),
     ...(execution.recovery ? { recovery: execution.recovery } : {})
   };
 }

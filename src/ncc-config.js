@@ -61,7 +61,13 @@ const inoutAssignChange = z.object({
   value: z.object({ assigned: z.boolean() }).strict()
 }).strict();
 
-const changeItem = z.discriminatedUnion('kind', [accountAuxChange, defdocChange, inoutAssignChange]);
+const changeItem = z.preprocess(raw => {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && raw.kind === 'account_aux' && raw.pk_accasoa && !raw.pkAccasoa) {
+    const { pk_accasoa, ...rest } = raw;
+    return { ...rest, pkAccasoa: pk_accasoa };
+  }
+  return raw;
+}, z.discriminatedUnion('kind', [accountAuxChange, defdocChange, inoutAssignChange]));
 
 function changeKey(c) {
   if (c.kind === 'account_aux') return `account_aux/${c.pkAccchart}/${c.accountCode}/${c.auxCode}`;
@@ -128,10 +134,11 @@ function compactSnapshotResult(input, raw) {
     };
   }
   if (raw.kind === 'template' && Array.isArray(raw.areas)) {
+    const fieldLimit = Number.isInteger(input.maxReturnItems) ? maxItems : 25;
     return {
       ...raw,
-      areas: raw.areas.map(a => a.fields.length > maxItems
-        ? { ...a, truncated: true, fields: a.fields.slice(0, maxItems) }
+      areas: raw.areas.map(a => a.fields.length > fieldLimit
+        ? { ...a, truncated: true, returnedFields: fieldLimit, fields: a.fields.slice(0, fieldLimit) }
         : a)
     };
   }
@@ -181,7 +188,7 @@ function registerNccConfig(operations, service) {
   }
 
   add('ncc_config_snapshot',
-    '高级版配置快照与定向核对（对应旗舰版 config_sync/snapshot）：支持 template、account_aux、sysinit、workbench、userdef、master。传 select 时只返回目标项的 ok/different/missing/ambiguous，同时自动将全量快照写入本机 ncc-baselines 供后续离线零浏览器读取与差异门禁。',
+    '高级版配置快照与定向核对（对应旗舰版 config_sync/snapshot）：支持 template、account_aux、sysinit、workbench、userdef、master。传 select 时只返回目标项的 ok/different/missing/ambiguous，同时自动将完整未截断快照写入本机 ncc-baselines 供后续离线零浏览器读取与差异门禁。注意：同一 run 切换不同页面/节点时请顺序串行调用，避免并发抢占同一标签页。',
     {
       runId: id,
       requestId: id.optional(),
@@ -212,7 +219,7 @@ function registerNccConfig(operations, service) {
       const run = service.run(runId);
       const exec = await runNccOperation(
         service,
-        { runId, requestId, pageLabel, timeoutMs },
+        { runId, requestId, pageLabel, timeoutMs, hydrateFullResult: true },
         'ncc_config_snapshot',
         'configSnapshot',
         'observe',
@@ -355,7 +362,7 @@ function registerNccConfig(operations, service) {
           try {
             const exec = await runNccOperation(
               service,
-              { runId, requestId: `${requestId}-grp-${gIdx}`, pageLabel, timeoutMs },
+              { runId, requestId: `${requestId}-grp-${gIdx}`, pageLabel, timeoutMs, hydrateFullResult: true },
               'ncc_config_apply',
               'configApplyAccountAuxGroup',
               'execute',
