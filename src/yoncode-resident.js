@@ -41,7 +41,8 @@ function channel(previous = false) {
     for (const part of parts) h.update(part);
     return h.digest();
   };
-  const pipe = '\\\\.\\pipe\\browser-ai-' + mac(previous ? 'yoncode' : 'browser-ai-v2', directory).toString('hex').slice(0, 32);
+  const pipeTag = previous === true ? 'yoncode' : 'browser-ai-' + (previous || 'v26');
+  const pipe = '\\\\.\\pipe\\browser-ai-' + mac(pipeTag, directory).toString('hex').slice(0, 32);
   const ego = process.env.BROWSER_AI_EGO_BIN;
   return { pipe, mac, scope: mac('scope', __dirname, ego ? path.resolve(ego).toLowerCase() : 'ego-browser') };
 }
@@ -245,11 +246,11 @@ async function open(mode = 0, role = 'yoncode', previous = false) {
 
 async function bridge(role) {
   const socket = await open(0, role);
-  // The original YonCode-only host has no automatic exit. Let that host
-  // decide atomically whether its last session, child and cleanup have left.
-  // Never wait for it on the MCP request path or stop a PID directly.
-  if (role === 'yoncode') {
-    open(2, role, true).then(control => control.resume()).catch(error => {
+  // Old hosts keep their live connections. Ask each to retire only when idle.
+  const previous = ['v25', 'v24', 'v23', 'v22', 'v21', 'v20', 'v19', 'v18', 'v17', 'v16', 'v15', 'v14', 'v13', 'v12', 'v11', 'v10', 'v9', 'v8', 'v7', 'v6', 'v5', 'v4', 'v3', 'v2'];
+  if (role === 'yoncode') previous.push(true);
+  for (const old of previous) {
+    open(2, role, old).then(control => control.resume()).catch(error => {
       if (error.code !== 'ENOENT') console.error('Previous Browser AI host retirement:', error.message);
     });
   }

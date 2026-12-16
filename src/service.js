@@ -16,6 +16,7 @@ const { ScriptCache, nodeFromUrl, SAME_ORIGIN_PAGE_PREPARATION } = require('./sc
 const { MEMO_SHORT } = require('./memo');
 const { assertProgram } = require('./program-contract');
 const { resolveCodeFile } = require('./browser-source');
+const { lookupView, queryReceipt } = require('./mdf-lookup');
 const { callReviewToolkit, resolveDomainTag, resolveDomainTags } = require('./review/review-toolkit');
 
 const problem = (code, message, details = {}) => Object.assign(new Error(message), { code, ...details });
@@ -374,6 +375,7 @@ class BrowserService {
     previous.lastWrite = run.lastWriteSequence || 0;
     previous.verification = verification;
     run.steps.push({ intent, source, after: run.sequence, ids: criteria.map(c => c.id) });
+    delete run.returnedQuery;
     run.criteria.push(...criteria);
     run.updatedAt = this.now();
     this.store.put('run', run.runId, run);
@@ -446,7 +448,7 @@ class BrowserService {
     }, briefing);
   }
 
-  begin(args, domainContext) {
+  begin(args, domainContext, route) {
     return this.store.transaction(() => {
       const request = this.request('run_begin', null, args);
       if (request.previous) {
@@ -476,11 +478,13 @@ class BrowserService {
         }
       }
       const runId = this.id();
-      const profileId = normalizeProfileId(args.profileId);
+      const profileId = normalizeProfileId(route?.profileId ?? args.profileId);
       const run = { runId, goal: args.goal, url: url.href, criteria: json(criteria),
         state: 'active', createdAt: this.now(), updatedAt: this.now(), sequence: 0,
         spaceId: null, pageLabel: 'p1', name: `browser-ai:${runId}`,
         ...(profileId ? { profileId } : {}),
+        ...(route ? { accountProfileId: route.accountProfileId, browserRole: route.browserRole,
+          roleCheckedAt: route.roleCheckedAt, discoveryRunId: route.discoveryRunId } : {}),
         ...edition(domainTag),
         ...(reviewMemory ? { reviewMemory } : {}),
         ...bindImprovement(this, args, domainTag),
@@ -519,6 +523,9 @@ class BrowserService {
   // A disconnected host may leave a completed wrapper behind. Reconcile only
   // its current round; refreshing whole runs here would also dispatch cleanup.
   async recoverOrphans() {
+    for (const { id, hostPid } of this.store.returnedQueries()) {
+      if (!hostAlive(hostPid)) this.deferUnhandedSpace(id, hostPid);
+    }
     for (const execution of this.store.unfinishedRounds()) {
       if (!execution.ownerPid || hostAlive(execution.ownerPid)) continue;
       const run = this.run(execution.runId);
@@ -654,6 +661,7 @@ class BrowserService {
       if (run.feedback) run.feedback.sequence ??= run.sequence;
       const pageRules = args.memo === false ? [] : this.memory.pageRules(new URL(run.url), run.domain_tag);
       run.spaceOwnerId = this.ownerId;
+      delete run.returnedQuery;
       if (this.yoncodeCleanup) this.yoncodeRuns.add(run.runId);
       const requestedProfileId = normalizeProfileId(args.profileId);
       if (requestedProfileId) {
@@ -666,6 +674,7 @@ class BrowserService {
         if (run.spaceId == null) run.profileId = requestedProfileId;
       }
       const execution = { executionId, runId: run.runId, requestId: args.requestId, state: 'queued',
+        ...(args.mdfLookup ? { mdfLookup: true } : {}),
         sequence: ++run.sequence, purpose: args.purpose, code, ...(usedScript ? { scriptCache: usedScript } : {}),
         ...(args.codeFile ? { codeSource: { kind: 'file', path: args.codeFile, sha256: args.codeFileSha256 } } : {}),
         ...(preparePage ? { preparePage } : {}), args: args.args ?? null,
@@ -699,7 +708,26 @@ class BrowserService {
     if (execution.executionStarted === false) return execution;
     if (execution.state === 'queued' && execution.ownerId === this.ownerId && !this.pending.has(execution.executionId)) this.launchExecution(execution);
     await this.wait(this.pending.get(execution.executionId), waitMs);
-    return this.scriptResponse(this.run(args.runId), this.executionView(this.store.get('execution', execution.executionId)));
+    const run = this.run(args.runId);
+    const view = this.executionView(this.store.get('execution', execution.executionId));
+    return this.withQueryReceipt(run, this.scriptResponse(run, view), view);
+  }
+
+  withQueryReceipt(run, response, view, executions) {
+    if (!this.yoncodeCleanup || !view?.lookup || run.spaceOwnerId !== this.ownerId) return response;
+    const receipt = queryReceipt(run, executions || this.executions(run.runId), view);
+    if (!receipt) return response;
+    // A short-lived launcher may exit with its resident before socket close.
+    // Persist only the locator; a new step or an explicit handoff supersedes it.
+    if (run.returnedQuery?.executionId !== receipt.executionId) this.store.transaction(() => {
+      const current = this.run(run.runId);
+      if (current.sequence !== view.sequence || current.state !== 'active' || current.feedback ||
+          current.criteria.length || current.spaceOwnerId !== this.ownerId) return;
+      current.returnedQuery = { sequence: view.sequence, executionId: receipt.executionId,
+        state: receipt.state, hostPid: process.pid };
+      this.store.put('run', current.runId, current);
+    });
+    return { queryReceipt: receipt, ...response };
   }
 
   launchExecution(execution) {
@@ -715,11 +743,14 @@ class BrowserService {
       const started = performance.now();
       const settle = value => {
         if (this.closed) return;
+        if (['BROWSER_IDENTITY_MISMATCH', 'BROWSER_LOGIN_INTERVENTION', 'UAT_ROLE_SIGNED_OUT'].includes(value?.error?.code))
+          require('./uat-route').invalidate(this, this.run(execution.runId));
         this.complete(execution.executionId, value, Math.round(performance.now() - started));
         if (this.disconnected && this.yoncodeCleanup) this.deferUnhandedSpace(execution.runId);
       };
       try {
-        result = await this.ego.run({ ...execution, runUrl: this.run(execution.runId).url }, settle);
+        const pinned = this.run(execution.runId);
+        result = await this.ego.run({ ...execution, runUrl: pinned.url, accountProfileId: pinned.accountProfileId }, settle);
       } catch (error) { result = { state: 'outcome_unknown', executionStopped: false,
         error: { code: error.code || 'EGO_ADAPTER_FAILED', message: error.message } }; }
       settle(result);
@@ -816,13 +847,17 @@ class BrowserService {
   }
 
   executionView(execution) {
-    const { code, args, result, pageMemoRead, ...view } = execution;
-    return { ...view, result: small(result), resultArtifact: path.join(execution.directory, 'result.json') };
+    const { code, args, result, pageMemoRead, mdfLookup, ...view } = execution;
+    const body = small(result);
+    const decision = mdfLookup ? lookupView(execution, this.run(execution.runId), body) : {};
+    return { ...view, ...decision, result: body, resultArtifact: path.join(execution.directory, 'result.json') };
   }
-  executionStatus(execution) {
+  executionStatus(execution, run) {
     const { purpose, sequence, pageLabel, spaceId, result, observationId, error, recovery,
       pageMemos, networkCapture, programWarnings, directory } = execution;
-    return { ...executionReference(execution), purpose, sequence, pageLabel, spaceId, result: small(result),
+    const body = small(result);
+    return { ...executionReference(execution), purpose, sequence, pageLabel, spaceId,
+      ...lookupView(execution, run, body), result: body,
       observationId, error, recovery, pageMemos, networkCapture, programWarnings,
       resultArtifact: path.join(directory, 'result.json') };
   }
@@ -889,18 +924,22 @@ class BrowserService {
       }
       const completeReadback = executionCount === executions.length && !args.executionId && run.outcome === 'succeeded' &&
         readbacks.readbacks?.length && readbacks.readbacks.every(ref => ref.afterLastWrite && ref.matchesExpected);
-      return { runId: run.runId, state: run.state, ...edition(run.domain_tag), spaceId: run.spaceId,
+      const rounds = executions.map(e => this.executionStatus(e, run));
+      return this.withQueryReceipt(run, { runId: run.runId, state: run.state, ...edition(run.domain_tag), spaceId: run.spaceId,
         outcome: run.outcome, reviewState: this.reviewState(run), executionCount, acceptanceProgress: progress, ...readbacks,
-        executions: executions.map(e => this.executionStatus(e)), ...(evidence ? { evidence } : {}),
-        ...(completeReadback ? { next: '已有全部轮次结果、观察 ID 和最终验收引用；如果这些字段已回答本题，直接答复，不再逐轮查询。' } : {}) };
+        executions: rounds, ...(evidence ? { evidence } : {}),
+        ...(completeReadback ? { next: '已有全部轮次结果、观察 ID 和最终验收引用；如果这些字段已回答本题，直接答复，不再逐轮查询。' } : {}) },
+        rounds.at(-1), allExecutions);
     }
     const records = this.store.query({ runId: run.runId, after: args.cursor || 0, limit: args.limit || 30 });
     const { finishArguments, recalledMemory, ...publicRun } = run;
-    return this.scriptResponse(run, { ...publicRun, recalledMemory: this.recalledForEdition(run),
-      reviewState: this.reviewState(run), executionCount, acceptanceProgress: progress, executions: executions.map(e => this.executionView(e)),
+    const rounds = executions.map(e => this.executionView(e));
+    const response = this.scriptResponse(run, { ...publicRun, recalledMemory: this.recalledForEdition(run),
+      reviewState: this.reviewState(run), executionCount, acceptanceProgress: progress, executions: rounds,
       ...readbacks,
       ...records, records: records.records.map(r => ({ ...edition(run.domain_tag), ...r, payload: small(r.payload) })),
       gaps: this.gaps(run.runId, args.executionId) });
+    return this.withQueryReceipt(run, response, rounds.at(-1), allExecutions);
   }
 
   // A finish acknowledgement must stay inside the MCP response budget. The same
@@ -1056,6 +1095,7 @@ class BrowserService {
         changedMemoryIds, resolvedUnknownExecutions: args.outcome === 'succeeded' ? executions.filter(e => e.state === 'outcome_unknown').map(e => e.executionId) : [],
         submittedAt: this.now() };
       run.outcome = args.outcome;
+      delete run.returnedQuery;
       run.finishArguments = finishBody(args);
       if (args.outcome === 'unknown') {
         if (run.state !== 'awaiting_user') run.state = 'needs_verification';
@@ -1106,10 +1146,12 @@ class BrowserService {
     });
   }
 
-  deferUnhandedSpace(runId) {
+  deferUnhandedSpace(runId, orphanPid) {
     const run = this.store.transaction(() => {
       const current = this.run(runId);
-      if (current.spaceOwnerId !== this.ownerId || current.spaceId == null || current.cleanup.state !== 'not_requested' ||
+      const receipt = current.returnedQuery;
+      if (orphanPid ? receipt?.hostPid !== orphanPid : current.spaceOwnerId !== this.ownerId) return;
+      if (current.spaceId == null || current.cleanup.state !== 'not_requested' ||
           current.state !== 'active' || this.executions(runId).some(execution =>
             inProgress(execution) || execution.state === 'outcome_unknown')) return;
       const executionId = this.id();
@@ -1117,11 +1159,27 @@ class BrowserService {
         dueAt: null, executionId, runId, spaceId: current.spaceId, name: current.name, keep: [],
         directory: path.join(this.store.directory, 'executions', executionId), requestedAt: this.now(),
         executionStopped: false };
-      current.state = 'needs_verification';
+      delete current.returnedQuery;
+      if (receipt?.sequence === current.sequence && !current.criteria.length && !current.feedback) {
+        // A delivered display query is ready for review, not a successful
+        // business acceptance. Keep the latter unknown and the raw evidence intact.
+        current.state = 'lookup_returned';
+        current.feedback = { requestId: 'lookup:' + receipt.executionId, sequence: current.sequence,
+          source: 'mdf_lookup', outcome: 'unknown', verification: [], usedMemoryIds: [], changedMemoryIds: [],
+          query: receipt, note: 'MDF readback ' + receipt.state + ' (' + receipt.executionId +
+            '); review only the requested display evidence, not business acceptance.', submittedAt: this.now() };
+        this.record(current, null, 'incident', { type: 'run-feedback', ...current.feedback });
+      } else {
+        current.state = 'needs_verification';
+      }
       this.store.put('run', runId, current);
       return current;
     });
-    if (run) this.scheduleSpaceCleanup(run);
+    if (!run) return;
+    if (orphanPid) {
+      this.noteYoncodeDisconnect(runId);
+      this.ensureSpaceCleanupWorker(runId);
+    } else this.scheduleSpaceCleanup(run);
   }
 
   noteYoncodeDisconnect(runId) {
@@ -1322,4 +1380,4 @@ class BrowserService {
 }
 
 function createService(options) { return new BrowserService(options); }
-module.exports = { BrowserService, createService, problem, edition };
+module.exports = { BrowserService, createService, problem, edition, fingerprint };

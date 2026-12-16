@@ -3,9 +3,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
-const fs = require('node:fs/promises');
-const path = require('node:path');
-const os = require('node:os');
 const { browserBinding, ensureBrowserSession } = require('../src/uat-browser-session');
 const { cliFailure } = require('../src/cli-error');
 
@@ -64,7 +61,7 @@ test('Ego internal new tab opens the bound site; unrelated pages remain untouche
   assert.deepEqual(visits, [origin + '/']);
 });
 
-test('browser renewal is opt-in and requires the exact site and profile', () => {
+test('browser identity checking is opt-in and requires the exact site and profile', () => {
   assert.equal(browserBinding(origin + '.example.test', profileId, scope('missing')), undefined);
   assert.equal(browserBinding(origin, 'Profile 2', scope('missing')), undefined);
   assert.equal(browserBinding(origin, profileId, scope('missing', false)), undefined);
@@ -87,17 +84,15 @@ test('reuse does not load credentials; reject mismatched user, tenant or frame b
   assert.equal(state.submits, 0);
 });
 
-test('CAS in a same-origin iframe submits once, defers only the optional reminder, then reuses the session', async t => {
-  const { run, state } = fixture(t);
-  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'profile-uat-'));
-  t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const file = path.join(directory, 'test.env');
-  await fs.writeFile(file, 'USER=fixture-user\nPASS=fixture-data\n');
+test('signed-out pinned and role runs stop without submitting or dismissing CAS', async t => {
+  const { state, page } = fixture(t);
   state.visible = true;
-  assert.equal(await run(file), 'renewed');
-  assert.equal(await run('missing'), 'reused');
-  assert.equal(state.submits, 1);
-  assert.equal(state.later, 1);
+  const binding = browserBinding(origin, profileId, scope('missing'));
+  for (const options of [binding, { ...binding, observeOnlyLogin: true }]) {
+    await assert.rejects(ensureBrowserSession({ spaceId: 7 }, page, options), { code: 'UAT_ROLE_SIGNED_OUT' });
+  }
+  assert.equal(state.submits, 0);
+  assert.equal(state.later, 0);
 });
 
 test('CLI reports a vetted protocol cause without including credential or URL values', () => {
@@ -107,3 +102,36 @@ test('CLI reports a vetted protocol cause without including credential or URL va
   assert.doesNotMatch(JSON.stringify(err), /private/);
   assert.equal(err.sessionExpired, false);
 });
+
+for (const userKey of ['ASP_USER', 'ASP_USER_GMAIL1', 'ASP_USER_GMAIL2']) {
+  test(userKey + ' signs in only with its bound username and reuses its own cookie', async t => {
+    const fs = require('node:fs/promises');
+    const path = require('node:path');
+    const { ensureEmployeeWorkbench } = require('../src/uat-browser-session');
+    const { state, page, frame } = fixture(t);
+    const dir = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'profile-uat-'));
+    const file = path.join(dir, '.env');
+    const previous = globalThis.taskSpace;
+    t.after(async () => {
+      globalThis.taskSpace = previous;
+      await fs.rm(dir, { recursive: true });
+    });
+    await fs.writeFile(file, userKey + '=fixture-user\nPASS=fixture-data\n');
+    const binding = browserBinding(origin, profileId, scope(file));
+
+    globalThis.taskSpace = async (_, options) => {
+      assert.equal(options.profileId, profileId);
+      return { spaceId: 7, page: () => page };
+    };
+    const login = () => ensureEmployeeWorkbench({ userKey, binding, file, passwordKey: 'PASS' });
+    state.visible = true;
+    assert.equal((await login()).state, 'renewed');
+    assert.equal((await login()).state, 'reused');
+    state.user = 'someone-else';
+    await assert.rejects(login(), { code: 'BROWSER_IDENTITY_MISMATCH' });
+    state.visible = true;
+    frame.contentDocument.body.innerText = '需要二次验证';
+    await assert.rejects(login(), { code: 'BROWSER_LOGIN_INTERVENTION' });
+    assert.equal(state.submits, 1);
+  });
+}

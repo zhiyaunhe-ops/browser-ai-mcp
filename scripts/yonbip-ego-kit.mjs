@@ -18,8 +18,6 @@
  *   1-click-per-script loops and screenshot polling.
  */
 
-import { probe as premiumReadback } from '../procedures/premium-readbacks/probe.mjs';
-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const _suppressedNewDocPages = new WeakSet();
 
@@ -441,10 +439,14 @@ export async function ensureSpace(nameOrId, {
  * Poll `page.evaluate(fn, arg)` until it returns a truthy value; returns that value or `null` on timeout.
  */
 export async function waitForCondition(page, fn, arg, { timeout = 15000, interval = 250 } = {}) {
+  return poll(() => arg === undefined ? page.evaluate(fn) : page.evaluate(fn, arg), { timeout, interval });
+}
+
+async function poll(read, { timeout, interval }) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     try {
-      const res = arg === undefined ? await page.evaluate(fn) : await page.evaluate(fn, arg);
+      const res = await read();
       if (res) return res;
     } catch {
       // Transient navigation/frame reload — keep polling until deadline.
@@ -484,8 +486,14 @@ export async function installNetHook(page) {
     if (window.__egoKitNetHooked) return { hooked: true, count: (window.__egoKitNet || []).length };
     window.__egoKitNet = [];
     const push = (entry) => {
-      window.__egoKitNet.push(entry);
-      if (window.__egoKitNet.length > 250) window.__egoKitNet.shift();
+      // A short V8 substring can pin the entire response. Copy only the
+      // compact record across the structured-clone boundary before retaining it.
+      const history = window.__egoKitNet;
+      history.push(structuredClone(entry));
+      if (history.length > 250) {
+        history.shift();
+        if (window.__egoKitNetMark > 0) window.__egoKitNetMark--;
+      }
     };
     const parseMeta = (txt) => {
       if (!txt || typeof txt !== "string") return {};
@@ -511,6 +519,13 @@ export async function installNetHook(page) {
       const method = (args[1]?.method || (typeof req === "object" && req?.method) || "GET").toUpperCase();
       const resp = await origFetch.apply(this, args);
       try {
+        // Reading an event stream to EOF would keep a second, growing copy
+        // alive for the lifetime of the stream. Binary downloads aren't JSON.
+        const type = resp.headers.get("content-type") || "";
+        if (/^(?:text\/event-stream\b|(?:audio|video|image|font)\/|application\/(?:octet-stream|pdf|zip)\b)/i.test(type)) {
+          push({ ts: Date.now(), method, url: url.slice(0, 220), status: resp.status, snippet: "", bodySkipped: true });
+          return resp;
+        }
         resp.clone().text().then((txt) => {
           const meta = parseMeta(txt);
           push({ ts: Date.now(), method, url: url.slice(0, 220), status: resp.status, ...meta, snippet: (txt || "").slice(0, 240) });
@@ -520,23 +535,21 @@ export async function installNetHook(page) {
     };
 
     const origOpen = XMLHttpRequest.prototype.open;
-    const origSend = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.open = function (method, url, ...rest) {
       this.__ekMethod = String(method || "GET").toUpperCase();
       this.__ekUrl = String(url || "");
+      // Install before callers set onload and reuse the XHR there. A stable
+      // callback is deduplicated by EventTarget across open/abort cycles.
+      this.addEventListener("load", onLoad);
       return origOpen.apply(this, [method, url, ...rest]);
     };
-    XMLHttpRequest.prototype.send = function (...args) {
-      this.addEventListener("load", function () {
-        try {
-          const txt = typeof this.responseText === "string" ? this.responseText : "";
-          const meta = parseMeta(txt);
-          push({ ts: Date.now(), method: this.__ekMethod || "GET", url: (this.__ekUrl || "").slice(0, 220), status: this.status, ...meta, snippet: txt.slice(0, 240) });
-        } catch {}
-      });
-      return origSend.apply(this, args);
-    };
-
+    function onLoad() {
+      try {
+        const txt = typeof this.responseText === "string" ? this.responseText : "";
+        const meta = parseMeta(txt);
+        push({ ts: Date.now(), method: this.__ekMethod || "GET", url: (this.__ekUrl || "").slice(0, 220), status: this.status, ...meta, snippet: txt.slice(0, 240) });
+      } catch {}
+    }
     window.__egoKitNetHooked = true;
     return { hooked: true, count: 0 };
   });
@@ -567,6 +580,41 @@ export async function readNet(page, { urlPattern, sinceMark = true, limit = 25 }
   );
 }
 
+// Keep the decision in the live form, across browser_run calls, never in a global task cache.
+async function reserveWrite(page, action) {
+  return page.evaluate((action) => {
+    const visible = (el) => el.offsetParent !== null;
+    const fields = [...document.querySelectorAll("input[fieldid]:not([type=password]), textarea[fieldid], select[fieldid]")].filter(visible);
+    const anchor = fields.find(el => el.getAttribute("fieldid").endsWith("|code")) || fields[0];
+    if (!anchor) return null;
+    const guards = window.__egoKitWrites ??= new WeakMap();
+    const values = JSON.stringify([
+      fields.map(el => [el.getAttribute("fieldid"), el.value, el.checked]),
+      [...document.querySelectorAll(".wui-table-row, [role=row]")].filter(visible).map(el => el.innerText),
+    ]);
+    const previous = guards.get(anchor);
+    if (previous && (previous.uncertain || previous.values === values)) {
+      return { ok: false, error: "repeat_write_blocked", previousAction: previous.action,
+        nextAction: previous.uncertain ? "verify_original_read_only" : "correct_input_or_prerequisite" };
+    }
+    guards.set(anchor, { action, values, uncertain: true });
+    return null;
+  }, action);
+}
+
+async function settleWrite(page, action, state) {
+  await page.evaluate(({ action, state }) => {
+    const guards = window.__egoKitWrites;
+    if (!guards) return;
+    for (const field of document.querySelectorAll("input[fieldid], textarea[fieldid], select[fieldid]")) {
+      const prior = guards.get(field);
+      if (prior?.action !== action || field.offsetParent === null) continue;
+      if (state === "rejected") prior.uncertain = false;
+      if (state === "acknowledged" || state === "not_clicked") guards.delete(field);
+    }
+  }, { action, state });
+}
+
 /**
  * Find a visible DOM element matching selector + optional text, scroll into view, and click its center.
  */
@@ -579,6 +627,7 @@ export async function clickVisible(page, {
   label = null,
   timeout = 8000,
   dblclick = false,
+  interval = 250,
 } = {}) {
   const rx = text instanceof RegExp ? { source: text.source, flags: text.flags } : null;
   const target = await waitForCondition(
@@ -588,6 +637,7 @@ export async function clickVisible(page, {
       if (!root) return null;
       const re = rx ? new RegExp(rx.source, rx.flags) : null;
       const matches = [...root.querySelectorAll(selector)].filter((el) => {
+        if (el.disabled || el.getAttribute("aria-disabled") === "true") return false;
         if (el.offsetParent === null && getComputedStyle(el).position !== "fixed") return false;
         const r = el.getBoundingClientRect();
         if (r.width < 2 || r.height < 2) return false;
@@ -612,22 +662,27 @@ export async function clickVisible(page, {
       };
     },
     { selector, textStr: typeof text === "string" ? text : null, rx, exact, index, withinSelector },
-    { timeout, interval: 250 }
+    { timeout, interval }
   );
 
   if (!target) {
     return { ok: false, error: "not_found", selector, text: String(text ?? "") };
   }
 
+  const submit = /^(submit|save and submit|提交|保存并提交)$/i.test(target.text);
+  if (submit) {
+    const blocked = await reserveWrite(page, "submit");
+    if (blocked) return blocked;
+  }
   const opts = label ? { label } : undefined;
-  if (dblclick) {
+  if (dblclick && !submit) {
     await page.mouse.click(target.x, target.y, opts);
     await sleep(80);
     await page.mouse.click(target.x, target.y, opts);
   } else {
     await page.mouse.click(target.x, target.y, opts);
   }
-  return { ok: true, ...target };
+  return { ok: true, ...target, ...(submit ? { nextAction: "verify_workflow_read_only" } : {}) };
 }
 
 /**
@@ -869,9 +924,22 @@ export async function openExpenseMenuAndNew(page, {
   };
 }
 
-/**
- * Fill a header text/number input by `fieldid="${billNo}|${field}"` and read back its committed value.
- */
+// Wait for the requested value, not just an elapsed delay. A second
+// observation catches editors that revert on blur or replace their input.
+async function committedValue(page, read, value, numeric = false) {
+  const wanted = String(value ?? "");
+  let previous;
+  return poll(async () => {
+    const actual = await read();
+    const same = actual != null && (actual === wanted || (numeric && wanted.trim() !== "" &&
+      actual.trim() !== "" && Number(actual.replaceAll(",", "")) === Number(wanted)));
+    const stable = same && previous === actual;
+    previous = same ? actual : undefined;
+    return stable && { actual };
+  }, { timeout: 3500, interval: 55 });
+}
+
+/** Fill a header text/number input and check its value after commit. */
 export async function setHeaderField(page, { billNo, field, fieldid, value, clearFirst = true, pressTab = true } = {}) {
   const fid = fieldid || `${billNo}|${field}`;
   const loc = await waitForCondition(
@@ -884,41 +952,42 @@ export async function setHeaderField(page, { billNo, field, fieldid, value, clea
       if (!inp) return null;
       const r = inp.getBoundingClientRect();
       if (r.width < 2 || r.height < 2) return null;
-      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), before: inp.value || "" };
+      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), before: inp.value || "", numeric: inp.type === "number" || inp.getAttribute("role") === "spinbutton" };
     },
     fid,
-    { timeout: 8000 }
+    { timeout: 8000, interval: 60 }
   );
 
   if (!loc) return { ok: false, error: "field_not_found", fieldid: fid };
 
   await page.mouse.click(loc.x, loc.y, { label: `focus ${field || fid}` });
-  await sleep(120);
+  const focused = await waitForCondition(page, (id) => {
+    const el = document.querySelector(`[fieldid="${id}"]`);
+    const input = document.activeElement;
+    return el?.contains(input) && /^(INPUT|TEXTAREA)$/.test(input.tagName) && !input.readOnly && !input.disabled;
+  }, fid, { timeout: 1500, interval: 50 });
+  if (!focused) return { ok: false, fieldid: fid, error: "field_not_focused" };
   if (clearFirst) {
     await page.keyboard.press("Control+a");
-    await page.keyboard.press("Backspace");
-    await sleep(80);
+    if (value == null || String(value) === "") await page.keyboard.press("Backspace");
   }
   if (value !== undefined && value !== null && String(value) !== "") {
     await page.keyboard.insertText(String(value));
   }
-  if (pressTab) {
-    await page.keyboard.press("Tab");
-    await sleep(350);
-  }
-
-  const after = await page.evaluate((fid) => {
+  if (pressTab) await page.keyboard.press("Tab");
+  const read = () => page.evaluate(({ fid, pressTab }) => {
     const el = document.querySelector(`[fieldid="${fid}"]`);
-    const inp = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA") ? el : el?.querySelector("input, textarea");
-    return inp ? inp.value : null;
-  }, fid);
-
-  return { ok: true, fieldid: fid, before: loc.before, after };
+    const inp = el?.matches("input,textarea") ? el : el?.querySelector("input,textarea");
+    if (!inp || (pressTab && inp === document.activeElement)) return null;
+    return inp.value;
+  }, { fid, pressTab });
+  const confirmed = clearFirst ? await committedValue(page, read, value, loc.numeric) : null;
+  const after = confirmed?.actual ?? await read();
+  const ok = clearFirst ? !!confirmed : after != null;
+  return { ok, fieldid: fid, before: loc.before, after, ...(!ok ? { error: "header_value_not_committed" } : {}) };
 }
 
-/**
- * Pick an item from a YonBIP Refer modal (header refer icon OR already-open smart-search popover).
- */
+/** Select a row and wait for auto-close or confirmation before reading its value. */
 export async function pickRefer(page, {
   billNo,
   field,
@@ -973,7 +1042,7 @@ export async function pickRefer(page, {
     (hint) => {
       const mods = [...document.querySelectorAll(".wui-modal-content, .wui-dialog")].filter((m) => {
         const r = m.getBoundingClientRect();
-        return m.offsetParent !== null && r.width > 300 && r.height > 200;
+        return r.width > 300 && r.height > 200 && getComputedStyle(m).visibility !== "hidden";
       });
       const m = mods[mods.length - 1];
       if (!m) return null;
@@ -1023,7 +1092,7 @@ export async function pickRefer(page, {
   const rowTarget = await waitForCondition(
     page,
     (rx) => {
-      const mods = [...document.querySelectorAll(".wui-modal-content, .wui-dialog")].filter((m) => m.offsetParent !== null && m.getBoundingClientRect().width > 300);
+      const mods = [...document.querySelectorAll(".wui-modal-content, .wui-dialog")].filter((m) => m.getBoundingClientRect().width > 300 && getComputedStyle(m).visibility !== "hidden");
       const m = mods[mods.length - 1];
       if (!m) return null;
       const re = new RegExp(rx.source, rx.flags);
@@ -1053,34 +1122,38 @@ export async function pickRefer(page, {
   }
 
   await page.mouse.click(rowTarget.x, rowTarget.y, { label: "select refer row" });
-  await sleep(300);
-
-  // Confirm button if modal stays open; fallback to double-click
-  const confirmBtn = await clickVisible(page, {
-    selector: ".wui-modal-content button, .wui-dialog button",
-    text: /^(Confirm|OK|确定|确认)$/i,
-    label: "confirm refer selection",
-    timeout: 2000,
-  });
-  if (!confirmBtn.ok) {
-    await page.mouse.click(rowTarget.x, rowTarget.y);
-    await sleep(80);
-    await page.mouse.click(rowTarget.x, rowTarget.y);
+  const selection = await waitForCondition(page, () => {
+    const modal = [...document.querySelectorAll(".wui-modal-content, .wui-dialog")].filter(m =>
+      m.getBoundingClientRect().width > 300 && getComputedStyle(m).visibility !== "hidden").at(-1);
+    if (!modal) return "closed";
+    const button = [...modal.querySelectorAll("button")].find(b => /^(Confirm|OK|确定|确认)$/i.test(b.innerText.trim()) &&
+      b.getBoundingClientRect().width && !b.disabled);
+    return button ? "confirm" : null;
+  }, undefined, { timeout: 1000, interval: 50 });
+  if (selection === "confirm") {
+    await clickVisible(page, { selector: ".wui-modal-content button:not(:disabled), .wui-dialog button:not(:disabled)",
+      text: /^(Confirm|OK|确定|确认)$/i, label: "confirm refer selection", timeout: 500 });
+  } else if (!selection) {
+    // Resolve the row again; its old coordinates may now belong to the form underneath.
+    await clickVisible(page, { selector: ".wui-modal-content tbody tr, .wui-dialog tbody tr, .wui-modal-content [role=row], .wui-dialog [role=row]",
+      text: new RegExp(matchRe.source, matchRe.flags), index: 0, dblclick: true, timeout: 400 });
   }
 
   const closed = await waitForCondition(
     page,
-    () => ![...document.querySelectorAll(".wui-modal-content, .wui-dialog")].some((m) => m.offsetParent !== null && m.getBoundingClientRect().width > 300),
+    () => ![...document.querySelectorAll(".wui-modal-content, .wui-dialog")].some((m) => m.getBoundingClientRect().width > 300 && getComputedStyle(m).visibility !== "hidden"),
     undefined,
-    { timeout: 6000 }
+    { timeout: 6000, interval: 55 }
   );
-  await waitIdle(page, { timeout: 6000, quietMs: 400 });
-
+  const after = closed && fid ? await poll(async () => {
+    const current = await readVal();
+    if (!current || (current === before && !new RegExp(matchRe.source, matchRe.flags).test(current))) return null;
+    return current;
+  }, { timeout: 3000, interval: 55 }) : null;
+  const ok = !!closed && (!fid || !!after) && await waitIdle(page, { timeout: 6000, quietMs: 0 });
   return {
-    ok: true,
-    fieldid: fid,
-    before,
-    after: await readVal(),
+    ok, ...(!ok ? { error: !closed ? "refer_modal_not_closed" : fid && !after ? "refer_value_missing" : "refer_busy" } : {}),
+    fieldid: fid, before, after,
     matchedRow: rowTarget.text,
     modalClosed: !!closed,
   };
@@ -1137,7 +1210,7 @@ export async function fillGridCell(page, {
       { gridField, rowIndex, columnKey }
     );
 
-  const cell = await waitForCondition(page, () => true, undefined, { timeout: 500 }).then(() => locateCell());
+  const cell = await poll(locateCell, { timeout, interval: 70 });
   if (!cell) {
     return { ok: false, error: "grid_cell_not_found", gridField, rowIndex, columnKey };
   }
@@ -1145,7 +1218,6 @@ export async function fillGridCell(page, {
   // Activate cell editor (click right side for refer icon or center for text/number)
   const clickX = isRefer ? cell.rightX : cell.x;
   await page.mouse.click(clickX, cell.y, { label: `edit ${columnKey}[${rowIndex}]` });
-  await sleep(350);
 
   if (isRefer) {
     // Check if smart-search popover or modal opened; if not, double-click cell and try icon
@@ -1153,7 +1225,7 @@ export async function fillGridCell(page, {
       page,
       () => {
         if (document.querySelector(".wui-popover.smart-search-popover")) return "popover";
-        if ([...document.querySelectorAll(".wui-modal-content, .wui-dialog")].some((m) => m.offsetParent !== null && m.getBoundingClientRect().width > 300)) return "modal";
+        if ([...document.querySelectorAll(".wui-modal-content, .wui-dialog")].some((m) => m.getBoundingClientRect().width > 300 && getComputedStyle(m).visibility !== "hidden")) return "modal";
         return null;
       },
       undefined,
@@ -1188,29 +1260,31 @@ export async function fillGridCell(page, {
     return { ok: refRes.ok, before: cell.text, after: afterCell?.text ?? null, refer: refRes };
   }
 
-  // Inline text / number cell: verify focus is in an input, double-click if needed
-  const hasInput = await page.evaluate(() => {
-    const a = document.activeElement;
-    return !!a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA");
-  });
-  if (!hasInput) {
+  // Only type into an active editor at the selected cell.
+  const editorReady = () => page.evaluate(({ x, y }) => {
+    const el = document.activeElement;
+    if (!el || !/^(INPUT|TEXTAREA)$/.test(el.tagName) || el.readOnly || el.disabled) return false;
+    const r = el.getBoundingClientRect();
+    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+  }, cell);
+  if (!await poll(editorReady, { timeout: 400, interval: 50 })) {
     await page.mouse.click(cell.x, cell.y);
     await sleep(80);
     await page.mouse.click(cell.x, cell.y);
-    await sleep(300);
+    if (!await poll(editorReady, { timeout: 1500, interval: 50 })) {
+      return { ok: false, error: "grid_editor_not_focused", gridField, rowIndex, columnKey };
+    }
   }
-
   await page.keyboard.press("Control+a");
-  await page.keyboard.press("Backspace");
-  await sleep(80);
-  await page.keyboard.insertText(String(value));
+  if (String(value) === "") await page.keyboard.press("Backspace");
+  else await page.keyboard.insertText(String(value));
   await page.keyboard.press("Enter");
-  await sleep(150);
   await page.keyboard.press("Tab");
-  await waitIdle(page, { timeout: 6000, quietMs: 400 });
-
-  const afterCell = await locateCell();
-  return { ok: true, gridField, rowIndex, columnKey, before: cell.text, after: afterCell?.text ?? null };
+  const confirmed = await committedValue(page, async () => (await locateCell())?.text, value, typeof value === "number");
+  if (!confirmed) return { ok: false, error: "grid_value_not_committed", gridField, rowIndex, columnKey,
+    before: cell.text, after: (await locateCell())?.text };
+  if (!await waitIdle(page, { timeout: 6000, quietMs: 0 })) return { ok: false, error: "grid_busy" };
+  return { ok: true, gridField, rowIndex, columnKey, before: cell.text, after: confirmed.actual };
 }
 
 /**
@@ -1221,8 +1295,9 @@ export async function saveAndReadback(page, { mode = "draft", draftName = null, 
   if (mode !== "draft" && mode !== "save") {
     throw new Error(`Unsupported save mode "${mode}". Use "draft" or "save" (never submit).`);
   }
+  const blocked = await reserveWrite(page, mode);
+  if (blocked) return { ...blocked, mode };
   await markNet(page);
-
   const btnRegex = mode === "draft" ? /^(Save as Draft|暂存|保存草稿)$/i : /^(Save|保存)$/i;
   const clicked = await clickVisible(page, {
     selector: "button",
@@ -1231,7 +1306,8 @@ export async function saveAndReadback(page, { mode = "draft", draftName = null, 
     timeout: 6000,
   });
   if (!clicked.ok) {
-    return { ok: false, mode, error: "save_button_not_found" };
+    await settleWrite(page, mode, "not_clicked");
+    return { ok: false, mode, error: "save_button_not_found", nextAction: "inspect_active_form" };
   }
 
   // Handle YonBIP's "Draft Name" confirmation modal when clicking Save as Draft
@@ -1275,9 +1351,10 @@ export async function saveAndReadback(page, { mode = "draft", draftName = null, 
 
   const outcome = await waitForCondition(
     page,
-    () => {
+    (mode) => {
       const net = (window.__egoKitNet || []).slice(window.__egoKitNetMark || 0);
-      const saveReq = net.filter((n) => /bill\/(save|add)|billtempdata|saveDraft|draft/i.test(n.url || ""));
+      const endpoint = mode === "draft" ? /\/(?:billtempdata\/save|saveDraft)\/?$/i : /\/bill\/(?:save|update)\/?$/i;
+      const saveReq = net.filter(n => /^(POST|PUT|PATCH)$/i.test(n.method) && endpoint.test(n.url.split("?")[0]));
       const toasts = [...document.querySelectorAll(".wui-message, .wui-notification, .toast, [class*='message-notice']")]
         .filter((e) => e.offsetParent !== null)
         .map((e) => (e.innerText || "").trim())
@@ -1286,23 +1363,31 @@ export async function saveAndReadback(page, { mode = "draft", draftName = null, 
         .filter((e) => e.offsetParent !== null)
         .map((e) => (e.innerText || "").trim())
         .filter(Boolean);
-      if (saveReq.length > 0 || formErrors.length > 0 || toasts.length > 0) {
+      if (saveReq.length > 0 || formErrors.length > 0) {
         return { saveReq: saveReq.slice(-6), toasts: toasts.slice(0, 8), formErrors: formErrors.slice(0, 10) };
       }
       return null;
     },
-    undefined,
+    mode,
     { timeout, interval: 350 }
   );
   await waitIdle(page, { timeout: 8000, quietMs: 500 });
 
   const billCode = await page.evaluate(() => {
-    const el = document.querySelector('input[fieldid*="|code"], [fieldid*="|code"]');
+    const el = [...document.querySelectorAll('input[fieldid$="|code"], [fieldid$="|code"]')].find(e => e.offsetParent !== null);
     return el?.value || (el?.innerText || "").trim() || null;
   });
 
+  const response = outcome?.saveReq.at(-1);
+  const acknowledged = response?.status === 200 && String(response.code) === "200" && !outcome.formErrors.length;
+  const rejected = !response && outcome?.formErrors.length;
+  const state = acknowledged ? "acknowledged" : rejected ? "rejected" : "needs_verification";
+  await settleWrite(page, mode, state);
   return {
-    ok: !!outcome && !(outcome.formErrors && outcome.formErrors.length),
+    ok: acknowledged, state,
+    nextAction: acknowledged ? (mode === "draft" ? "reopen_draft" : "reopen_same_bill")
+      : rejected ? "correct_input_or_prerequisite" : "verify_original_read_only",
+    responseCode: response?.code ?? null, traceId: response?.traceId ?? null,
     mode,
     draftModalHandled,
     billCode,
@@ -1311,70 +1396,430 @@ export async function saveAndReadback(page, { mode = "draft", draftName = null, 
   };
 }
 
+// String expectations preserve identifiers and leading zeroes. Numbers compare formatted amounts.
+async function waitForFields(page, { billNo, expectedCode, expectedFields = {}, timeout = 8000, requireCode = false }) {
+  if (!billNo || (!requireCode && !Object.keys(expectedFields).length)) return null;
+  return waitForCondition(page, ({ billNo, expectedCode, expectedFields, requireCode }) => {
+    const visible = el => el.getBoundingClientRect().width > 0 && getComputedStyle(el).visibility !== "hidden";
+    if ([...document.querySelectorAll(".wui-modal-content, .wui-dialog, .wui-spin-spinning, .loading-mask, .mdf-loading, .u-loading-backdrop")].some(visible)) return null;
+    const read = key => {
+      const els = [...document.querySelectorAll(`[fieldid="${billNo}|${key}"]`)].filter(visible);
+      if (els.length !== 1) return null;
+      const el = els[0];
+      return el.value ?? el.querySelector("input,textarea")?.value ?? el.innerText.trim();
+    };
+    const code = requireCode ? read("code") : null;
+    if (requireCode && (!code || (expectedCode != null && code !== String(expectedCode)))) return null;
+    const values = {};
+    for (const [key, expected] of Object.entries(expectedFields)) {
+      values[key] = read(key);
+      const actual = values[key];
+      if (actual == null) return null;
+      if (typeof expected === "number") {
+        const amount = actual.trim();
+        if (!/^-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(amount) ||
+            Number(amount.replaceAll(",", "")) !== expected) return null;
+      } else if (actual !== String(expected)) return null;
+    }
+    return { code, values };
+  }, { billNo, expectedCode, expectedFields, requireCode }, { timeout, interval: 75 });
+}
+
 /**
  * Reopen a saved draft from the list page via `More -> Draft -> Use` for independent readback.
  */
-export async function reopenDraft(page, { match, billNo = "znbzbx_expensebill", timeout = 25000 } = {}) {
+export async function reopenDraft(page, {
+  match, billNo = "znbzbx_expensebill", timeout = 25000, expectedCode, expectedFields = {},
+} = {}) {
   const more = await clickVisible(page, {
-    selector: "button, .wui-dropdown-trigger",
-    text: /^(More|更多)$/i,
-    label: "open More menu",
-    timeout: 6000,
+    selector: "button, .wui-dropdown-trigger", text: /^(More|更多)$/i, label: "open More menu", timeout: 6000,
   });
   if (!more.ok) return { ok: false, step: "open_more" };
-  await sleep(400);
-
   const draftItem = await clickVisible(page, {
     selector: ".wui-dropdown-menu li, .wui-dropdown-menu-item, [role='menuitem']",
-    text: /^(Draft|草稿|暂存列表)$/i,
-    label: "open Draft list",
-    timeout: 5000,
+    text: /^(Draft|草稿|暂存列表)$/i, label: "open Draft list", timeout: 5000, interval: 60,
   });
   if (!draftItem.ok) return { ok: false, step: "open_draft_menu" };
 
-  const modalReady = await waitForCondition(
-    page,
-    () => {
-      const mods = [...document.querySelectorAll(".wui-modal-content, .wui-dialog")].filter((m) => m.offsetParent !== null && m.getBoundingClientRect().width > 300);
-      const m = mods[mods.length - 1];
-      if (!m) return null;
-      const rows = [...m.querySelectorAll("[role='row'], tr, .wui-table-row")].filter((r) => r.offsetParent !== null);
-      return rows.length ? { rows: rows.length } : null;
-    },
-    undefined,
-    { timeout: 12000 }
-  );
-  if (!modalReady) return { ok: false, step: "wait_draft_modal" };
-  await waitIdle(page, { timeout: 8000, quietMs: 400 });
-
-  const rx = toRegexSpec(match || ".");
-  const usePt = await page.evaluate((rx) => {
-    const vis = (el) => el && el.offsetParent !== null && el.getBoundingClientRect().width > 5;
-    const m = [...document.querySelectorAll(".wui-modal-content, .wui-dialog")].filter((x) => vis(x) && x.getBoundingClientRect().width > 300).pop();
-    if (!m) return null;
+  const usePt = await waitForCondition(page, (rx) => {
+    const vis = el => el.getBoundingClientRect().width > 5 && getComputedStyle(el).visibility !== "hidden";
+    const modal = [...document.querySelectorAll(".wui-modal-content, .wui-dialog")].filter(vis).at(-1);
+    if (!modal || [...modal.querySelectorAll(".wui-spin-spinning, .loading-mask")].some(vis)) return null;
     const re = new RegExp(rx.source, rx.flags);
-    const row = [...m.querySelectorAll("[role='row'], tr, .wui-table-row")].find((r) => vis(r) && re.test(r.innerText || ""));
-    if (!row) return null;
-    const use = [...row.querySelectorAll("a, span, button")].find((e) => vis(e) && /^(Use|使用|打开)$/i.test((e.innerText || "").trim()));
-    if (!use) return null;
+    const rows = [...modal.querySelectorAll("[role='row'], tr, .wui-table-row")]
+      .filter(row => vis(row) && !row.closest("thead") && re.test(row.innerText || ""));
+    const buttons = new Set(rows.flatMap(row => [...row.querySelectorAll("a, span, button")]
+      .filter(el => vis(el) && /^(Use|使用|打开)$/i.test(el.innerText.trim()))
+      .map(el => el.closest("a,button") || el)));
+    if (buttons.size > 1) return { ambiguous: true, count: buttons.size };
+    const [use] = buttons;
+    if (!use || use.disabled) return null;
+    use.scrollIntoView({ block: "center", inline: "center" });
     const r = use.getBoundingClientRect();
-    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), rowText: (row.innerText || "").trim().replace(/\s+/g, " ").slice(0, 140) };
-  }, rx);
-
+    return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2),
+      rowText: rows[0].innerText.trim().replace(/\s+/g, " ").slice(0, 140) };
+  }, toRegexSpec(match || "."), { timeout: 12000, interval: 65 });
   if (!usePt) return { ok: false, step: "find_draft_use", match: String(match || "") };
+  if (usePt.ambiguous) return { ok: false, step: "find_draft_use", error: "ambiguous_draft", count: usePt.count };
   await page.mouse.click(usePt.x, usePt.y, { label: "click Use draft" });
 
-  const reopened = await waitForCondition(
-    page,
-    (bill) => {
-      const code = document.querySelector(`input[fieldid="${bill}|code"], [fieldid="${bill}|code"]`);
-      return code && code.offsetParent !== null ? { code: code.value || "" } : null;
-    },
-    billNo,
-    { timeout }
-  );
-  await waitIdle(page, { timeout: 10000, quietMs: 500 });
-  return { ok: !!reopened, rowText: usePt.rowText, ...(reopened || {}) };
+  const reopened = await waitForFields(page, { billNo, expectedCode, expectedFields, timeout, requireCode: true });
+  if (!reopened) return { ok: false, step: "reopen_draft", error: "draft_not_confirmed", rowText: usePt.rowText };
+  return { ok: true, rowText: usePt.rowText, ...reopened };
+}
+
+// This function is serialized by Ego. Resolve the view afresh on every read:
+// the workbench can keep the old list and its VM alive behind a voucher.
+function mdfSnapshot({ headerFields = [], headerLabels = [], stateKeys = [], gridField, maxRows = 10, billNo, targetCode }) {
+  // A non-MDF view or a different SDK version must not break ordinary DOM inspection.
+  try {
+    return readActiveModel();
+  } catch {
+    return { available: false, reason: "model_read_failed" };
+  }
+  function readActiveModel() {
+    const visible = el => {
+      const rect = el.getBoundingClientRect();
+      const style = el.ownerDocument.defaultView.getComputedStyle(el);
+      return rect.width > 0 && rect.height > 0 && style.visibility === "visible" && style.opacity !== "0";
+    };
+    const tabs = [...document.querySelectorAll('li.active[id$="-nav"]')].filter(visible);
+    if (tabs.length > 1) return { available: false, reason: "ambiguous_tab" };
+    const service = tabs[0]?.id.slice(0, -4);
+    const host = service ? document.getElementById(service) : document;
+    if (!host || (service && !visible(host))) return null;
+    const frame = host.tagName === "IFRAME" ? host : null;
+    const doc = frame ? frame.contentDocument : document;
+    if (!doc) return { available: false, reason: "inaccessible_frame" };
+    const root = frame ? doc : host;
+    const win = doc.defaultView;
+    const utils = win.cb?.utils;
+    if (!utils) return null;
+
+    // YonCode MDF SDK: utils.getActiveVm / getVmByServiceCode. In embedded
+    // pages the registry can be empty. Only use an already exposed bill-specific
+    // handle backed by visible controls, never the global last-opened "yya".
+    const mounted = [...root.querySelectorAll("[fieldid]")];
+    const controls = mounted.filter(visible);
+    const ids = new Set(controls.map(el => el.getAttribute("fieldid").split("|")[0]));
+    let vm = utils.getActiveVm?.();
+    let source = "getActiveVm";
+    if (!vm && service) {
+      vm = utils.getVmByServiceCode?.(service);
+      source = "getVmByServiceCode";
+    }
+    if (!vm) {
+      const candidates = [...ids].filter(id => win["yya_" + id]?.getParams?.()?.billNo === id);
+      if (candidates.length > 1) return { available: false, reason: "ambiguous_model" };
+      if (!candidates.length) return null;
+      vm = win["yya_" + candidates[0]];
+      source = "yya_bill";
+    }
+    const params = vm?.getParams?.();
+    if (!params?.billNo) return null;
+    const name = params.billNo;
+    const url = new URL(doc.URL);
+    const bound = [params.diworkCode, params.serviceInfo?.serviceCode, frame && url.searchParams.get("serviceCode")];
+    if (!ids.has(name) || (billNo && name !== billNo) || (service && bound.some(id => id && id !== service))) {
+      return { available: false, reason: "model_mismatch" };
+    }
+    const framePath = frame ? "0/" + [...document.querySelectorAll("iframe")].indexOf(frame) : "0";
+    const info = {
+      available: true, source, framePath, service: service || params.diworkCode,
+      billNo: name, billType: params.billType, mode: params.mode,
+      template: params.tplid, transaction: params.transtype || url.searchParams.get("transtype"),
+    };
+    const list = /list$/i.test(params.billType);
+    const grid = list ? vm.getGridModel?.() : (gridField && vm.get(gridField));
+    if (grid?.getRowsCount) info.rowCount = grid.getRowsCount();
+    info.actions = controls.filter(el => el.tagName === "BUTTON" && !el.disabled &&
+      el.getAttribute("fieldid").startsWith(name + "|") && el.innerText.trim())
+      .slice(0, 12).map(el => ({ fieldid: el.getAttribute("fieldid"), text: el.innerText.trim().slice(0, 60) }));
+    if (list) {
+      info.links = [];
+      for (const el of controls) {
+        const fieldid = el.getAttribute("fieldid");
+        if (!fieldid.startsWith(name + "|code|")) continue;
+        const match = fieldid.match(/\|(\d+)_alink$/);
+        const code = el.innerText.trim();
+        if (!match || !code || (targetCode && code !== targetCode) || !el.matches('a,[role="link"]')) continue;
+        // A virtualized row can be recycled before the new data is painted.
+        if (String(grid?.getCellValue?.(Number(match[1]), "code") ?? "") !== code) continue;
+        info.links.push({ code, fieldid });
+      }
+      if (!targetCode) {
+        info.links = info.links.slice(0, maxRows);
+        if (info.links.length) info.next = "bip.openBill(code)";
+      }
+      return info;
+    }
+
+    const status = controls.filter(el => el.getAttribute("fieldid") === name + "|Toolbar|toolbarTag");
+    if (status.length === 1) info.statusText = status[0].innerText.trim().slice(0, 100);
+    info.fields = {};
+    const keys = new Set(["code", ...headerFields.map(k => k.replace(name + "|", ""))]);
+    const byLabel = new Set();
+    const discover = keys.size === 1 || (keys.size === 2 && keys.has("vouchdate"));
+    if (headerLabels.length || discover) {
+      // Index the full visible header before clipping the discovery preview.
+      // Hidden title text can explain a miss. Never resolve its value control.
+      const normalize = text => text.trim().replace(/\s+/g, " ");
+      const preview = new Map();
+      const index = new Map();
+      const hidden = new Map();
+      const shown = new Set(controls);
+      let visibleCount = 0;
+      for (const el of headerLabels.length ? mounted : controls) {
+        const id = el.getAttribute("fieldid");
+        if (!id.startsWith(name + "|") || !id.endsWith("_tips") || id.split("|").length !== 2) continue;
+        if (!shown.has(el)) {
+          const text = normalize(el.textContent || "");
+          hidden.set(text, (hidden.get(text) || 0) + 1);
+          continue;
+        }
+        const key = id.slice(name.length + 1, -5);
+        const text = el.innerText.trim();
+        preview.set(key, text.slice(0, 100));
+        if (!text || !headerLabels.length) continue;
+        visibleCount++;
+        const label = normalize(text);
+        if (!index.has(label)) index.set(label, []);
+        index.get(label).push(key);
+      }
+      if (headerLabels.length) {
+        info.visibleLabelCount = visibleCount;
+        info.labelMatches = Object.fromEntries(headerLabels.map(label => {
+          const text = normalize(label);
+          const matches = index.get(text);
+          const counts = { visibleCount: matches?.length || 0, hiddenCount: hidden.get(text) || 0 };
+          if (!matches) {
+            const status = counts.hiddenCount ? "hidden" : index.size ? "not_visible" : "unavailable";
+            // Preserve the exact miss. A printed colon is a separate spelling,
+            // not permission to select a field or reveal its value.
+            const variants = status === "not_visible" && !/[:：]$/.test(text)
+              ? [text + ":", text + "："].filter(name => index.has(name))
+                .map(name => ({ label: name, visibleCount: index.get(name).length, hiddenCount: hidden.get(name) || 0 }))
+              : [];
+            return [label, { status, ...counts, ...(variants.length ? { variants } : {}) }];
+          }
+          if (matches.length !== 1) return [label, { status: "ambiguous", ...counts, keys: [...new Set(matches)] }];
+          const key = matches[0];
+          byLabel.add(key);
+          return [label, { key, status: "matched", ...counts }];
+        }));
+      }
+      if (!headerLabels.length || Object.values(info.labelMatches).some(m => m.status === "not_visible")) {
+        if (!headerLabels.length) info.fieldNames = [...preview.keys()].slice(0, 36);
+        info.fieldLabels = Object.fromEntries([...preview].slice(0, 36));
+        if (preview.size > 36) info.moreLabels = true;
+      }
+    }
+    for (const key of new Set([...keys, ...stateKeys, ...byLabel])) {
+      const model = vm.get(key);
+      if (!model?.getState) continue;
+      const fid = name + "|" + key;
+      const nodes = controls.filter(el => [fid, fid + "_text"].includes(el.getAttribute("fieldid")));
+      const el = nodes.length === 1 ? nodes[0] : null;
+      const label = controls.find(node => node.getAttribute("fieldid") === fid + "_tips");
+      const nullable = model.getState("bIsNull");
+      const field = {
+        caption: model.getState("cShowCaption"), control: model.getState("cControlType"),
+        ...(label?.innerText.trim() ? { pageLabel: label.innerText.trim().slice(0, 100) } : {}),
+        readOnly: model.getReadOnly?.(), disabled: model.getDisabled?.(),
+        required: typeof nullable === "boolean" ? !nullable : null, rendered: !!el,
+        ...(nodes.length > 1 ? { ambiguous: true } : {}),
+      };
+      // Never export whole records, hidden fields or raw reference objects.
+      if (!keys.has(key) && !byLabel.has(key)) field.stateOnly = true;
+      else if (el && el.type !== "password" && !el.querySelector('input[type="password"]')) {
+        field.display = String(el.value ?? el.innerText ?? "").trim().slice(0, 160);
+        const value = keys.has(key) ? model.getValue?.() : undefined;
+        if (typeof value === "string") field.value = value.slice(0, 160);
+        else if (["boolean", "number"].includes(typeof value)) field.value = value;
+      }
+      info.fields[key] = field;
+    }
+    for (const match of Object.values(info.labelMatches || {})) {
+      if (!match.key) continue;
+      const field = info.fields[match.key];
+      if (field?.ambiguous) match.status = "ambiguous";
+      else if (field?.display == null) match.status = "unreadable";
+    }
+    return info;
+  }
+}
+
+async function readMdf(page, options) {
+  return page.evaluate(mdfSnapshot, options);
+}
+
+// A collapsed workbench still mounts every leaf. Never click a hidden copy.
+async function menuTarget({ menu, labels, serviceCode, domain, stage, employee }) {
+  const sidebar = document.querySelector('[class*="sideBar"]');
+  const shown = sidebar && sidebar.getBoundingClientRect().x >= 0 && sidebar.offsetWidth;
+  let workbench;
+  if (employee && stage !== "toggle") {
+    if (typeof window.diworkContext !== "function") return null;
+    const ctx = await window.diworkContext();
+    if (!ctx?.userid || !ctx.tenantid || !ctx.username || ctx.ext?.admin == null) return null;
+    if (ctx.userid !== employee.userId || ctx.tenantid !== employee.tenantId) return { error: "employee_identity_mismatch" };
+    if (ctx.ext.admin !== false) return { error: "employee_not_confirmed" };
+    const department = document.querySelector('[class*="userDepartment"]')?.innerText?.trim();
+    const title = document.title.trim();
+    if (!department || !title) return null;
+    workbench = { name: ctx.username, tenantId: ctx.tenantid, admin: false, title, department };
+    const normalize = text => text.trim().replace(/\s+/g, " ").toLowerCase();
+    const actual = normalize(title), prefix = normalize(employee.title);
+    if (normalize(ctx.username) !== normalize(employee.name)) return { error: "employee_name_mismatch", workbench };
+    if (normalize(department) !== normalize(employee.department)) return { error: "employee_department_mismatch", workbench };
+    if (actual !== prefix && !(actual.startsWith(prefix) && /^[\s,，(（-]/.test(actual.slice(prefix.length)))) {
+      return { error: "workbench_title_mismatch", workbench };
+    }
+  }
+  const point = el => {
+    if (!el?.offsetWidth) return null;
+    el.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+    const b = el.getBoundingClientRect(), x = b.x + b.width / 2, y = b.y + b.height / 2;
+    return el.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+  };
+  if (stage === "toggle") {
+    if (shown) return { opened: true };
+    return point(document.querySelector('[class*="menuWrap"]'));
+  }
+  if (!sidebar || (!shown && stage !== "inspect")) return null;
+  const names = (labels?.length ? labels : [menu]).map(label => label.trim().toLowerCase());
+  const entries = [...sidebar.querySelectorAll(".service-node .new-node-name")]
+    .filter(el => names.includes(el.textContent.trim().toLowerCase()))
+    .map(el => ({ el, id: el.closest(".service-node").id.replace(/^(recent|degree\w+)-/, "") }))
+    .filter(({ id }) => id && (!serviceCode || id === serviceCode));
+  if (new Set(entries.map(item => item.id)).size > 1) return { error: "ambiguous_menu" };
+  if (stage === "inspect") {
+    const item = entries[0];
+    return item ? { workbench: { ...workbench, menu: item.el.textContent.trim(), serviceCode: item.id } }
+      : { error: "menu_not_visible", workbench };
+  }
+  for (const { el, id } of entries) {
+    const pt = point(el);
+    if (pt) return { ...pt, id, label: el.textContent.trim() };
+  }
+  if (stage === "domain" && domain) {
+    const item = [...sidebar.querySelectorAll(".domain-item-text")]
+      .find(el => el.offsetWidth && el.innerText.trim() === domain);
+    const pt = point(item);
+    if (pt) return { ...pt, domain };
+  }
+  return null;
+}
+
+// A mounted menu is evidence of an entry, not a click or a loaded list.
+export async function inspectEmployee(page, input) {
+  if (!input.employee || !input.menu) throw new TypeError("inspectEmployee requires employee and menu");
+  const session = await checkSession(page);
+  if (!session.ok || session.blockedByDialog) return { ok: false, error: session.ok ? "native_dialog" : "session_expired" };
+  let last;
+  const result = await poll(async () => {
+    last = await page.evaluate(menuTarget, { ...input, stage: "inspect" });
+    // The header can paint before the employee leaves are mounted.
+    return last?.error === "menu_not_visible" ? null : last;
+  }, { timeout: 8000, interval: 150 });
+  if (!result || result.error) return { ok: false, ...(last || { error: "workbench_not_ready" }) };
+  return { ok: true, workbench: result.workbench };
+}
+
+export async function openMenu(page, input) {
+  const session = input.employee ? await inspectEmployee(page, input) : await checkSession(page);
+  if (input.employee && !session.ok) return session;
+  if (!session.ok || session.blockedByDialog) return { ok: false, error: session.ok ? "native_dialog" : "session_expired" };
+  const entry = session.workbench;
+  const route = entry ? { ...input, serviceCode: entry.serviceCode } : input;
+  // The sidebar slides in and reflows when the selected domain changes.
+  // Re-resolve the hit point, never repeat the click.
+  const locate = stage => {
+    let previous;
+    return poll(async () => {
+      const current = await page.evaluate(menuTarget, { ...route, stage });
+      if (current?.error || current?.opened) return current;
+      const stable = current && previous && current.id === previous.id &&
+        current.x === previous.x && current.y === previous.y;
+      previous = current;
+      return stable && current;
+    }, { timeout: 5500, interval: 120 });
+  };
+  const toggle = await locate("toggle");
+  if (!toggle) return { ok: false, error: "workbench_not_ready" };
+  if (!toggle.opened) await page.mouse.click(toggle.x, toggle.y, { label: "Open workbench menu" });
+  let item = await locate("domain");
+  if (item?.domain) {
+    await page.mouse.click(item.x, item.y, { label: item.domain });
+    item = await locate("leaf");
+  }
+  if (!item?.id) return { ok: false, error: item?.error || "menu_not_visible" };
+  await page.mouse.click(item.x, item.y, { label: item.label });
+  const evidence = entry ? { workbench: { ...entry, menu: item.label } } : {};
+  const mdf = await poll(async () => {
+    const view = await readMdf(page, input);
+    return view?.available && view.service === item.id && view.links ? view : null;
+  }, { timeout: 12000, interval: 150 });
+  if (!mdf) {
+    const actual = await readMdf(page, {});
+    return { ok: false, error: "target_list_not_confirmed", service: item.id, ...evidence,
+      activeService: actual?.service, reason: actual?.reason };
+  }
+  if (!input.billCode) return { ok: true, mdf, ...evidence };
+  const result = await openBill(page, input.billCode, { ...input, expectedService: item.id });
+  return { ...result, service: item.id, ...evidence };
+}
+
+/** Open exactly one rendered listing link and independently check the new card. */
+export async function openBill(page, code, { headerFields = [], headerLabels, stateKeys, gridField, timeout = 8000, expectedService } = {}) {
+  if (typeof code !== "string" || !code.trim()) throw new TypeError("openBill requires a document number");
+  if (!Number.isFinite(timeout) || timeout <= 0) throw new TypeError("openBill requires a positive timeout");
+  const session = await checkSession(page);
+  if (!session.ok || session.blockedByDialog) {
+    return { ok: false, error: session.ok ? "native_dialog" : "session_expired" };
+  }
+  // A mounted list toolbar can precede the first batch of grid rows.
+  const deadline = Date.now() + timeout;
+  let list;
+  await poll(async () => {
+    const current = await readMdf(page, { targetCode: code });
+    const service = expectedService || list?.service;
+    if (service && current?.service && current.service !== service) {
+      list = { reason: "tab_changed" };
+      return true;
+    }
+    if (current) list = current;
+    return current?.reason || current?.fields || current?.links?.length;
+  }, { timeout, interval: 120 });
+  if (!list?.links) return { ok: false, error: list?.reason || "not_mdf_list" };
+  if (list.links.length !== 1) {
+    return { ok: false, error: list.links.length ? "ambiguous_bill" : "bill_not_visible" };
+  }
+  const { fieldid } = list.links[0];
+  const locatorUrl = new URL("./ys-locate.mjs", import.meta.url);
+  locatorUrl.search = new URL(import.meta.url).search;
+  const opts = { framePath: list.framePath, scope: '[fieldid="' + fieldid + '"]', reveal: false };
+  const click = page.ys?.click ?? (await import(locatorUrl)).click.bind(null, page);
+  const hit = await click(code, opts);
+  if (!hit.clicked) return { ok: false, error: hit.reason || "link_not_clicked" };
+  let last, previous;
+  const verified = await poll(async () => {
+    last = await readMdf(page, { headerFields: ["vouchdate", ...headerFields], headerLabels, stateKeys, gridField });
+    const number = last?.fields?.code;
+    if (last?.service !== list.service || number?.display !== code || number.value !== code ||
+        Object.values(last.fields).some(f => f.value != null && f.value !== "" && f.display === "--") ||
+        (list.transaction && list.transaction !== last.transaction)) {
+      previous = undefined;
+      return false;
+    }
+    // Card number can render before amount/date controls have finished formatting.
+    const snapshot = JSON.stringify(last);
+    const stable = snapshot === previous;
+    previous = snapshot;
+    return stable;
+  }, { timeout: deadline - Date.now(), interval: 120 });
+  return verified ? { ok: true, code, mdf: last } :
+    { ok: false, error: "detail_not_confirmed", clicked: true, nextAction: "inspect_current_page" };
 }
 
 /**
@@ -1383,13 +1828,15 @@ export async function reopenDraft(page, { match, billNo = "znbzbx_expensebill", 
 export async function inspectFormCompact(page, {
   billNo = null,
   headerFields = [],
+  headerLabels = [],
   gridField = null,
   maxRows = 10,
   autoAcceptDialog = false,
 } = {}) {
   const sess = await checkSession(page, { autoAcceptDialog });
+  if (!sess.ok) return { sessionOk: false, nextAction: "stop_session_expired" };
   if (sess.blockedByDialog) {
-    return { sessionOk: true, blockedByDialog: true, nativeDialog: sess.nativeDialog, url: sess.url };
+    return { sessionOk: true, nextAction: "handle_native_dialog", blockedByDialog: true, nativeDialog: sess.nativeDialog, url: sess.url };
   }
   const state = await page.evaluate(
     ({ billNo, headerFields, gridField, maxRows }) => {
@@ -1466,7 +1913,9 @@ export async function inspectFormCompact(page, {
     { billNo, headerFields, gridField, maxRows }
   );
 
-  return { sessionOk: sess.ok, url: sess.url, ...state };
+  const mdf = await readMdf(page, { billNo, headerFields, headerLabels, gridField, maxRows });
+  return { sessionOk: sess.ok, url: sess.url, ...state, mdf,
+    nextAction: state.modals.length ? "inspect_modal" : state.toasts.length ? "check_messages" : "verify_form_values" };
 }
 
 /**
@@ -1565,8 +2014,9 @@ export async function openService(page, {
  */
 export async function inspectPageCompact(page, { maxRows = 10, maxButtons = 25, maxInputs = 30, autoAcceptDialog = false } = {}) {
   const sess = await checkSession(page, { autoAcceptDialog });
+  if (!sess.ok) return { sessionOk: false, nextAction: "stop_session_expired" };
   if (sess.blockedByDialog) {
-    return { sessionOk: true, blockedByDialog: true, nativeDialog: sess.nativeDialog, url: sess.url };
+    return { sessionOk: true, nextAction: "handle_native_dialog", blockedByDialog: true, nativeDialog: sess.nativeDialog, url: sess.url };
   }
   const snap = await page.evaluate(
     ({ maxRows, maxButtons, maxInputs }) => {
@@ -1629,7 +2079,9 @@ export async function inspectPageCompact(page, { maxRows = 10, maxButtons = 25, 
     { maxRows, maxButtons, maxInputs }
   );
 
-  return { sessionOk: sess.ok, url: sess.url, ...snap };
+  const mdf = await readMdf(page, { maxRows });
+  return { sessionOk: sess.ok, url: sess.url, ...snap, mdf,
+    nextAction: snap.modals.length ? "inspect_modal" : snap.toasts.length ? "check_messages" : "verify_active_tab" };
 }
 
 /**
@@ -1638,8 +2090,8 @@ export async function inspectPageCompact(page, { maxRows = 10, maxButtons = 25, 
  *
  * Supported step `do` values:
  *   "goto" | "reload" | "clearDialogs" | "suppressBeforeUnload" |
- *   "service" | "openNew" | "click" | "header" | "refer" | "grid" |
- *   "save" | "reopenDraft" | "waitIdle" | "inspect" | "inspectForm" | "screenshot" | "premiumReadback"
+ *   "service" | "openNew" | "openBill" | "click" | "header" | "refer" | "grid" |
+ *   "save" | "reopenDraft" | "waitIdle" | "inspect" | "inspectForm" | "screenshot"
  */
 export async function runSteps(page, steps, { stopOnError = true } = {}) {
   const trace = [];
@@ -1661,14 +2113,14 @@ export async function runSteps(page, steps, { stopOnError = true } = {}) {
         case "suppressBeforeUnload":
           result = await suppressBeforeUnload(page, step);
           break;
-        case "premiumReadback":
-          result = await premiumReadback({ page, input: step });
-          break;
         case "service":
           result = await openService(page, step);
           break;
         case "openNew":
           result = await openExpenseMenuAndNew(page, step);
+          break;
+        case "openBill":
+          result = await openBill(page, step.code, step);
           break;
         case "click":
           result = await clickVisible(page, step);
@@ -1682,6 +2134,12 @@ export async function runSteps(page, steps, { stopOnError = true } = {}) {
         case "grid":
           result = await fillGridCell(page, step);
           break;
+        case "waitFields": {
+          const observed = await waitForFields(page, step);
+          result = observed ? { ok: true, values: observed.values } :
+            { ok: false, error: "expected_fields_not_ready", nextAction: "check_field_values" };
+          break;
+        }
         case "save":
           result = await saveAndReadback(page, step);
           break;
@@ -1692,11 +2150,13 @@ export async function runSteps(page, steps, { stopOnError = true } = {}) {
           result = { ok: await waitIdle(page, step) };
           break;
         case "inspect":
-          result = { ok: true, page: await inspectPageCompact(page, step) };
+        case "inspectForm": {
+          const form = step.do === "inspectForm";
+          const view = await (form ? inspectFormCompact : inspectPageCompact)(page, step);
+          result = { ok: view.sessionOk, [form ? "form" : "page"]: view };
+          if (!view.sessionOk) Object.assign(result, { error: "session_expired", nextAction: view.nextAction });
           break;
-        case "inspectForm":
-          result = { ok: true, form: await inspectFormCompact(page, step) };
-          break;
+        }
         case "screenshot":
           result = { ok: true, path: await page.screenshot({ path: step.path }) };
           break;
@@ -1706,12 +2166,15 @@ export async function runSteps(page, steps, { stopOnError = true } = {}) {
     } catch (err) {
       result = { ok: false, error: String(err) };
     }
+    if (step.do === "save" && !result.ok && !result.nextAction) result.nextAction = "verify_original_read_only";
     const entry = { index: i, do: step.do, elapsedMs: Date.now() - t0, ...result };
     trace.push(entry);
-    if (stopOnError && result && result.ok === false) {
+    if (result?.ok === false && (stopOnError || ["save", "openBill", "reopenDraft", "waitFields"].includes(step.do) || ["repeat_write_blocked", "session_expired"].includes(result.error))) {
       const diag = await inspectPageCompact(page).catch(() => null);
-      return { ok: false, failedAt: i, trace, diag };
+      return { ok: false, failedAt: i, trace, diag, nextAction: result.nextAction || "inspect_failed_step" };
     }
   }
-  return { ok: true, trace };
+  const lastAction = trace.findLast(entry => entry.nextAction);
+  return { ok: trace.every(entry => entry.ok !== false), trace,
+    ...(lastAction ? { nextAction: lastAction.nextAction } : {}) };
 }
