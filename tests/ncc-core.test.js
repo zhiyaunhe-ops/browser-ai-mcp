@@ -477,7 +477,7 @@ test('MCP isolates editions, requires confirmed edition, enforces read allowlist
   const tools = (await client.listTools()).tools;
   const runBeginTool = tools.find(tool => tool.name === 'run_begin');
   assert.equal(Object.keys(runBeginTool.inputSchema.properties)[0], 'domain_tag');
-  assert.doesNotMatch(JSON.stringify(tools), /ncc_core|ncc_opening|ncc_master|ncc_open|ncc_ajax|openapp2|nc-lightapp-front/);
+  assert.doesNotMatch(JSON.stringify(tools), /ncc_config|ncc_core|ncc_opening|ncc_master|ncc_open|ncc_ajax|openapp2|nc-lightapp-front/);
 
   // 2. Fresh yonyoucloud runs auto-classify to 超级版和旗舰版 with zero 高级版 leakage
   const cloudRun = await call('run_begin', {
@@ -537,7 +537,7 @@ test('MCP isolates editions, requires confirmed edition, enforces read allowlist
     criteria: [{ id: 'ap-total', path: 'total', equals: 120 }]
   });
   assert.equal(advRun.domain_tag, '高级版');
-  assert.deepEqual(advRun.editionRoute.productToolActions, ['ncc_core', 'ncc_opening', 'ncc_master']);
+  assert.deepEqual(advRun.editionRoute.productToolActions, ['ncc_config', 'ncc_core', 'ncc_opening', 'ncc_master']);
   assert.deepEqual(advRun.editionRoute.operations.ncc_master, ['ncc_master_query']);
   assert.equal(advRun.editionRoute.guide, 'ncc-fastpath.md');
   assert.ok(advRun.scriptCache.matches.some(m => m.id === 'premium-readbacks'));
