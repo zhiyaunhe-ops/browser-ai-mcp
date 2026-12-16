@@ -51,6 +51,7 @@ async function setup(t) {
     }
     assert.equal(args[args.indexOf('--session-id') + 1], state.expectedSession || actor.sessionId);
     if (args[0] === 'whoami') {
+      state.probes = (state.probes || 0) + 1;
       if (!state.verified) throw cliFailure(entry, args, { stderr: state.failure || 'HTTP 401' });
       return { userid: state.identity, tenantid: actor.tenantId };
     }
@@ -77,7 +78,9 @@ test('all catalog CLI paths inherit the run identity, even when the default belo
   assert.equal(state.logins, 1);
   const update = { ...field, group: 'g', property: 'required', value: 'false' };
   await call('fields', 'yonbuilder_field_preview', update);
+  const probes = state.probes;
   assert.equal((await call('fields', 'yonbuilder_field_set', { ...update, targetTenantId: 't' })).verified, true);
+  assert.equal(state.probes - probes, 2);
   await call('metadata', 'yonbuilder_app_get', { appCode: 'code' });
   await call('metadata', 'yonbuilder_bizobj_list', { appCode: 'code' });
   await call('metadata', 'yonbuilder_page_list', { appCode: 'code', bizobjCode: 'obj' });

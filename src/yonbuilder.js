@@ -220,7 +220,7 @@ return info;` });
     async a => {
       const tenant = a.targetTenantId || clientEnv().BROWSER_AI_TARGET_TENANT_ID;
       if (!tenant) fail('TARGET_TENANT_REQUIRED', 'Supply targetTenantId for the intended environment.');
-      let selector = [], dir, verifiedUser;
+      let selector = [], dir, writeIdentity;
       if (managed(clientEnv())) {
         if (profileFor(a, service)) fail('MANAGED_SESSION', 'The managed channel cannot use a local profile.');
         if (a.sessionId) fail('SESSION_MISMATCH', 'The managed channel uses the host session.');
@@ -233,10 +233,14 @@ return info;` });
         if (!selected.sessionId) fail('SESSION_NOT_FOUND', 'Missing selected session identity.');
         selector = ['--session-id', selected.sessionId];
         dir = selected.dir;
-        verifiedUser = selected.identity?.userid;
+        // bound() just ran whoami for this exact session. Consume that
+        // receipt once for the write, never for the subsequent readback.
+        writeIdentity = selected.identity;
       }
+      const verifiedUser = writeIdentity?.userid;
       const checked = async (entry, argv) => {
-        const identity = await invoke(entry, ['whoami', '--format', 'json', ...selector], dir);
+        const identity = writeIdentity ?? await invoke(entry, ['whoami', '--format', 'json', ...selector], dir);
+        writeIdentity = undefined;
         if (identity?.tenantid !== tenant) fail('TENANT_MISMATCH', 'Cannot confirm the requested tenant.');
         if (verifiedUser && identity.userid !== verifiedUser) fail('CLI_IDENTITY_MISMATCH', 'The CLI account changed.');
         return invoke(entry, [...argv, ...selector], dir);
