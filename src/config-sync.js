@@ -41,6 +41,29 @@ function check(condition, message) {
   if (!condition) throw Object.assign(new Error(message), { code: 'CONFIG_CONFLICT' });
 }
 
+// One live read per template. The CLI filter only narrows the payload;
+// exact names and the data source determine which controls count.
+const selection = z.object({
+  dataSource: id,
+  fields: z.array(id).min(1),
+  expected: z.object({ visible: z.boolean().optional(), required: z.boolean().optional(),
+    editable: z.boolean().optional() }).strict().optional()
+}).strict();
+
+function selectFields(template, rows, { dataSource, fields, expected = {} }) {
+  const results = fields.map(fieldName => {
+    const matches = rows.filter(f => f.dataSource === dataSource && f.fieldName === fieldName);
+    if (matches.length !== 1) return { fieldName, status: matches.length ? 'ambiguous' : 'missing', count: matches.length };
+    const { visible, required, editable } = matches[0];
+    const actual = { visible, required, editable };
+    const differences = Object.keys(expected).filter(k => actual[k] !== expected[k]);
+    const status = differences.length ? 'different' : 'ok';
+    return { fieldName, ...actual, status, differences };
+  });
+  return { template, dataSource, count: results.length, fields: results,
+    matched: results.filter(f => f.status === 'ok').length };
+}
+
 function registerSync(operations, service, read) {
   function add(name, description, shape, method) {
     operations.set(name, { description, schema: z.object(shape).strict(), method });
@@ -52,16 +75,29 @@ function registerSync(operations, service, read) {
     const cli = (...argv) => read({ runId, action: 'cli', operation: 'yonbuilder_cli',
       args: { entry: 'bip-cli', targetTenantId, argv: [...argv, '--format', 'json',
         '--session-id', sessionId] } });
-    return { cli, run, fieldSet: args => read({ runId, action: 'fields', operation: 'yonbuilder_field_set',
+    const visibilityHelp = () => read({ runId, action: 'cli', operation: 'yonbuilder_cli',
+      args: { entry: 'bip-cli', argv: ['yonbuilder', 'ui', 'set-prop', '--help'] } });
+    return { cli, run, visibilityHelp, fieldSet: args => read({ runId, action: 'fields', operation: 'yonbuilder_field_set',
       args: { sessionId, targetTenantId, ...args } }) };
   }
-  add('snapshot', 'Read a PC template, including entity-scoped UDFs and formulas.', {
-    ...scope, ...target, udfOnly: z.boolean().default(false)
+  add('snapshot', 'Read a PC template. For targeted checks pass select: {dataSource, fields, expected?}; returns exact matches and differences in one read.', {
+    ...scope, ...target, udfOnly: z.boolean().default(false), select: selection.optional()
   }, async a => {
     const { cli } = client(a);
-    const data = await cli('yonbuilder', 'ui', 'fields', ...selector(a));
+    const names = a.select?.fields;
+    const filter = [];
+    if (names) {
+      check(!a.udfOnly && new Set(names).size === names.length, 'Select unique fields without udfOnly');
+      let prefix = names[0];
+      for (const name of names) {
+        while (!name.startsWith(prefix)) prefix = prefix.slice(0, -1);
+      }
+      if (prefix) filter.push('--field', prefix);
+    }
+    const data = await cli('yonbuilder', 'ui', 'fields', ...selector(a), ...filter);
     check(data.tplId === a.template && data.billNo === a.bill && data.microserviceCode === a.microservice &&
-      data.count === data.fields.length && data.count > 0, 'Incomplete or incorrect template');
+      data.count === data.fields.length && (filter.length || data.count > 0), 'Incomplete or incorrect template');
+    if (a.select) return selectFields(a.template, data.fields, a.select);
     const fields = data.fields.filter(f => !a.udfOnly || /^vdef\d+$/i.test(f.fieldName));
     return { template: a.template, count: fields.length, fields };
   });
@@ -69,33 +105,31 @@ function registerSync(operations, service, read) {
     add(mode, mode === 'preview' ? 'Check a batch without writing.' :
       'Apply once per requestId. Stop on conflict or uncertain write. Read back before retrying.', batch, async a => {
       const context = { ...client(a), service, ...a, writing: mode === 'apply' };
-      const plans = [];
-      const seen = new Set();
-      for (const [index, change] of a.changes.entries()) {
-        const plan = await prepare(context, change, index);
-        check(!seen.has(plan.key), 'Duplicate target: ' + plan.key);
-        seen.add(plan.key);
-        plans.push(plan);
-      }
+      const grouped = await canGroupVisibility(context);
+      const plans = grouped ? await visibilityPlans(context) : await prepareBatch(context);
       if (mode === 'preview') return plans.map(p => p.preview);
       const dir = path.join(service.store.directory, 'config-sync');
       await fs.mkdir(dir, { recursive: true });
       const journal = path.join(dir, a.requestId + '.jsonl');
       const log = await fs.open(journal, 'wx', 0o600);
       const results = [];
+      let recheck = fieldChecks(context);
       async function record(entry) {
         await log.writeFile(JSON.stringify({ runId: a.runId, ...entry }) + '\n');
         await log.sync();
       }
       try {
+        if (grouped) return await saveVisibility(context, plans, record);
         for (const [i, plan] of plans.entries()) {
           let pending = false;
           try {
-            const current = await prepare(context, a.changes[i], i);
+            const current = await recheck(a.changes[i], i);
             check(equal(current.preview, plan.preview), 'Changed since preflight');
             if (!current.skip) {
               await record({ key: plan.key, state: 'pending' });
               pending = true;
+              // A mutation can affect other controls. Never reuse earlier reads across it.
+              recheck = fieldChecks(context);
             }
             const result = current.skip ? { unchanged: true } : await current.apply();
             const entry = { key: plan.key, state: current.skip ? 'unchanged' : 'verified', result };
@@ -115,6 +149,133 @@ function registerSync(operations, service, read) {
 
 function selector(c) {
   return ['--microservice-code', c.microservice, '--bill-no', c.bill, '--tpl-id', c.template, '--terminal', 'PC'];
+}
+
+async function canGroupVisibility({ changes, visibilityHelp }) {
+  const [first] = changes;
+  if (!changes.every(c => c.kind === 'field' && c.property === 'bShowIt' &&
+      typeof c.before === 'boolean' && typeof c.value === 'boolean' &&
+      c.template === first.template && c.group === first.group &&
+      c.microservice === first.microservice && c.bill === first.bill)) return false;
+  if (changes.filter(c => c.before !== c.value).length < 2) return false;
+  const help = await visibilityHelp();
+  return typeof help === 'string' && help.includes('MCP visibility batch v1');
+}
+
+async function visibilityRound({ cli, changes }, mode) {
+  const c = changes[0];
+  const items = changes.map(({ field, designId, before, value }) =>
+    ({ field, designId, before: mode === 'verify' ? value : before, value }));
+  const result = await cli('yonbuilder', 'ui', 'set-prop', ...selector(c), '--group-id', c.group,
+    '--field', c.field, '--prop', c.property, '--value=' + c.value,
+    '--field-batch', JSON.stringify(items), ...(mode === 'save' ? [] : ['--dry-run']));
+  check(result.tplId === c.template && result.groupId === c.group &&
+    result.dryRun === (mode !== 'save') && result.saves === (mode === 'save' ? 1 : 0) &&
+    equal(result.results, items), 'Unexpected visibility batch receipt');
+  return result;
+}
+
+async function visibilityPlans(ctx) {
+  check(new Set(ctx.changes.map(c => c.field)).size === ctx.changes.length &&
+    new Set(ctx.changes.map(c => c.designId)).size === ctx.changes.length, 'Duplicate visibility target');
+  await visibilityRound(ctx, 'preview');
+  return ctx.changes.map(({ template, group, field, property, before, value }) => {
+    const key = [template, group, field, property].join('/');
+    return { key, preview: { key, before, value }, skip: before === value };
+  });
+}
+
+async function saveVisibility(ctx, plans, record) {
+  for (const p of plans) {
+    if (!p.skip) await record({ key: p.key, state: 'pending' });
+  }
+  // The CLI re-resolves every control and checks all before-values on one
+  // fresh revision before issuing its only save. Never split/retry on error.
+  let receipt;
+  try {
+    receipt = await visibilityRound(ctx, 'save');
+    await visibilityRound(ctx, 'verify');
+  } catch (error) {
+    const results = plans.map(p => ({ key: p.key, state: 'needs_verification', code: error.code }));
+    for (const entry of results) await record(entry);
+    return { complete: false, results };
+  }
+  const results = plans.map(({ key, skip }, i) => {
+    const { template, field, group, property, value } = ctx.changes[i];
+    return { key, state: skip ? 'unchanged' : 'verified', result: skip ? { unchanged: true } :
+      { template, field, group, property, changed: true, verified: true, value } };
+  });
+  for (const { key, state } of results) await record({ key, state });
+  return { complete: true, saveRequests: receipt.saves, results };
+}
+
+// Only field dry runs are independent. Keep browser, enum and script plans
+// in order, and settle every in-flight read before reporting a failed batch.
+async function prepareBatch(ctx) {
+  const preflight = fieldChecks(ctx);
+  const plans = [];
+  const seen = new Set();
+  const width = ctx.changes.every(c => c.kind === 'field') ? 4 : 1;
+  for (let start = 0; start < ctx.changes.length; start += width) {
+    const chunk = ctx.changes.slice(start, start + width);
+    const results = await Promise.allSettled(chunk.map((c, i) => preflight(c, start + i)));
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+      const plan = result.value;
+      check(!seen.has(plan.key), 'Duplicate target: ' + plan.key);
+      seen.add(plan.key);
+      plans.push(plan);
+    }
+  }
+  return plans;
+}
+
+// Share reads only for explicit no-ops. Changed properties still require the
+// native dry run, including its mapping rules, and the independent write readback.
+function fieldChecks(ctx) {
+  const batches = new Map();
+  const candidates = new Map();
+  for (const c of ctx.changes) {
+    if (c.kind !== 'field' || c.property === 'formula' || typeof c.value !== 'boolean' || c.before !== c.value) continue;
+    const key = [c.microservice, c.bill, c.template].join('/');
+    if (!batches.has(key)) batches.set(key, { groups: new Set(), count: 0 });
+    const batch = batches.get(key);
+    batch.groups.add(c.group);
+    batch.count++;
+    candidates.set(c, batch);
+  }
+  return async (c, index) => {
+    const batch = candidates.get(c);
+    if (batch?.count > 1) {
+      batch.rows ??= readControls(ctx.cli, c, batch.groups);
+      const matches = (await batch.rows)[c.group].filter(r => r.cFieldName === c.field);
+      const row = matches[0];
+      if (matches.length === 1 && row.id && row.iTplId === c.template && row.iBillTplGroupId === c.group &&
+          row.designId === c.designId && row[c.property] === c.value) {
+        const key = [c.template, c.group, c.field, c.property].join('/');
+        return { key, preview: { key, before: c.before, value: c.value }, skip: true };
+      }
+    }
+    return prepare(ctx, c, index);
+  };
+}
+
+async function readControls(cli, card, groups) {
+  // stdout contains display order only; the native export also contains design IDs and persisted flags.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'config-controls-'));
+  try {
+    const file = path.join(dir, 'controls.json');
+    const result = await cli('yonbuilder', 'ui', 'list-field-order', ...selector(card),
+      '--group-id', [...groups].join(','), '--output', file);
+    check(result.tplId === card.template && result.billNo === card.bill &&
+      result.microserviceCode === card.microservice, 'Incorrect control export');
+    const rows = JSON.parse(await fs.readFile(file, 'utf8'));
+    check(Object.keys(rows).length === groups.size &&
+      [...groups].every(group => Array.isArray(rows[group])), 'Incomplete control export');
+    return rows;
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 }
 
 async function prepare(ctx, c, index) {

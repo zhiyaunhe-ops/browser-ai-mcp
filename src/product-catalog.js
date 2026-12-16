@@ -89,7 +89,7 @@ function productCatalog(register, service, toolset) {
   const operations = new Map();
   require('./config-sync').registerSync(operations, service, readProductTools);
   require('./ncc-core').registerNccCore(operations, service);
-  register('product_tools', '按当前 run 已确认的 domain_tag 路由本版本专属快车道操作（未确认版本不开放配置/执行操作）。首次可仅传 runId 浏览可用 action，或传 runId+action 获取参数契约，再带 operation 和 args 调用。', {
+  register('product_tools', '按当前 run 已确认的 domain_tag 路由本版本专属快车道操作（未确认版本不开放配置/执行操作）。首次可仅传 runId 浏览可用 action，或传 runId+action 获取参数契约，再带 operation 和 args 调用。支持 config_sync 时，同模板多字段核对用 snapshot 的 select，批量变更先 preview。', {
     runId: z.string().min(1),
     action: z.string().min(1).optional().describe('当前版本可用的 action 分组，见 run_begin.editionRoute 或 product_tools({runId})。'),
     operation: z.string().optional(), args: z.record(z.unknown()).optional()
