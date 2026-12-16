@@ -122,6 +122,8 @@ class Store {
         WHERE kind='execution' AND json_extract(json,'$.businessTool') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS deferred_cleanup_run ON entities (id)
         WHERE kind='run' AND json_extract(json,'$.cleanup.state')='deferred';
+      CREATE INDEX IF NOT EXISTS returned_query_run ON entities (id)
+        WHERE kind='run' AND json_extract(json,'$.returnedQuery') IS NOT NULL;
       CREATE INDEX IF NOT EXISTS unsettled_execution_run ON entities (json_extract(json,'$.runId'),id)
         WHERE ${unsettledExecution};
       CREATE TABLE IF NOT EXISTS evidence (
@@ -214,6 +216,12 @@ class Store {
   deferredSpaceCleanups() {
     return this.db.prepare(`SELECT id FROM entities INDEXED BY deferred_cleanup_run
       WHERE kind = 'run' AND json_extract(json, '$.cleanup.state') = 'deferred'`).all();
+  }
+
+  returnedQueries() {
+    return this.db.prepare(`SELECT id, json_extract(json,'$.returnedQuery.hostPid') AS hostPid
+      FROM entities INDEXED BY returned_query_run
+      WHERE kind='run' AND json_extract(json,'$.returnedQuery') IS NOT NULL`).all();
   }
 
   append(record) {

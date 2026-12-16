@@ -49,7 +49,11 @@ class EgoAdapter {
     fs.mkdirSync(directory, { recursive: true });
     const script = path.join(directory, 'round.mjs');
     const profileId = normalizeProfileId(options.profileId);
-    const browserLogin = options.mode === 'run' && browserBinding(options.runUrl, profileId, clientEnv());
+    const browserLogin = options.mode === 'run' && browserBinding(options.runUrl, options.accountProfileId || profileId, clientEnv());
+    if (options.accountProfileId) {
+      if (!browserLogin || !profileId) throw new Error('Missing role binding');
+      Object.assign(browserLogin, { profileId, observeOnlyLogin: true });
+    }
     const configuration = { runId: options.runId, executionId: options.executionId,
       spaceId: options.spaceId ?? null, profileId,
       name: options.name || `browser-ai:${options.runId}`,
@@ -67,8 +71,10 @@ class EgoAdapter {
     const networkPath = path.join(__dirname, '..', 'scripts', 'ego-network.mjs');
     const cookieGuardPath = path.join(__dirname, '..', 'scripts', 'ego-cookie-guard.mjs');
     const preparePath = path.join(__dirname, '..', 'scripts', 'ego-page-prepare.mjs');
+    const controlsPath = path.join(__dirname, '..', 'scripts', 'ego-controls.mjs');
     const memoRevision = createHash('sha256');
-    for (const file of [memoPath, networkPath, cookieGuardPath, preparePath, path.join(__dirname, 'memo.js'),
+    for (const file of [controlsPath, path.join(__dirname, '..', 'scripts', 'yonbip-ego-kit.mjs'),
+      memoPath, networkPath, cookieGuardPath, preparePath, path.join(__dirname, 'memo.js'),
       path.join(__dirname, '..', 'scripts', 'ys-locate.mjs'),
       path.join(__dirname, '..', 'scripts', 'ys-page.mjs'),
       path.join(__dirname, '..', 'scripts', 'ys-transfer.mjs'), path.join(__dirname, 'program-contract.js')]) {
@@ -149,6 +155,8 @@ ${browserLogin ? `    const { ensureBrowserSession } = await import(${JSON.strin
       pagePreparation = await preparePage(page, config.preparePage.url);
     }
     const input = config.args;
+    const { bindControls } = await import(${JSON.stringify(pathToFileURL(controlsPath).href + '?revision=' + revision)});
+    const { ui, bip } = bindControls(page);
 ${prelude}
     // Bind helpers to this execution instead of the daemon's mutable global.
     const ys = ${memoEnabled} ? page.ys : undefined;

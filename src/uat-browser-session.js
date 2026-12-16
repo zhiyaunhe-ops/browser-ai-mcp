@@ -17,12 +17,10 @@ function browserBinding(url, profileId, env = process.env) {
   if (!binding.userKeys?.includes(account.userKey) || !binding.tenantId || !account.userId) {
     throw failure('BROWSER_BINDING_INVALID', 'Browser identity binding is incomplete.');
   }
-  return { profileId, userId: account.userId, tenantId: binding.tenantId,
-    userKey: account.userKey, passwordKey: binding.passwordKey, file: binding.file };
+  return { profileId, userId: account.userId, tenantId: binding.tenantId };
 }
 
-// Runs in the trusted workbench document. Recheck the exact frame and controls
-// atomically at submission, before any memo or network capture starts.
+// A browser slot can be reassigned. Never infer permission to sign in from its ID.
 async function workbenchState({ origin, userId, tenantId, login, allowLater }) {
   if (location.origin !== origin) return 'wrong_site';
   const frame = document.querySelector('iframe#yonbip_login_id');
@@ -65,6 +63,10 @@ async function workbenchState({ origin, userId, tenantId, login, allowLater }) {
 }
 
 async function ensureBrowserSession(task, page, binding) {
+  return checkSession(task, page, binding);
+}
+
+async function checkSession(task, page, binding, accountLogin) {
   const space = (await globalThis.listTaskSpaces()).find(s => s.id === task.spaceId);
   if (!space || space.profileId !== binding.profileId || space.ownership !== 'agent') {
     throw failure('PROFILE_MISMATCH', 'Browser space does not belong to this agent and profile.');
@@ -76,18 +78,31 @@ async function ensureBrowserSession(task, page, binding) {
   }
   const current = new URL(url);
   if (current.origin !== site) throw failure('BROWSER_SITE_MISMATCH', 'Expected the configured workbench origin.');
-  if (!['/', '/index.html'].includes(current.pathname)) return 'existing_page';
+  if (!['/', '/index.html'].includes(current.pathname)) {
+    if (accountLogin) throw failure('BROWSER_SITE_MISMATCH', 'Expected the bound workbench.');
+    if (!binding.observeOnlyLogin) return 'existing_page';
+    // A designer tab may not expose the workbench context. Check the same
+    // profile in a disposable workbench without navigating away from the edit.
+    const { discoverProfiles } = require('./uat-probe');
+    const matches = await discoverProfiles({ tenantId: binding.tenantId,
+      accounts: [{ id: binding.profileId, userId: binding.userId }],
+      requestId: 'verify-' + require('node:crypto').randomUUID() });
+    if (matches.length !== 1) throw failure('BROWSER_IDENTITY_MISMATCH', 'Role session changed. Start a new role run.');
+    return 'reused';
+  }
   const expected = { origin: site, userId: binding.userId, tenantId: binding.tenantId };
   const deadline = Date.now() + 20000;
   let submitted = false, deferred = false;
   do {
     let state = await page.evaluate(workbenchState, expected);
     if (state === 'verified') return submitted ? 'renewed' : 'reused';
+    if (state === 'login' && !accountLogin) throw failure('UAT_ROLE_SIGNED_OUT',
+      'Session expired. Stop this run. Start a fresh run for the original account; never replay a write.');
     if (state === 'login' && !submitted) {
       let file;
-      try { file = parseEnv(await readFile(binding.file, 'utf8')); }
+      try { file = parseEnv(await readFile(accountLogin.file, 'utf8')); }
       catch { throw failure('BROWSER_BINDING_INVALID', 'Cannot load the configured login binding.'); }
-      const username = file[binding.userKey], password = file[binding.passwordKey];
+      const username = file[accountLogin.userKey], password = file[accountLogin.passwordKey];
       if (!username || !password) throw failure('BROWSER_BINDING_INVALID', 'Missing bound browser login.');
       submitted = true;
       try { state = await page.evaluate(workbenchState, { ...expected, login: { username, password } }); }
@@ -107,4 +122,33 @@ async function ensureBrowserSession(task, page, binding) {
   throw failure('BROWSER_LOGIN_UNCONFIRMED', 'Could not confirm the workbench user and tenant. No business action was dispatched.');
 }
 
-module.exports = { browserBinding, ensureBrowserSession };
+// Closing the last profile window can end its session. Keep one idle
+// workbench per authorized identity, separate from disposable business runs.
+// Existing employee-only hosts omit userKey. New hosts always supply the bound key.
+async function ensureEmployeeWorkbench({ binding, file, passwordKey, userKey = 'ASP_USER_GMAIL1' }) {
+  if (!['ASP_USER', 'ASP_USER_GMAIL1', 'ASP_USER_GMAIL2'].includes(userKey)) {
+    throw failure('BROWSER_BINDING_INVALID', 'Unknown ASP UAT login binding.');
+  }
+  const { profileId, tenantId, userId } = binding;
+  const label = userKey === 'ASP_USER_GMAIL1' ? 'employee' : userKey === 'ASP_USER' ? 'yonyou' : 'configuration';
+  const name = 'ASP UAT ' + label + ':' + tenantId + ':' + userId;
+  const existing = (await globalThis.listTaskSpaces()).find(s => s.name === name);
+  if (existing && (existing.ownership !== 'agent' || existing.pinned || existing.profileId !== profileId)) {
+    throw failure('PROFILE_MISMATCH', 'Bound workbench is not available to this agent.');
+  }
+  const space = existing ? await globalThis.taskSpace(existing.id)
+    : await globalThis.taskSpace(name, { profileId });
+  const page = space.page('p1');
+  if (existing) {
+    // A stale document can still report the last user after server expiry.
+    const url = new URL(await page.url());
+    if (url.origin !== site || !['/', '/index.html'].includes(url.pathname)) {
+      throw failure('BROWSER_SITE_MISMATCH', 'Dedicated workbench has navigated away.');
+    }
+    await page.goto(site + '/');
+  }
+  const state = await checkSession(space, page, binding, { file, passwordKey, userKey });
+  return { state, spaceId: space.spaceId };
+}
+
+module.exports = { browserBinding, ensureBrowserSession, ensureEmployeeWorkbench };

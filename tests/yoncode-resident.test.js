@@ -76,6 +76,74 @@ test('overlapping calls cannot inherit a different launcher binding or review ho
   assert.equal(clientEnv(), process.env);
 });
 
+test('only a materialized current readback is handed to review on YonCode disconnect', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'browser-query-session-'));
+  const host = createService({ dataDir: dir, yoncodeCleanup: true, startCleanupWorker: () => process.pid,
+    egoAdapter: { run: execution => new Promise(resolve => setImmediate(() => resolve({
+      state: 'succeeded', executionStopped: true, spaceId: 31,
+      result: execution.mdfLookup ? { ok: true, code: '007', mdf: {
+        available: true, template: 'T', statusText: 'Draft', billNo: 'doc',
+        fields: { code: { display: '007', value: '007' }, vouchdate: { display: '2026-12-16' },
+          unit: { display: 'EUR', value: 'internal' } },
+        labelMatches: { Unit: { key: 'unit', status: 'matched', visibleCount: 1, hiddenCount: 0 },
+          Branch: { status: 'hidden', visibleCount: 0, hiddenCount: 1 } }
+      } } : { ok: true }
+    }))) } });
+  t.after(() => { host.close(); rmSync(dir, { recursive: true, force: true }); });
+  for (const mode of ['direct', 'status', 'full', 'summary', 'write', 'criteria', 'later', 'explicit', 'orphan']) {
+    const client = createService({ sharedHost: host, yoncodeCleanup: true });
+    const criteria = mode === 'criteria' ? [{ id: 'approval', path: 'status', equals: 'approved' }] : [];
+    const { runId } = client.begin({ requestId: mode, url: 'https://example.test', goal: 'lookup', criteria });
+    const extra = purpose => client.browserRun({ runId, requestId: purpose, purpose, code: 'return 1' });
+    await extra(mode === 'write' ? 'execute' : 'observe');
+    const defer = ['status', 'full', 'summary'].includes(mode);
+    const args = { runId, requestId: 'query', purpose: 'execute', code: 'return 2', mdfLookup: true,
+      args: { billCode: '007', headerLabels: ['Unit', 'Branch'] } };
+    let response = await client.browserRun(args, { waitMs: defer ? 0 : 2000 });
+    const { executionId } = response;
+    if (defer) {
+      assert.equal(response.queryReceipt, undefined);
+      await host.pending.get(executionId);
+      response = await client.get({ runId, executionId, view: mode === 'full' ? undefined : mode });
+    }
+    const eligible = !['write', 'criteria', 'summary'].includes(mode);
+    assert.equal(!!response.queryReceipt, eligible, mode);
+    if (eligible) {
+      assert.equal(response.queryReceipt.state, 'answered_with_gaps');
+      assert.equal(response.queryReceipt.fields[0].display, 'EUR');
+      assert.equal(JSON.stringify(response.queryReceipt).includes('internal'), false);
+      assert.deepEqual(response.queryReceipt.missing, ['Branch']);
+      await assert.rejects(client.finish({ runId, requestId: 'not-an-approval', outcome: 'succeeded' }),
+        { code: 'VERIFICATION_REQUIRED' });
+    }
+    if (mode === 'later') await extra('execute');
+    if (mode === 'explicit') await client.finish({ runId, requestId: 'explicit', outcome: 'unknown' });
+    if (mode === 'orphan') {
+      await host.recoverOrphans();
+      const live = host.run(runId);
+      assert.equal(live.state, 'active');
+      live.returnedQuery.hostPid = 2147483647;
+      host.store.put('run', runId, live);
+      await host.recoverOrphans();
+      assert.equal(host.run(runId).state, 'lookup_returned');
+      assert.equal(host.run(runId).cleanup.state, 'deferred');
+      await host.recoverOrphans();
+    }
+    client.close();
+    const saved = host.run(runId);
+    assert.equal(saved.state === 'lookup_returned', ['direct', 'status', 'full', 'orphan'].includes(mode), mode);
+    assert.equal(saved.returnedQuery, undefined);
+    if (mode === 'explicit') assert.equal(saved.feedback.requestId, 'explicit');
+    if (saved.state === 'lookup_returned') {
+      assert.equal(saved.feedback.outcome, 'unknown');
+      assert.equal(saved.feedback.query.executionId, executionId);
+      assert.equal(host.reviewState(saved), 'pending');
+      assert.ok(saved.cleanup.disconnectedAt);
+    }
+  }
+  assert.equal((await host.pendingReviews(0, 20)).runs.length, 5);
+});
+
 test('disconnect retains pending round, parks only its own space and never replays', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'browser-resident-session-'));
   let finish, calls = 0;

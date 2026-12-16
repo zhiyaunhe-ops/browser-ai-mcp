@@ -35,6 +35,15 @@ async function load(binding) {
   }
 }
 
+async function employeeRouteRole(binding) {
+  if (!binding.file) return 'employee';
+  const role = (await load(binding)).ASP_UAT_EMPLOYEE_ROLE ?? 'employee';
+  if (role !== 'employee' && role !== 'yonyou') {
+    throw Object.assign(new Error('ASP_UAT_EMPLOYEE_ROLE must be employee or yonyou.'), { code: 'UAT_ROLE_UNBOUND' });
+  }
+  return role;
+}
+
 async function passwordLoginArgs(binding, account) {
   const username = (await load(binding))[account.userKey];
   if (!username) throw Object.assign(new Error('Profile login has no bound username.'), { code: 'CLI_BINDING_INVALID' });
@@ -42,4 +51,4 @@ async function passwordLoginArgs(binding, account) {
     '--username', username, '--password-source', 'env:' + binding.variable, '--max-risk-retries', '0', '--format', 'json'];
 }
 
-module.exports = { loginEnv, passwordLoginArgs };
+module.exports = { loginEnv, passwordLoginArgs, employeeRouteRole };

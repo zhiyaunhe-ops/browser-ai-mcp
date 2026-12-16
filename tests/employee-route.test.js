@@ -23,6 +23,78 @@ function snapshot() {
   ] } } } };
 }
 
+test('employee workbench uses the bound account rather than the physical slot and separates observe from execute', async t => {
+  const baseUrl = 'https://global.yonyoucloud.com';
+  const binding = { baseUrl, tenantId: 'tenant', userKeys: ['ASP_USER'], profiles: {
+    account: { userId: 'u', userKey: 'ASP_USER', browserRenew: true }
+  } };
+  const run = { url: baseUrl, browserRole: 'yonyou', accountProfileId: 'account', profileId: 'slot', goal: 'lookup' };
+  const rounds = [];
+  const server = createMcpServer({
+    clientContext: { env: { BROWSER_AI_CLI_LOGIN_BINDING: JSON.stringify(binding) } },
+    run: () => run,
+    browserRun(args) { rounds.push(args); return { ok: true }; }
+  });
+  const client = new Client({ name: 'employee-entry-test', version: '1' });
+  const [transport, peer] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(peer), client.connect(transport)]);
+  t.after(async () => { await client.close(); await server.close(); });
+  const call = (purpose, mdf) => client.callTool({ name: 'browser_run', arguments: {
+    runId: 'r', requestId: 'entry-' + rounds.length, purpose, mdf
+  } });
+  const employee = { name: 'Robin', department: 'Finance', title: 'Company' };
+  const target = { menu: 'Expense', employee: { ...employee, tenant: 'tenant' } };
+  const wrong = await call('execute', { ...target, employee: { ...employee, tenant: 'other' } });
+  assert.equal(wrong.structuredContent.data.executionStarted, false);
+  assert.equal((await call('observe', { ...target, billCode: '007' })).isError, true);
+  assert.equal((await call('execute', { employee })).isError, true);
+  assert.notEqual((await call('observe', target)).isError, true);
+  assert.match(rounds[0].code, /bip\.inspectEmployee/);
+  assert.deepEqual(rounds[0].args.employee, { ...employee, userId: 'u', tenantId: 'tenant' });
+  assert.notEqual((await call('execute', { ...target, employee, billCode: '007' })).isError, true);
+  assert.match(rounds[1].code, /bip\.openMenu/);
+  assert.equal(rounds[1].mdfLookup, true);
+  delete run.browserRole;
+  assert.equal((await call('execute', target)).isError, true);
+  assert.equal(rounds.length, 2);
+});
+
+test('MCP generates stable MDF navigation keys but fresh observation keys and requires explicit script writes', async t => {
+  const server = createMcpServer({
+    yoncodeCleanup: true,
+    run: () => ({ goal: 'lookup', url: 'https://example.test/', sequence: 1 }),
+    browserRun: ({ requestId }, { waitMs }) => ({ requestId, waitMs }),
+    finish: ({ requestId }) => ({ requestId })
+  });
+  const client = new Client({ name: 'query-keys', version: '1' });
+  const [transport, peer] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(peer), client.connect(transport)]);
+  t.after(async () => { await client.close(); await server.close(); });
+  const call = async (args, name = 'browser_run') => (await client.callTool({
+    name, arguments: { runId: 'r', ...args }
+  })).structuredContent.data;
+  const navigation = { purpose: 'execute', mdf: { menu: 'Expenses', billCode: '007' } };
+  const { requestId, waitMs } = await call(navigation);
+  assert.ok(requestId);
+  assert.equal(waitMs, 15000);
+  assert.equal((await call({ ...navigation, requestId })).waitMs, 4000);
+  const retry = { ...navigation, waitMs: 0, mdf: { billCode: '007', menu: 'Expenses' } };
+  assert.deepEqual(await call(retry), { requestId, waitMs: 0 });
+  assert.notEqual((await call({ ...navigation, runId: 'other' })).requestId, requestId);
+  assert.notEqual((await call({ ...navigation, mdf: { billCode: '008' } })).requestId, requestId);
+  assert.equal((await call({ ...navigation, requestId: 'manual' })).requestId, 'manual');
+  const read = { purpose: 'observe', mdf: {} };
+  assert.notEqual((await call(read)).requestId, (await call(read)).requestId);
+  for (const source of [{ code: 'return 1' }, { codeFile: 'file.js' }, { script: { id: 'a', version: '1' } }]) {
+    assert.equal((await call({ purpose: 'execute', ...source })).executionStarted, false);
+  }
+  const finish = { outcome: 'unknown', note: 'missing' };
+  const first = await call(finish, 'run_finish');
+  assert.ok(first.requestId);
+  assert.equal((await call(finish, 'run_finish')).requestId, first.requestId);
+  assert.equal((await call({ ...finish, retryCleanup: true }, 'run_finish')).code, 'INVALID_ARGUMENT');
+});
+
 test('employee-route metadata uses exact names and published menu links without claiming live access', () => {
   const result = lookupRoute(snapshot(), ' employee expense ');
   assert.deepEqual(result.menus.map(menu => menu.serviceCode), ['expense-entry']);
@@ -105,6 +177,8 @@ test('MCP employee-route checks happen before run creation and bind the requeste
   assert.notEqual(response.isError, true, JSON.stringify(response));
   const result = response.structuredContent.data;
   assert.equal(result.employeeRoute.liveVerified, false);
+  assert.deepEqual(result.employeeRoute.openMenu.arguments.mdf, { menu: 'Employee Expense' });
+  assert.equal(result.employeeRoute.openMenu.arguments.purpose, 'execute');
   assert.equal(result.employeeRoute.inspectPage.arguments.runId, result.runId);
   assert.equal(result.employeeRoute.inspectPage.arguments.purpose, 'observe');
   assert.equal(service.store.list('run').length, 1);
@@ -112,5 +186,26 @@ test('MCP employee-route checks happen before run creation and bind the requeste
   const conflict = await call({ ...args, employeeRoute: 'TRAVEL' });
   assert.equal(conflict.structuredContent.data.code, 'REQUEST_CONFLICT');
   assert.equal(service.store.list('run').length, 1);
+  const envFile = path.join(directory, '.env');
+  fs.writeFileSync(envFile, 'ASP_UAT_EMPLOYEE_ROLE=yonyou\n');
+  const binding = {
+    baseUrl: new URL(args.url).origin, file: envFile, tenantId: 'uat',
+    userKeys: ['ASP_USER', 'ASP_USER_GMAIL1'],
+    profiles: {
+      a: { userId: 'first', userKey: 'ASP_USER', browserRenew: true },
+      b: { userId: 'second', userKey: 'ASP_USER_GMAIL1', browserRenew: true }
+    }
+  };
+  service.clientContext = { yoncode: true, env: { BROWSER_AI_CLI_LOGIN_BINDING: JSON.stringify(binding) } };
+  const accounts = Object.entries(binding.profiles).map(([id, p]) => ({ id, userId: p.userId }));
+  service.store.put('uatDirectory', JSON.stringify([2, binding.tenantId, accounts]), {
+    at: Date.now(), runId: 'directory', signedOut: [],
+    assignments: accounts.map(({ id }) => ({ accountProfileId: id, profileId: id }))
+  });
+  const ordinary = await call({ ...args, requestId: 'ordinary' });
+  assert.equal(ordinary.structuredContent.data.browserRole, 'yonyou');
+  assert.equal(ordinary.structuredContent.data.profileId, 'a');
+  const named = await call({ ...args, requestId: 'named', browserRole: 'employee' });
+  assert.equal(named.structuredContent.data.profileId, 'b');
   assert.equal(dispatched, 0);
 });
