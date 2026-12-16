@@ -24,7 +24,11 @@ description: 用 YonBuilder 查询业务元数据和数据库结构，用 browse
 - 查当前角色的菜单用 `workbench service list`。查物理表、列、主键和索引用 `yonbuilder_cli` 的 `schema` 入口。建单或配置时，按业务动作选择平台命令，保存后回读目标记录。
 - 页面交互使用已获本次任务授权的 Ego Lite。只查本地设计资料时，用 `product_tools({runId, action:"designer", operation:"yonbuilder_design_knowledge", args:{query:"组件与问题"}})`。命中已回答所问就引用版本和文档 ID。`defaultSource: none` 只表示没有静态默认值，不能推断省略配置时的运行行为。
 
+CLI 返回 `401/S5999` 时，暂停依赖该会话的请求。按部署规程续登原账号，核对站点、租户和用户后先回读一个原字段，再恢复查询。不能续登时报告阻塞，不换账号或工具绕过权限；写入结果不明时先查原执行。
+
 ## 页面操作与验收
+
+按部署支持的身份选择方式建立会话，使用返回的实际 Profile ID，不从显示名推算。写入前核对当前业务账号；账号不符时停止操作。
 
 配置账号和测试账号分别使用已有的 Ego Lite Profile，可同时登录同一站点。新建或导入前先数，本机最多 3 个；已满时只复用匹配的 Profile。[如何核对本轮账号](references/browser-workflows.md#多账号测试)
 
