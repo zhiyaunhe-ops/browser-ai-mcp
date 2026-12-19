@@ -346,7 +346,7 @@ test('MCP ncc_config supports snapshot->baseline->preview->batched apply, host g
   });
   const runData = begin.structuredContent.data;
   const runId = runData.runId;
-  assert.deepEqual(runData.editionRoute.productToolActions, ['ncc_config', 'ncc_core', 'ncc_opening', 'ncc_master']);
+  assert.deepEqual(runData.editionRoute.productToolActions, ['ncc_config', 'ncc_core', 'ncc_opening', 'ncc_master', 'ncc_openapi']);
 
   // 1. Ergonomics: omit action AND omit requestId on read-only ncc_open, plus redundant args.operation.
   const openAuto = await client.callTool({

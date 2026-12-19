@@ -7,7 +7,6 @@ const { pluginRoot } = require('./yonbuilder-specialties');
 const { cliFailure } = require('./cli-error');
 const { loginEnv } = require('./cli-login-env');
 const { createSessionRouter, managed, profileFor, option } = require('./cli-session');
-const { readSchema } = require('./schema');
 
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -141,8 +140,8 @@ return info;` });
     } finally { await rm(directory, { recursive: true, force: true }); }
   }
 
-  register('yonbuilder_cli', 'Run YonBuilder CLI with literal arguments. Pass the actual profileId or inherit it from runId. Use whoami --format json for a bound identity check; do not pass passwords. Discover commands with --help or --schema. Some CLI commands write live data. metadata find --biz-obj-code takes the complete business object code. Use entry schema for on-demand SQL Server table, column, key and index metadata.',
-    { ...scope, entry: z.enum(['bip-cli', 'erm', 'schema']), argv: z.array(z.string()).min(1),
+  register('yonbuilder_cli', 'Run YonBuilder CLI with literal arguments. Pass the actual profileId or inherit it from runId. Use whoami --format json for a bound identity check; do not pass passwords. Discover commands with --help or --schema. Some CLI commands write live data. metadata find --biz-obj-code takes the complete business object code.',
+    { ...scope, entry: z.enum(['bip-cli', 'erm']), argv: z.array(z.string()).min(1),
       targetTenantId: z.string().trim().min(1).optional().describe('Verify the bip-cli session tenant before executing the command.') },
     async ({ entry, argv, targetTenantId, runId, profileId }) => {
       if (entry === 'bip-cli' && argv[0] === 'metadata' && argv[1] === 'find') {
@@ -153,7 +152,6 @@ return info;` });
         }
       }
       if (entry !== 'bip-cli' && targetTenantId !== undefined) fail('TENANT_CHECK_UNSUPPORTED', 'Tenant verification requires bip-cli.');
-      if (entry === 'schema') return readSchema(argv);
       const help = argv.some(v => ['--help', '--schema', '--version', '-h', '-v'].includes(v));
       if (help && !targetTenantId) return invoke(entry, argv);
       const sessionId = option(argv, '--session-id');

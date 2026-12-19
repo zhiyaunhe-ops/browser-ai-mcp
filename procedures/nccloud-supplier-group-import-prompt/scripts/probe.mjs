@@ -30,7 +30,7 @@ export async function probe({ page }) {
       const codeFrom = value => {
         const query = String(value).match(/[?&#](?:appcode|pagecode|nodecode)=([^&#]+)/i);
         if (query) return decodeURIComponent(query[1]);
-        return String(value).match(/\b10140SUG(?:_list)?\b/i)?.[0] || '';
+        return String(value).match(/\b10140SUG_list\b/i)?.[0] || String(value).match(/\b10140SUG\b/i)?.[0] || '';
       };
       const nodeDocs = documents.map(doc => {
         let node = codeFrom(doc.URL);
@@ -47,7 +47,10 @@ export async function probe({ page }) {
       const supported = node => /^10140SUG(?:_list)?$/i.test(node);
       const known = nodeDocs.filter(item => supported(item.node));
       const other = nodeDocs.filter(item => item.node && !supported(item.node));
-      const selected = known.find(item => /_list$/i.test(item.node)) || known[0];
+      // The portal, workbench and active application can all advertise the
+      // same hash. Only the supplier application owns the import toolbar.
+      const selected = known.find(item => item.doc.location?.pathname.includes('/supplier/supplier_grp/')) ||
+        known.find(item => /_list$/i.test(item.node)) || known[0];
       const node = selected ? (/_list$/i.test(selected.node) ? '10140SUG_list' : '10140SUG') : other[0]?.node || null;
       const url = selected?.doc.URL || document.URL;
       const texts = documents.map(doc => doc.body?.innerText || '');
@@ -91,7 +94,9 @@ export async function probe({ page }) {
       if (menus.length) return unknown('another_menu_is_open');
       const busy = documents.some(doc => doc.readyState !== 'complete') || elements(activeDocs,
         '[aria-busy="true"], .u-loading, .ant-spin-spinning, .nc-loading, [class*="loading-mask"]').length > 0;
-      const imports = targets([selected.doc], /^导入[▼▾⌄∨]?$/);
+      const group = elements([selected.doc], 'button[btn-code=importgroup]');
+      const imports = group.length ? group.filter(button => !button.disabled && button.getAttribute('aria-disabled') !== 'true' &&
+        normalize(button.innerText) === '导入') : targets([selected.doc], /^导入[▼▾⌄∨]?$/);
       if (busy) return unknown('page_loading');
       if (imports.length !== 1) return unknown('import_entry_missing_or_ambiguous');
       const fingerprintText = activeDocs.map(doc => doc.body?.innerText || '').join('\n');

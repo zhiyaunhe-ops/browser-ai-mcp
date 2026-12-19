@@ -51,6 +51,15 @@ const browserContext = z.object({
   intent: text.max(500).optional(), url: z.string().url().optional(), node: z.string().optional(), productVersion: z.string().optional()
 });
 const criterion = z.object({ id: text, path: z.string(), equals: z.unknown() });
+const webTarget = { selector: text.trim().min(1), timeoutMs: z.number().int().min(1).max(120000).optional() };
+const webBatch = z.object({
+  frames: z.array(text.trim().min(1)).max(8).optional().describe('外到内的同源 iframe CSS 路径；顶层省略。'),
+  steps: z.array(z.discriminatedUnion('do', [
+    z.object({ do: z.literal('click'), ...webTarget, text: text.trim().min(1).optional() }).strict(),
+    z.object({ do: z.literal('fill'), ...webTarget, value: z.string() }).strict(),
+    z.object({ do: z.literal('waitFor'), ...webTarget, value: z.string().optional(), hidden: z.boolean().optional() }).strict()
+  ])).min(1).max(50)
+}).strict();
 const formula = z.union([text, z.object({ expression: text, display: z.string().optional() }).strict(), z.null()]);
 const profileIdField = text.optional().describe('Ego Lite Profile ID（使用当前 Ego 实例 profiles() 返回的 id，不是显示名）。仅在首次创建 Ego 空间时生效。');
 const workbenchRound = { ...idempotent, pageLabel: text.optional(), profileId: profileIdField, domain_tag: domainTag };
@@ -290,10 +299,11 @@ function createMcpServer(service = createService(), toolset = 'execution', menuS
   register('browser_run', '已有 run 的单轮操作。ASP 员工查单一步核身份再点菜单：{"runId":"RUN_ID","purpose":"execute","mdf":{"menu":"菜单全名","employee":{"name":"姓名","department":"部门全名","title":"工作台标题前缀"},"billCode":"单号","headerLabels":["页面标签"]}}。只核工作台和菜单用 observe，保留 menu 和 employee，去掉单据参数。mdf 和 observe 自动生成 requestId；脚本 execute 仍须显式传唯一 requestId。通常省略 waitMs（最多 5000，仅等回包）和 timeoutMs（最多 120000）。' +
     'code 是异步函数体，免导入 ui、bip、page、task、input，args 作为 input，显式 return。execute 示例：await ui.click("#new"); await ui.fill("#amount","1000"); return await ui.waitFor("#total",{value:"1000"}); 用唯一 CSS，等消失用 {hidden:true}，不固定睡眠。YonBIP 优先 return await bip.runSteps(input.steps); 查 ok 和 failedAt，保存另行重开核实。' +
     'YonBIP MDF 免脚本：工作台 execute 传 mdf:{"menu":"菜单全名","billCode":"单号","headerLabels":["页面上的字段名"]}，已在列表省略 menu。查字段显示优先一次列齐 headerLabels，已知键可并传 headerFields:["nsummny"]。当前详情 observe 只传 mdf:{"headerLabels":["字段名"]}。看 lookup.nextAction、result.mdf.labelMatches 和 fields。未见行不代表单据不存在。' +
-    '字段显隐、必填、只读及批量 UI 配置优先使用已知持久化 JS/API 或匹配脚本。先核实模板及字段主键，批量保存并独立回读；禁止把临时 DOM 修改当成配置成功。mdf、code、codeFile（MCP 服务所在机器上的绝对 UTF-8 文件路径，最多 1 MiB）、缓存脚本简报中的 invoke.script 对象四选一。' +
+    '通用网页用 web:{frames:["#frame"],steps:[{do:"waitFor",selector:"h1"}]}。click、fill 用 execute 和唯一 requestId；waitFor 回读用 observe。字段显隐、必填、只读及批量 UI 配置优先使用已知持久化 JS/API 或匹配脚本。先核实模板及字段主键，批量保存并独立回读；禁止把临时 DOM 修改当成配置成功。web、mdf、code、codeFile（MCP 服务所在机器上的绝对 UTF-8 文件路径，最多 1 MiB）、缓存脚本简报中的 invoke.script 对象五选一。' +
     '多账号测试可在 run_begin 或首次 browser_run 时传 profileId（使用当前实例的实际 ID；仅新建 Ego 空间时生效，切换 Profile 请另开 run）。创建或导入 Profile 前先计数，本机总数不得超过 3 个。YonCode 查单同时省略 requestId、waitMs 时自动等结果，最多 15 秒；其他调用默认等 4 秒。已返回终态且结果充分时直接使用，不再轮询。仍运行用原 executionId 调 run_get(view:"status",waitMs:4000)，禁止重放写入。', {
     runId: idempotent.runId, requestId: text.optional().describe('省略时 observe 每次新读；同 run 相同 MDF 导航复用原执行。确需重新导航时指定新键。脚本 execute 必填。'),
     purpose: z.enum(['execute', 'observe']), code: text.optional(),
+    web: webBatch.optional().describe('按顺序操作唯一可见控件；waitFor 可传 value 或 hidden:true。出错看 failedAt 和 trace。不要传登录凭据。'),
     mdf: z.object({
       menu: text.trim().min(1).optional().describe('员工工作台完整菜单名，自动点开真实菜单；可与 billCode 合用'),
       employee: z.object({
@@ -314,7 +324,20 @@ function createMcpServer(service = createService(), toolset = 'execution', menuS
     pageLabel: text.optional().describe('Ego 托管页标签（如 p1）；省略时使用 run 默认页。不是 context.pageLabel 的业务页面名。'),
     resumeAfterUserAction: z.boolean().optional(), memo: z.boolean().optional(),
     resolutions: z.array(z.object({ executionId: text, observationId: text, note: text })).optional()
-  }, async ({ waitMs, mdf, ...args }) => {
+  }, async ({ waitMs, mdf, web, ...args }) => {
+    if (web) {
+      if (mdf || ['code', 'codeFile', 'script', 'args'].some(k => args[k] !== undefined)) {
+        throw Object.assign(new Error('Use web alone, without mdf, script or args.'), { code: 'INVALID_ARGUMENT' });
+      }
+      if (web.steps.some(s => s.hidden && s.value !== undefined)) {
+        throw Object.assign(new Error('A hidden element cannot confirm a value.'), { code: 'INVALID_ARGUMENT' });
+      }
+      if (args.purpose === 'observe' && web.steps.some(s => s.do !== 'waitFor')) {
+        throw Object.assign(new Error('Web actions require execute and requestId.'), { code: 'INVALID_ARGUMENT' });
+      }
+      args.args = { ...web, runUrl: service.run(args.runId).url };
+      args.code = 'return await ui.runSteps(input);';
+    }
     if (mdf) {
       if (['code', 'codeFile', 'script', 'args'].some(k => args[k] !== undefined)) {
         throw Object.assign(new Error('Use mdf alone, without a script or args.'), { code: 'INVALID_ARGUMENT' });

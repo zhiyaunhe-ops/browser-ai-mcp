@@ -3,7 +3,7 @@
   "id": "premium-readbacks",
   "name": "高级版工作台和业务回读",
   "description": "用 args.action 选择高级版只读动作：arapOpening 查期初应收/应付单、openingTotals 查总账期初、workbench 定位节点、bankAccounts 核对账户及子户、masterRecords 核对客商、runtimeFields 核对模板运行页、importReadback 验收导入。",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "editions": ["高级版"],
   "productVersion": "YonBIP 高级版 / NC Cloud",
   "node": "高级版工作台",

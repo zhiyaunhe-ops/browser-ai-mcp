@@ -1,27 +1,65 @@
-# 高级版快车道（NC Cloud 配置闭环、本地基线、期初回读与基础数据直查）
+# 高级版：查业务数据、操作网页和核对配置
 
-面向 YonBIP 高级版 / NC Cloud 环境，通过 `product_tools` 提供配置快照与受控批量应用（`ncc_config`）、本机离线基线直查与差异门禁、免菜单直达、同源加密 `.do` 直通、分体表格/React Fiber 结构化读页、期初回读与免 OpenAPI 密钥的基础数据直查。每次调用内联等待终态返回结果（含 `observationId`），减少盲查 DOM、截图试错与轮询。
+查单据、客商、组织等业务数据，优先用独立授权的 `ncc_openapi`，不启动浏览器。核对页面和模板、操作配置，走工作台。两种入口共用 run、请求去重和独立回读；不连接业务数据库。
 
 ## 第一步：在 `run_begin` 锁定 `domain_tag: "高级版"`
 
 ```js
 const run = await run_begin({
   domain_tag: "高级版",
-  requestId: "ncc-config-check-1",
-  goal: "核对目标科目表的辅助核算并刷新本地基线",
-  url: "https://erp.example.test/nccloud/resources/workbench/public/common/main/index.html",
-  criteria: [{ id: "aux-ok", path: "ok", equals: true }]
+  goal: "查一月应付单",
+  url: "https://erp.example.test/",
+  criteria: []
 });
+const runId = run.runId;
 ```
 
-`run_begin` 确认 `domain_tag: "高级版"` 后（IP 主机或 `/nccloud` 路径也会自动归入高级版），`product_tools` 开放四组高级版快车道：
+## 直接查业务数据（`ncc_openapi`）
 
 ```js
-await product_tools({ runId: run.runId, action: "ncc_config" });
-await product_tools({ runId: run.runId, action: "ncc_core" });
-await product_tools({ runId: run.runId, action: "ncc_opening" });
-await product_tools({ runId: run.runId, action: "ncc_master" });
+const bills = await product_tools({ runId, operation: "ncc_api_bills", args: {
+  kind: "ap", organization: "FIN01", from: "2026-01-01", through: "2026-01-31",
+  select: ["billno", "billdate", "money", "pk_currtype_code"]
+}});
 ```
+
+- 应付、付款、应收、收款分别用 `ap`、`pay`、`ar`、`rec`。传财务组织编码，起止日期都包含。小数及超过 JavaScript 安全范围的整数按字符串保留。
+- 核对集团供应商用 `ncc_api_partners`，传 `{kind:"supplier", organization:"集团编码", pageIndex:0}`。客户用 `kind:"customer"`。默认只查启用档案，省略组织会包含其他组织。与页面核对前先统一条件。
+- 其他数据先用 `ncc_api_find` 传 `keyword`、`module` 或精确 `code`。唯一命中时看 `parameters` 和 `parameterSource`，缺文档不等于没有必填参数。用 `ncc_api_query` 传已授权的 `code` 和请求体 `data`。例：`{code:"00222010", data:{}, select:["code","name"]}` 查财务组织。不要把应用密文、请求头或地址放进参数。
+- `limit:0` 只读行数和结构；`select` 支持点路径，`rowsAt` 指向响应内的列表，`groupBy` 按单值字段统计本次响应。`count` 是本次响应行数，`offset` / `limit` 和 `nextOffset` 只控制本次返回的切片。另有服务端分页时看 `pagination`，逐页使用新请求。若 `paginationIgnored:true`，平台分页总数与返回行不符，不可报成零条。
+- 目录只表明授权范围。实际查询在 `state:"succeeded"`、`result.ok:true` 时产生 `observationId`。同一请求键返回既有结果；复查需新键或省略。多次核对同一路径（如不同单据的 `count`）用 `run_step` 分别引用各自的观察，已交接结果看 `run_get(view:"status")` 的 `readbacks`。遇到拒绝先核对原应用权限，不自动改用其他身份。
+
+### 绑定独立查询应用（Windows 服务端）
+
+在目标环境的应用管理页单独授权业务只读接口。核对完整路径和实际动作，排除配置、写入及同时更新状态的查询；按接口主键复读已保存的关联。不同动作可能同码，不能只按编码勾选。
+
+1. 使用安装了 `pywin32`、`cryptography` 的 Python 3 和 JDK 11 以上版本。由受信任的本机绑定流程将应用表单中的 `origin, app, dsname, usercode, publicKey, secret` 作为 JSON 经标准输入一次性交给 [凭据提供程序](scripts/ncc-openapi.py) 的 `enroll` 模式，不经命令行参数、日志或 MCP 回执。绑定保存在当前 Windows 用户的凭据管理器；日常查询只需 Python 和 `pywin32`。
+2. 由回读结果生成 `<dataDir>/ncc-openapi/<encodeURIComponent(origin)>.json`。保存 `origin`（协议、主机、端口）、`application`（应用编码）、`active:true`、`total` 及 `apis` 数组。每项为唯一 `code`、`name`、`uri`（以 `/nccloud/api/` 开头）、`method:"POST"`，可附 `group` 路径数组和匹配该路径的 `fields`、`fieldSource`。不存令牌或密钥。授权调整后重新核对目录。
+
+### 从菜单进入网页
+
+门户 `/yonbip/` 可能套有 `#forwardFrame`，工作台也可能保留其他页签的隐藏 `#mainiframe`。按回读的 `frames` 定位，不用固定的 iframe 序号。
+
+1. 已绑定 UAT 的站点，用 `ncc_session` 和唯一 `requestId` 进入。由宿主的 `BROWSER_AI_CLI_LOGIN_BINDING.file` 解析 `ASP_BIP_UAT_URL`、`ASP_BIP_TENANT`、`ASP_BIP_UAT_USER`、`ASP_BIP_UAT_PASSWORD`。出现验证、身份不符或登录结果不明时停止提交；只核对状态用 `ncc_session_check`。
+2. `ncc_open_menu` 传 `{menu:"供应商-集团",requestId:"menu-1"}`。用 `ncc_inspect` 读取当前 `nodeKey`、`activeTab`、`searchFields` 和表格。
+3. `ncc_query` 传 `{nodeKey,fields:{code:"A01"},requestId:"filter-1"}`。使用实际文本筛选键，空串清空。另调 `ncc_inspect` 验证筛选和结果，`visibleRows` 是可见行数，不是总数。
+4. 从模板设置菜单进入后，`ncc_template_list` 传 `{nodeKey,application:"客户-集团",requestId:"tree-1"}`。再传选定的 `pagecode` 和新请求键核对模板。集团默认不等于某用户实际命中的模板。
+
+### 在网页核对汇兑损益
+
+接口没有可用的参数说明或返回 HTTP 500 时，可在已授权的查询页面核对。先进入工作台，再按组织本币查询：
+
+```js
+const fx = await product_tools({ runId, operation: "ncc_fx_query", args: {
+  requestId: "fx-1", side: "ap", view: "summary",
+  organization: "FIN01", from: "2026-01-01", through: "2026-01-31"
+}});
+if (fx.result?.verified) {
+  const check = await product_tools({ runId, operation: "ncc_fx_read", args: { executionId: fx.executionId } });
+}
+```
+
+`side` 选应收 `ar` 或应付 `ap`，`view` 选汇总 `summary` 或明细 `detail`。如已有其他组织或附加条件，先核实原页面。没有匹配记录必须有明确查询提示；空白页不代表零条。查询结果标为 `source:"web"`。
 
 ## 配置闭环与本机基线（`action: "ncc_config"`）
 
@@ -49,7 +87,7 @@ await product_tools({ runId: run.runId, action: "ncc_master" });
 | operation | 作用 | 关键参数 |
 | --- | --- | --- |
 | `ncc_search_node` | 调 `searchmenuitem.do` 免点菜单搜工作台节点；中英文界面无命中时自动回退 `queryworkbench.do` 与双语常用节点别名 | `keyword`, `limit` |
-| `ncc_open` | 调 `openapp2.do` 写 `sessionStorage.NCCAPPURL` 并切 `#/ifr?page=`，等待 `#mainiframe` 与 `nc-lightapp-front.ajax` 就绪；支持根域 URL 自动进入工作台并在会话过期/SSO 跳转时快速返回 `NCC_SESSION_EXPIRED` | `appcode`（配可选 `pagecode`）或唯一 `keyword` |
+| `ncc_open` | 调 `openapp2.do` 核对节点，门户通过实际菜单打开，直连工作台使用注册路由。等待活动业务页与 AJAX 就绪 | `appcode`（配可选 `pagecode`）或唯一 `keyword` |
 | `ncc_ajax` | 通过同源 `nc-lightapp-front.ajax` 直调 `/nccloud/.../*.do`（自动处理加密与认证，并在会话失效弹窗出现时毫秒级快速失败） | `requestId`, `url`, `data`, `mode`（默认 `"write"`；仅只读白名单接口允许 `"read"`）, `pick`, `maxChars` |
 | `ncc_inspect` | 一次读出当前 `nodeKey`、iframe 路径、会话状态、可见按钮、查询区、分体/单表表格与弹窗提示 | `maxRows`, `maxButtons` |
 

@@ -25,7 +25,7 @@ const arapTable = { rowSelector: '.row', totalSelector: '.total', frameSelector:
 
 test('workbench opens the requested node and confirms its marker in the same-origin iframe', async () => {
   let readyCalls = 0;
-  const page = pageFor(arg => { readyCalls++; assert.equal(arg.hash, '#/ifr?page=fixture'); return true; });
+  const page = pageFor(arg => { readyCalls++; assert.equal(arg.nodeKey, 'fixture'); return true; });
   const probe = await probePromise;
   const result = await probe({ page, input: { action: 'workbench', nodeKey: 'fixture', marker: 'h1' } });
   assert.deepEqual(result, { ok: true, nodeKey: 'fixture' });

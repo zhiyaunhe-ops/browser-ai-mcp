@@ -1071,16 +1071,19 @@ test('Toolkit central eval actions read and submit a Browser handoff offline', a
   const provider = path.resolve(__dirname, '../scripts/review-provider.js');
   const db = path.join(dataDir, 'tasks.sqlite');
   const central = (action, args) => {
-    const proc = spawnSync('python3', [app, '--db', db, 'call', action], {
+    const proc = spawnSync(process.platform === 'win32' ? 'python' : 'python3', [app, '--db', db, 'call', action], {
       input: JSON.stringify(args), encoding: 'utf8', env: { ...process.env, BROWSER_AI_DATA_DIR: dataDir,
         YONCLAW_BROWSER_REVIEW_PROVIDER: provider, YONCLAW_BROWSER_NODE: process.execPath },
     });
     assert.equal(proc.status, 0, proc.stderr);
     return JSON.parse(proc.stdout).data;
   };
+  const advanced = await call('run_begin', { requestId: 'advanced-live', url: 'https://erp.example.test/',
+    goal: 'ASP 费控业务查询', domain_tag: '高级版' });
   const run = await call('run_begin', { requestId: 'central-start', url: 'https://example.test/', goal: 'Inspect fixture', criteria: [], domain_tag: '超级版和旗舰版' });
   await call('run_finish', { runId: run.runId, requestId: 'central-finish', outcome: 'unknown', note: 'No readback.' });
   assert.ok(central('eval_pending', { domain_tag: '超级版和旗舰版' }).runs.some(item => item.runId === run.runId));
+  assert.ok((await call('product_tools', { runId: advanced.runId })).actions.includes('ncc_openapi'));
   assert.equal(central('eval_pending', { domain_tag: '其他版本' }).runs.some(item => item.runId === run.runId), false);
   const packet = central('eval_packet', { runId: run.runId });
   assert.equal(packet.reviewKey, 'central-finish');
