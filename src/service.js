@@ -592,7 +592,7 @@ class BrowserService {
       free -= peer.reservedPages ?? peer.agentPages ?? 0;
     }
     if (free < (run.agentPages ?? 1) && (run.spaceId == null || run.spaceOwnerId !== this.ownerId)) {
-      throw problem('EGO_PAGE_LIMIT', 'This agent has two pages open or reserved. Reuse an existing page, finish an idle run with keepPages: [], or wait for its cleanup. Do not replay a write.', { executionStarted: false });
+      throw problem('EGO_PAGE_LIMIT', 'Other runs still own protected or busy pages. Reuse their existing tabs or return an idle run with keepPages: []. Do not replay a write.', { executionStarted: false });
     }
     return Math.max(0, free);
   }
@@ -600,7 +600,7 @@ class BrowserService {
   async browserRun(args, { lastWriteSequence, waitMs = this.waitMs } = {}) {
     args = resolveCodeFile(args);
     await this.refresh(args.runId);
-    const execution = this.store.transaction(() => {
+    const prepare = () => this.store.transaction(() => {
       const run = this.run(args.runId);
       if (lastWriteSequence !== undefined && (run.lastWriteSequence ?? 0) !== lastWriteSequence) {
         throw problem('BATCH_STALE', 'A newer write exists in this run. Use a new batch requestId after the write.');
@@ -706,6 +706,7 @@ class BrowserService {
       // Reserve before dispatch so parallel rounds cannot both spend the last page.
       run.reservedPages = Math.max(pageAllowance, run.agentPages ?? 0);
       const execution = { executionId, runId: run.runId, requestId: args.requestId, state: 'queued', pageAllowance,
+        protectPages: unknown.length > 0 || run.state === 'needs_verification' || run.state === 'awaiting_user',
         ...(args.mdfLookup ? { mdfLookup: true } : {}),
         sequence: ++run.sequence, purpose: args.purpose, code, ...(usedScript ? { scriptCache: usedScript } : {}),
         ...(args.codeFile ? { codeSource: { kind: 'file', path: args.codeFile, sha256: args.codeFileSha256 } } : {}),
@@ -737,6 +738,19 @@ class BrowserService {
       this.record(run, executionId, 'execution', { phase: 'intent', sequence: execution.sequence, purpose: execution.purpose });
       return execution;
     });
+    let execution;
+    try { execution = prepare(); }
+    catch (error) {
+      // Admission failed before any browser action or durable intent. Only
+      // explicitly relinquished spaces can give up their continuation window.
+      if (error.code !== 'EGO_PAGE_LIMIT' || error.executionStarted !== false) throw error;
+      const idle = [...this.pageRuns.values()].map(id => this.run(id))
+        .filter(peer => peer.cleanup.state === 'deferred' && peer.cleanup.releaseIdle)
+        .sort((a,b) => a.createdAt - b.createdAt);
+      if (!idle.length) throw error;
+      await this.flushDeferredCleanup(idle[0].runId, { pressure: true });
+      execution = prepare();
+    }
     if (execution.executionStarted === false) return execution;
     if (execution.state === 'queued' && execution.ownerId === this.ownerId && !this.pending.has(execution.executionId)) {
       this.pageRuns.set(execution.name, execution.runId);
@@ -838,6 +852,10 @@ class BrowserService {
         if (result.pageUsage) {
           execution.pageUsage = result.pageUsage;
           run.agentPages = result.pageUsage.agentPages;
+          if (result.pageUsage.defaultPage) {
+            run.pageLabel = result.pageUsage.defaultPage;
+            if (result.pageUsage.closed.includes(run.scriptContext?.pageLabel)) delete run.scriptContext;
+          }
         } else if (run.spaceId != null) {
           run.agentPages = run.reservedPages ?? run.agentPages ?? 1;
         }
@@ -1156,7 +1174,7 @@ class BrowserService {
         const executionId = this.id();
         run.cleanup = { executionId, runId: run.runId, spaceId: run.spaceId, name: run.name,
           state: defer ? 'deferred' : 'pending', keep: args.keepPages || [],
-          ...(defer ? { hostId: this.ownerId, hostPid: process.pid,
+          ...(defer ? { hostId: this.ownerId, hostPid: process.pid, releaseIdle,
             dueAt: startContinuationWindow || releaseIdle ? this.now() + CLEANUP_GRACE_MS : null } : {}),
           directory: path.join(this.store.directory, 'executions', executionId),
           requestedAt: this.now(), executionStopped: false };
@@ -1261,11 +1279,15 @@ class BrowserService {
     });
   }
 
-  async flushDeferredCleanup(runId) {
+  async flushDeferredCleanup(runId, { pressure = false } = {}) {
     const run = this.store.transaction(() => {
       const current = this.run(runId);
-      if (current.cleanup.state !== 'deferred' || current.cleanup.dueAt == null ||
-          current.cleanup.dueAt > this.now()) return;
+      const cleanup = current.cleanup;
+      if (cleanup.state !== 'deferred' || cleanup.dueAt == null) return;
+      if (pressure) {
+        if (!cleanup.releaseIdle || cleanup.keep.length || current.spaceOwnerId !== this.ownerId ||
+            cleanup.hostId !== this.ownerId || current.reservedPages != null) return;
+      } else if (cleanup.dueAt > this.now()) return;
       current.cleanup.state = 'pending';
       this.store.put('run', runId, current);
       return current;

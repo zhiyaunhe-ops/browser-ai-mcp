@@ -59,6 +59,7 @@ class EgoAdapter {
       name: options.name || `browser-ai:${options.runId}`,
       pageLabel: options.pageLabel || 'p1', args: options.args ?? null, pageMemoRead: options.pageMemoRead,
       pageAllowance: options.pageAllowance,
+      protectPages: options.protectPages,
       preparePage: options.preparePage ?? null,
       verifySpaceIdentity: options.verifySpaceIdentity === true || options.dueAt != null,
       resumeAfterUserAction: options.resumeAfterUserAction === true,
@@ -93,7 +94,10 @@ const { createNetworkCapture } = await import(${JSON.stringify(networkUrl)});
 networkCapture = createNetworkCapture(config.executionId);
 memoModule = await import(${JSON.stringify(memoUrl)});
 memoPage = page;
-await memoModule.install(page, { task, pageLabel: config.pageLabel, network: networkCapture, memo: ${memoEnabled}, pageAllowance: config.pageAllowance });
+await memoModule.install(page, { task, pageLabel: config.pageLabel, network: networkCapture, memo: ${memoEnabled},
+  pageAllowance: config.pageAllowance, canRotate: async () => !config.protectPages &&
+    (await listTaskSpaces()).some(s => s.id === task.spaceId && s.name === config.name &&
+      s.ownership === 'agent' && s.pinned !== true) });
 if (${memoEnabled}) console.log(memoModule.banner());`;
     const source = `
 const fs = await import('node:fs/promises');
@@ -207,7 +211,7 @@ ${options.mode === 'run' ? options.code : ''}
 }
 const captureStart = performance.now();
 if (task && memoModule && config.pageAllowance != null) {
-  try { envelope.pageUsage = await memoModule.pageUsage(task, config.pageAllowance); }
+  try { envelope.pageUsage = await memoModule.pageUsage(task, config.pageAllowance, envelope.state === 'succeeded'); }
   catch { /* Keep the reservation if Ego no longer reports its tabs. */ }
 }
 if (browserSession) envelope.browserSession = browserSession;

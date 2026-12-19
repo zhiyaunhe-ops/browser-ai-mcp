@@ -112,10 +112,67 @@ function instrument(page, c, label, selected = true) {
   }
   return page;
 }
-export async function pageUsage(task, allowance) {
-  const tabs = await task.tabs();
+// Ego assigns monotonically increasing p-labels. Tab-strip order can change.
+function managedTabs(tabs) {
+  return tabs.filter(t => t.openedBy === 'agent' && /^p\d+$/.test(t.label))
+    .sort((a,b) => Number(a.label.slice(1)) - Number(b.label.slice(1)));
+}
+
+async function oldestIdle(task, tabs, c, keep) {
+  if (!c.canRotate || !await c.canRotate()) return;
+  for (const tab of managedTabs(tabs)) {
+    if (tab.label === keep) continue;
+    const page = task.page(tab.label);
+    try {
+      const idle = await page.evaluate(() => {
+        function clean(doc) {
+          if (!doc || doc.readyState !== 'complete' ||
+              doc.querySelector('[contenteditable]:not([contenteditable="false"]),[aria-busy="true"],dialog[open]')) return false;
+          return [...doc.querySelectorAll('input,textarea,option,iframe')].every(el => {
+            if (el.tagName === 'IFRAME') return clean(el.contentDocument);
+            if (el.tagName === 'OPTION') return el.selected === el.defaultSelected ||
+              (!el.parentElement.multiple && el.index === 0 && !el.parentElement.querySelector('[selected]'));
+            if (['checkbox','radio'].includes(el.type)) return el.checked === el.defaultChecked;
+            return el.value === el.defaultValue;
+          });
+        }
+        return clean(document);
+      });
+      if (idle && (!c.network || await c.network.canRetire(tab.label))) return page;
+    } catch { /* Navigating or inaccessible pages are not eviction candidates. */ }
+  }
+}
+
+async function retire(page, c) {
+  if (!await c.canRotate()) return false;
+  await page.close();
+  c.network?.retire(page.label);
+  c.rotated.push(page.label);
+  return true;
+}
+
+export async function pageUsage(task, allowance, settle = false) {
+  const c = registry.tasks.get(task);
+  let tabs = await task.tabs();
+  // A site popup does not go through task.newPage(). Trim only a successful
+  // round, retaining the newest page and leaving protected tabs untouched.
+  if (settle && c?.canRotate && allowance > 0) {
+    while (tabs.filter(t => t.openedBy !== 'unknown').length > allowance) {
+      const newest = managedTabs(tabs).at(-1);
+      const old = await oldestIdle(task, tabs, c, newest?.label);
+      if (!old || !await retire(old, c)) break;
+      tabs = await task.tabs();
+      if (tabs.some(t => t.label === old.label)) break;
+    }
+  }
   const agentPages = tabs.filter(tab => tab.openedBy !== 'unknown').length;
-  return { agentPages, userPages: tabs.length - agentPages, allowance, overLimit: agentPages > allowance };
+  const usage = { agentPages, userPages: tabs.length - agentPages, allowance, overLimit: agentPages > allowance };
+  if (c?.rotated.length) {
+    usage.closed = c.rotated;
+    const next = managedTabs(tabs).at(-1);
+    if (next) usage.defaultPage = next.label;
+  }
+  return usage;
 }
 
 function instrumentTask(task, c) {
@@ -125,16 +182,28 @@ function instrumentTask(task, c) {
   for (const key of ['newPage', 'adopt']) wrap(task, key, async function (original, args) {
     const c = registry.tasks.get(task);
     const creating = key === 'newPage' && c.pageAllowance != null;
-    const limit = () => Object.assign(new Error('Two-page agent budget: reuse p1 or close an unused agent page before opening another.'), { code: 'EGO_PAGE_LIMIT' });
-    if (creating && c.opening) throw limit();
-    if (creating) c.opening = true;
+    const limit = () => Object.assign(new Error('No safely recyclable page. Reuse an existing tab; protect edits and unresolved actions.'), { code: 'EGO_PAGE_LIMIT' });
+    let release;
+    if (creating) {
+      const prior = c.opening;
+      c.opening = new Promise(resolve => { release = resolve; });
+      if (prior) await prior;
+    }
     try {
-      if (creating && (await pageUsage(task, c.pageAllowance)).agentPages >= c.pageAllowance) throw limit();
+      let old;
+      if (creating) {
+        const tabs = await task.tabs();
+        if (tabs.filter(t => t.openedBy !== 'unknown').length >= c.pageAllowance) {
+          old = c.pageAllowance > 0 && await oldestIdle(task, tabs, c);
+          if (!old) throw limit();
+        }
+      }
       const page = instrument(await original.apply(this, args), c);
+      if (old) await retire(old, c);
       c.lastPage = page;
       return page;
     } finally {
-      if (creating) c.opening = false;
+      release?.();
     }
   });
   wrap(task, 'pages', async function (original, args) {
@@ -155,6 +224,8 @@ export async function install(page, opts = {}) {
   c.network = opts.network;
   c.memo = opts.memo;
   c.pageAllowance = opts.pageAllowance;
+  c.canRotate = opts.canRotate;
+  c.rotated = [];
   instrumentTask(opts.task, c); instrument(page, c, opts.pageLabel);
   if (c.memo === false) return { installed: false };
   page.__egoMemoInstalled = `${VERSION}:${new URL(import.meta.url).search}`;

@@ -23,9 +23,9 @@
 
 **评估结果或比较改法：** 使用 [`mcp-evaluation`](skills/mcp-evaluation/SKILL.md)。问“这次做对了吗”，先核对现有答案与证据；问“换种做法值不值”，再比较质量、耗时和 token。通用评估可以独立安装。复核已交接的 browser-ai 运行时，同一个 skill 会指向[专用操作指南](skills/mcp-evaluation/references/browser-ai-review.md)，评审方仍使用独立 MCP。
 
-每个执行端 MCP 连接跨 run 共用 **2 个 AI 页面**。优先在 p1 导航，第 2 页留给对照或弹窗。收到 `EGO_PAGE_LIMIT` 时回到原 run，用 `await task.tabs()` 确认页面归属，复用已有页。并发轮次在返回前预留可用额度。网站自行弹出的页面在轮次结束时统计，`pageUsage` 返回代理页数、用户页数、本空间额度和超额标记。不会为了腾额度关闭用户页或未核实的业务窗口。
+每个执行端 MCP 连接跨 run 共用 **2 个 AI 页面**。优先复用当前页。需要对照时用 `const next = await task.newPage()`。满额时，系统先打开新页，再关闭同一空间最早可回收的 AI 页。例如 p1、p2 已打开时，新开 p3 后保留 p2、p3。本轮用返回的 next；下一轮未指定标签时自动使用 p3。`pageUsage.closed` 和 `pageUsage.defaultPage` 记录变化。网站自行弹出的页面在成功轮次结束时整理。
 
-YonCode 已确认结束且无需保留页面时，显式传 `run_finish({runId, outcome, keepPages: []})`，30 秒接续窗口结束后按原空间身份回收；省略 `keepPages` 保留会话结束后的回收策略。结果未知时先核对原执行。
+用户页、固定空间、检测到未保存编辑的页面和结果不明的操作不自动轮换。找不到可回收页时，用 `await task.tabs()` 查看可复用的页。YonCode 已用完的空间通过 `run_finish({runId, outcome, keepPages: []})` 明确交还，最多保留 30 秒供接续；新 run 需要额度时优先回收最早交还的空闲空间。省略 keepPages 时保留原会话结束后的回收策略。
 
 ## 开发
 
