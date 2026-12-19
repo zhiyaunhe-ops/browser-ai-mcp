@@ -5,8 +5,11 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { z } = require('zod');
+const { clientEnv } = require('./client-context');
 
 const nccScriptPath = path.join(__dirname, '..', 'scripts', 'ncc-core.mjs');
+const sessionScript = path.join(__dirname, '..', 'scripts', 'ncc-session.mjs');
+const fxScript = path.join(__dirname, '..', 'scripts', 'ncc-fx.mjs');
 
 // Strict allowlist of verified read-only NC Cloud .do endpoints. Any endpoint
 // outside this set MUST run with mode: "write" (purpose: "execute") so it
@@ -86,13 +89,14 @@ async function runNccOperation(service, { runId, requestId, pageLabel, timeoutMs
   const resolvedRequestId = requestId || `auto-${businessTool}-${randomUUID().slice(0, 8)}`;
   const hash = createHash('sha256').update(fs.readFileSync(scriptPath)).digest('hex').slice(0, 16);
   const modUrl = `${pathToFileURL(scriptPath).href}?revision=${hash}`;
-  const code = `const ncc = await import(${JSON.stringify(modUrl)});\nreturn await ncc.${fnName}(page, input);`;
+  const code = `const ncc = await import(${JSON.stringify(modUrl)});\nreturn await ncc.${fnName}(page, input, ui);`;
   let execution = await service.browserRun({
     runId,
     requestId: resolvedRequestId,
     pageLabel,
     purpose,
     businessTool,
+    ...(scriptPath === sessionScript ? { memo: false } : {}),
     domain_tag: run.domain_tag,
     args: { ...input, runUrl: run.url },
     timeoutMs,
@@ -144,6 +148,47 @@ function registerNccCore(operations, service) {
     operations.set(name, { description, schema: z.object(shape).strict(), method });
   }
 
+  function uatSession(request, signIn) {
+    let file;
+    try { file = JSON.parse(clientEnv().BROWSER_AI_CLI_LOGIN_BINDING || '{}').file; }
+    catch { throw Object.assign(new Error('Cannot read the Advanced UAT binding.'), { code: 'BROWSER_BINDING_INVALID' }); }
+    if (!file) throw Object.assign(new Error('Advanced UAT has no bound environment file.'), { code: 'BROWSER_BINDING_INVALID' });
+    return runNccOperation(service, request, signIn ? 'ncc_session' : 'ncc_session_check',
+      signIn ? 'openUat' : 'checkUat', signIn ? 'execute' : 'observe', { file }, sessionScript);
+  }
+
+  add('ncc_session', '进入已绑定的高级版 UAT，核对工作台用户和账套。只在匹配的登录表单提交一次；不传凭据。状态不明只用 ncc_session_check。',
+    writeBase, request => uatSession(request, true));
+  add('ncc_session_check', '只核对已绑定高级版 UAT 的工作台、用户和账套，不提交登录。以 result.ok 和 state 为准。',
+    readBase, request => uatSession(request, false));
+  add('ncc_open_menu', '在工作台输入完整菜单名，点击唯一匹配项，核实活动页签、节点和业务页标题。没有同名标题时传页面唯一可见标记 marker（CSS）。',
+    { ...writeBase, menu: text, marker: text.optional() },
+    ({ menu, marker, ...request }) => runNccOperation(service, request, 'ncc_open_menu', 'openMenu', 'execute', { menu, marker }));
+  add('ncc_query', '高级版 WUI 列表：按 ncc_inspect 回读的 nodeKey 和 searchFields.key 填写文本查询条件，点击查询并核对新提示和分页总数。空字符串清空条件。用 ncc_inspect 独立回读。',
+    { ...writeBase, nodeKey: text, fields: z.record(z.string().regex(/^[\w.-]+$/), z.string())
+      .refine(fields => Object.keys(fields).length > 0, 'At least one text filter is required.') },
+    ({ nodeKey, fields, ...request }) => runNccOperation(service, request, 'ncc_query', 'queryList', 'execute', { nodeKey, fields }));
+
+  add('ncc_fx_query', '在高级版网页查询应付 ap 或应收 ar 的汇兑损益记录。传财务组织编码、单据查询日期区间及汇总或明细。仅查看组织本币，不计算、取消或更改损益。用 ncc_fx_read 核验本轮结果。',
+    { ...writeBase, side: z.enum(['ap', 'ar']), view: z.enum(['summary', 'detail']),
+      organization: text, from: z.string().date(), through: z.string().date(),
+      maxRows: z.number().int().min(1).max(20).optional() },
+    ({ runId, requestId, pageLabel, timeoutMs = 60000, ...input }) => {
+      if (input.from > input.through) throw Object.assign(new Error('开始日期不能晚于结束日期。'), { code: 'INVALID_ARGUMENT' });
+      return runNccOperation(service, { runId, requestId, pageLabel, timeoutMs },
+        'ncc_fx_query', 'queryFx', 'execute', input, fxScript);
+    });
+  add('ncc_fx_read', '传同一 run 的 ncc_fx_query executionId 回读汇兑损益页。复核组织、日期、查询模式和原请求，已切换页面或结果时不沿用旧值。',
+    { runId: text, requestId: text.optional(), executionId: text },
+    ({ runId, requestId, executionId }) => {
+      const prior = service.executions(runId).find(e => e.executionId === executionId);
+      if (prior?.businessTool !== 'ncc_fx_query' || prior.state !== 'succeeded' || !prior.result?.verified || !prior.result.queryStamp) {
+        throw Object.assign(new Error('需要本次任务中已确认的汇兑查询轮次。'), { code: 'INVALID_ARGUMENT' });
+      }
+      return runNccOperation(service, { runId, requestId, pageLabel: prior.pageLabel }, 'ncc_fx_read', 'readFx', 'observe',
+        { ...prior.args, queryStamp: prior.result.queryStamp, confirmedEmpty: prior.result.total === 0 }, fxScript);
+    });
+
   add('ncc_search_node',
     '高级版免点菜单搜索工作台节点（直调 searchmenuitem.do，英文界面或无命中时自动回退 queryworkbench.do 与双语节点别名），返回匹配的 appcode、pagecode 和节点名。',
     {
@@ -156,7 +201,7 @@ function registerNccCore(operations, service) {
       runNccOperation(service, { runId, requestId, pageLabel, timeoutMs }, 'ncc_search_node', 'searchNode', 'observe', input));
 
   add('ncc_open',
-    '高级版免菜单直达节点：调 openapp2.do 注册 sessionStorage.NCCAPPURL 并切 hash，等待 #mainiframe 与 nc-lightapp-front.ajax 就绪。传 appcode（可配 pagecode）或唯一 keyword。支持从根域 URL 自动进入工作台并在会话过期时快速报错。',
+    '高级版直达节点：传 appcode（可配 pagecode）或唯一 keyword。门户使用授权菜单，直连工作台使用注册路由；核对实际活动节点及业务框架。会话过期时停止。',
     {
       ...readBase,
       appcode: text.optional(),

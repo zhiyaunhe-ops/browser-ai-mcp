@@ -5,7 +5,7 @@
 ## 从这里开始
 
 - 旗舰版/超级版（主力）：[配置快车道：读取模板、预演与应用批量变更](config-sync.md)
-- 高级版 / NC Cloud：[高级版快车道：免菜单直达、期初回读与基础数据只读直查](ncc-fastpath.md)
+- 高级版 / NC Cloud：[分级查找 OpenAPI、查询和修改业务数据、核对网页配置](ncc-fastpath.md)
 
 1. [安装服务并连接客户端](install.md)：安装 Node.js 和 Ego Lite，在仓库根目录运行 `npm ci`。
 2. 在 MCP 客户端配置 `node <仓库绝对路径>/src/mcp.js`。默认是执行模式；启动 `run_begin` 时先确认 `domain_tag`（`yonyoucloud` 网址自动归入旗舰版，IP/`/nccloud` 自动归入高级版），确认版本后再走 `product_tools` 快车道。
@@ -30,6 +30,16 @@
 ## 开发
 
 本仓库统一在 `main` 维护。默认启动使用版本目录；YonCode 使用 `node src/mcp.js --tools execution --yoncode`，无需切换分支。角色绑定的工作台续登、查询回执和空间交接按宿主启用。独立配置继续支持显式 CLI 会话和指定目标租户。
+
+### 在其他网页填写筛选条件
+
+在 `run_begin` 登记目标网址。普通网站不要求用友产品版本。用同一轮 `browser_run` 填写、点击并等待结果，选择器来自实际页面：
+
+```json
+{"runId":"RUN_ID","requestId":"filter-1","purpose":"execute","web":{"steps":[{"do":"fill","selector":"#code","value":"A01"},{"do":"click","selector":"button.search","text":"查询"},{"do":"waitFor","selector":"#result-code","value":"A01"}]}}
+```
+
+同源内嵌页面在 `web.frames` 按从外到内的顺序传 iframe 选择器。每步要求唯一可见目标，失败即停止；查看 `result.ok`、`failedAt` 和 `trace`，不要重放已提交的动作。只做回读用 `purpose:"observe"` 和 `waitFor`。保存后另起一轮回读，不能把输入框变值当作保存成功。
 
 ### 在员工菜单打开的 MDF 列表核对单据
 

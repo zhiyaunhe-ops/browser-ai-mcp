@@ -51,6 +51,10 @@ test('the YonCode stdio entry discovers operations without duplicating their sig
     const catalog = await call('product_tools', { runId: forecast.runId, action: 'workflow' });
     assert(catalog.operations.find(op => op.operation === 'workflow_bill_predict').inputSchema.required.includes('billNo'));
     assert.equal((await call('run_begin', { ...begin, goal: 'ASP 费控', requestId: 'known-edition', domain_tag: '高级版' })).domain_tag, '超级版和旗舰版');
+    const portal = await call('run_begin', { ...begin, goal: 'ASP 费控', requestId: 'known-advanced-portal',
+      domain_tag: '高级版', url: 'https://erp.example.test/yonbip/resources/workbench/public/common/main/index.html' });
+    assert.equal(portal.domain_tag, '高级版');
+    assert.ok(portal.editionRoute.productToolActions.includes('ncc_openapi'));
   } finally {
     await client.close();
     await fs.rm(directory, { recursive: true, force: true });

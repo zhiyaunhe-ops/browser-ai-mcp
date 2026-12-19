@@ -78,7 +78,7 @@ test('searchNode flattens nested menu tree and openNode opens via openapp2.do ev
   const page = makeFakePage({
     initialUrl: 'about:blank',
     evaluate: ({ fn, arg, setUrl }) => {
-      if (fn.includes('window[\'nc-lightapp-front\']') && !arg) return true;
+      if (fn.includes('nc-lightapp-front') && !arg) return true;
       if (arg?.url === '/nccloud/platform/appregister/searchmenuitem.do') {
         return {
           ok: true, targetUsed: 'top', success: true,
@@ -134,7 +134,7 @@ test('openNode refuses ambiguous keyword matches and missing permissions without
   const ambiguousPage = makeFakePage({
     initialUrl: wbUrl,
     evaluate: ({ fn, arg }) => {
-      if (fn.includes('window[\'nc-lightapp-front\']') && !arg) return true;
+      if (fn.includes('nc-lightapp-front') && !arg) return true;
       if (arg?.url === '/nccloud/platform/appregister/searchmenuitem.do') {
         return {
           ok: true, targetUsed: 'top', success: true,
@@ -155,7 +155,7 @@ test('openNode refuses ambiguous keyword matches and missing permissions without
   const deniedPage = makeFakePage({
     initialUrl: wbUrl,
     evaluate: ({ fn, arg }) => {
-      if (fn.includes('window[\'nc-lightapp-front\']') && !arg) return true;
+      if (fn.includes('nc-lightapp-front') && !arg) return true;
       if (arg?.url === '/nccloud/platform/appregister/openapp2.do') {
         return { ok: true, targetUsed: 'top', success: true, response: { data: { is_haspower: false, menu: '受限节点' } } };
       }
@@ -422,6 +422,25 @@ test('masterQuery supports verified read-only NC Cloud archives and fails closed
   assert.match(deptRes.completenessNote, /disabled departments/);
 });
 
+test('a review host with an external evaluator retains the Advanced edition across connections', t => {
+  const dataDir = tempDir();
+  const service = createService({ dataDir });
+  const { runId } = service.begin({ requestId: 'advanced-reconnect', domain_tag: '高级版',
+    goal: 'ASP 费控业务查询', url: 'https://erp.example.test/yonbip/resources/workbench/public/common/main/index.html' });
+  service.close();
+  const { withClient: useContext } = require('../src/client-context');
+  const env = { ...process.env, BROWSER_AI_REVIEW_TOOLKIT: path.join(dataDir, 'review.py') };
+  fs.writeFileSync(env.BROWSER_AI_REVIEW_TOOLKIT, 'import json,sys\nsys.stdin.read()\nprint(json.dumps({"ok":True,"domain_tags":["other"],"domain_tag":"other","external":True}))');
+  const reopened = useContext({ env }, () => createService({ dataDir }));
+  t.after(() => { reopened.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+  assert.equal(reopened.run(runId).domain_tag, '高级版');
+  const { callReviewToolkit, resolveDomainTag } = require('../src/review/review-toolkit');
+  useContext({ env }, () => {
+    assert.equal(resolveDomainTag({ url: 'https://erp.example.test/yonbip/resources/workbench/public/common/main/index.html' }), '高级版');
+    assert.ok(callReviewToolkit('history', {}).external);
+  });
+});
+
 test('reopening storage never overwrites historical YonBuilder, custom or untagged yonyoucloud runs', t => {
   const dataDir = tempDir();
   const store = new Store(dataDir);
@@ -447,6 +466,38 @@ test('reopening storage never overwrites historical YonBuilder, custom or untagg
   assert.equal(service.run('hist-yb').domain_tag, 'YonBuilder');
   assert.equal(service.run('hist-other').domain_tag, '其他版本');
   assert.equal(service.run('hist-untagged').domain_tag, undefined);
+});
+
+test('web batches work on a generic site without a product edition; writes require a unique key', async t => {
+  const executed = [];
+  const dataDir = tempDir();
+  const service = createService({ dataDir, egoAdapter: {
+    async run(spec) {
+      executed.push(spec);
+      return { state: 'succeeded', result: { ok: true }, executionStopped: true };
+    }
+  } });
+  const client = await withClient(t, service, dataDir);
+  const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent.data;
+  const url = 'https://example.test/app';
+  const { runId } = await call('run_begin', { goal: '编辑网页过滤条件', url });
+  const web = { frames: ['#content'], steps: [{ do: 'fill', selector: '#key', value: 'A' }] };
+  const denied = [
+    { purpose: 'observe' }, { purpose: 'execute' },
+    { purpose: 'execute', requestId: 'conflict', code: 'return 1;' },
+    { purpose: 'execute', requestId: 'conflict', args: {} }
+  ];
+  for (const params of denied) assert.equal((await call('browser_run', { runId, web, ...params })).code, 'INVALID_ARGUMENT');
+  assert.equal(executed.length, 0);
+  const edit = { runId, web, requestId: 'write', purpose: 'execute' };
+  const write = await call('browser_run', edit);
+  assert.equal(write.state, 'succeeded');
+  assert.equal((await call('browser_run', edit)).executionId, write.executionId);
+  assert.equal(executed.length, 1);
+  assert.equal(executed[0].args.runUrl, url);
+  assert.match(executed[0].code, /ui\.runSteps/);
+  assert.ok((await call('browser_run', { runId, purpose: 'observe',
+    web: { steps: [{ do: 'waitFor', selector: '#key', value: 'A' }] } })).observationId);
 });
 
 test('MCP isolates editions, requires confirmed edition, enforces read allowlist and runs 高级版 fast paths inline', async t => {
@@ -477,7 +528,7 @@ test('MCP isolates editions, requires confirmed edition, enforces read allowlist
   const tools = (await client.listTools()).tools;
   const runBeginTool = tools.find(tool => tool.name === 'run_begin');
   assert.equal(Object.keys(runBeginTool.inputSchema.properties)[0], 'domain_tag');
-  assert.doesNotMatch(JSON.stringify(tools), /ncc_config|ncc_core|ncc_opening|ncc_master|ncc_open|ncc_ajax|openapp2|nc-lightapp-front/);
+  assert.doesNotMatch(JSON.stringify(tools), /ncc_config|ncc_core|ncc_opening|ncc_master|ncc_open|ncc_ajax|ncc_api_|openapp2|nc-lightapp-front/);
 
   // 2. Fresh yonyoucloud runs auto-classify to 超级版和旗舰版 with zero 高级版 leakage
   const cloudRun = await call('run_begin', {
@@ -488,7 +539,11 @@ test('MCP isolates editions, requires confirmed edition, enforces read allowlist
   });
   assert.equal(cloudRun.domain_tag, '超级版和旗舰版');
   assert.ok(cloudRun.editionRoute.productToolActions.includes('config_sync'));
-  assert.doesNotMatch(JSON.stringify(cloudRun), /ncc_core|ncc_opening|ncc_master|premium-readbacks|ncc-fastpath/);
+  assert.doesNotMatch(JSON.stringify(cloudRun), /ncc_core|ncc_opening|ncc_master|ncc_openapi|premium-readbacks|ncc-fastpath/);
+  assert.equal((await call('product_tools', { runId: cloudRun.runId, operation: 'ncc_api_query',
+    args: { code: '01', data: {} } })).code, 'INVALID_ARGUMENT');
+  assert.equal((await call('product_tools', { runId: cloudRun.runId, operation: 'yonbuilder_cli',
+    args: { entry: 'schema', argv: ['info'] } })).code, 'INVALID_ARGUMENT');
 
   const cloudCnRun = await call('run_begin', {
     requestId: 'cloud-cn-1',
@@ -528,7 +583,21 @@ test('MCP isolates editions, requires confirmed edition, enforces read allowlist
   assert.equal(foreignRun.domain_tag, '其他版本');
   assert.deepEqual((await call('product_tools', { runId: foreignRun.runId })).actions, []);
 
-  // 5. 高级版 run dynamically injects ncc_core, ncc_opening, ncc_master
+  const portal = await call('run_begin', { requestId: 'advanced-portal', goal: '只查业务数据查询入口',
+    url: 'https://erp.example.test/yonbip/resources/workbench/public/common/main/index.html' });
+  assert.equal(portal.domain_tag, '高级版');
+  assert.equal(portal.catalogLookup.arguments.action, 'ncc_openapi');
+  const apiList = await call('product_tools', { runId: portal.runId, action: 'ncc_openapi' });
+  assert.ok(apiList.operations.some(item => item.operation === 'ncc_api_bills'));
+  const writer = apiList.operations.find(item => item.operation === 'ncc_api_execute');
+  assert.deepEqual(writer.inputSchema.required, ['runId', 'apiId', 'requestId', 'data']);
+  const update = await call('run_begin', { requestId: 'advanced-update', goal: '只查应付单修改接口目录和参数',
+    domain_tag: '高级版', url: 'https://erp.example.test/' });
+  assert.equal(update.catalogLookup.arguments.action, 'ncc_openapi');
+  const unbound = await call('product_tools', { runId: portal.runId, operation: 'ncc_api_find', args: {} });
+  assert.equal(unbound.code, 'NCC_API_UNBOUND');
+
+  // 5. 高级版 runs dynamically inject the edition-specific operations
   const advRun = await call('run_begin', {
     domain_tag: '高级版',
     requestId: 'adv-ap-1',
@@ -537,7 +606,9 @@ test('MCP isolates editions, requires confirmed edition, enforces read allowlist
     criteria: [{ id: 'ap-total', path: 'total', equals: 120 }]
   });
   assert.equal(advRun.domain_tag, '高级版');
-  assert.deepEqual(advRun.editionRoute.productToolActions, ['ncc_config', 'ncc_core', 'ncc_opening', 'ncc_master']);
+  assert.deepEqual(advRun.editionRoute.productToolActions, ['ncc_config', 'ncc_core', 'ncc_opening', 'ncc_master', 'ncc_openapi']);
+  assert.deepEqual(advRun.editionRoute.operations.ncc_openapi, ['ncc_api_catalog', 'ncc_api_describe',
+    'ncc_api_query', 'ncc_api_execute', 'ncc_api_find', 'ncc_api_bills', 'ncc_api_partners']);
   assert.deepEqual(advRun.editionRoute.operations.ncc_master, ['ncc_master_query']);
   assert.equal(advRun.editionRoute.guide, 'ncc-fastpath.md');
   assert.ok(advRun.scriptCache.matches.some(m => m.id === 'premium-readbacks'));

@@ -1,4 +1,5 @@
 const workbenchPath = '/nccloud/resources/workbench/public/common/main/index.html';
+const portalPath = workbenchPath.replace('/nccloud/', '/yonbip/');
 const openingNode = '20020401-20020401PAGE';
 
 function requiredText(value, name) {
@@ -29,6 +30,12 @@ function validateChecks(checks, name) {
 
 async function premiumUrl(page) {
   const url = new URL(await page.url());
+  if (url.pathname === portalPath) {
+    const href = await page.evaluate(() => document.querySelector('iframe#forwardFrame')?.contentDocument?.location.href);
+    const inner = href && new URL(href);
+    if (inner?.origin !== url.origin || inner.pathname !== workbenchPath) throw new Error('高级版工作台尚未就绪');
+    return inner;
+  }
   if (!/^https?:$/.test(url.protocol) || !/^\/nccloud(?:\/|$)/.test(url.pathname)) {
     throw new Error('Open the YonBIP 高级版 NC Cloud page first');
   }
@@ -47,25 +54,28 @@ async function waitForEvidence(read, timeoutMs, error) {
   throw new Error(error);
 }
 
-async function registerNode(page, target, nodeKey, title, timeoutMs) {
+async function registerNode(page, target, nodeKey, title, timeoutMs, forwarded) {
   const home = new URL(target);
   home.hash = '/';
-  await page.goto(home.href, { waitUntil: 'commit', timeout: timeoutMs });
-  const selector = 'input.ant-select-search__field';
+  if (!forwarded) await page.goto(home.href, { waitUntil: 'commit', timeout: timeoutMs });
+  const selector = '.global-search-wrapper input.search-input, input.ant-select-search__field';
   await waitForEvidence(() => page.evaluate(selector => {
-    const inputs = [...document.querySelectorAll(selector)].filter(input => input.getClientRects().length);
+    const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+    const inputs = [...root.querySelectorAll(selector)].filter(input => input.getClientRects().length);
     return inputs.length === 1;
   }, selector), timeoutMs, '高级版工作台搜索框未就绪');
+  await page.click(selector);
   await page.fill(selector, title);
   await waitForEvidence(() => page.evaluate(title => {
-    const matches = [...document.querySelectorAll('.ant-select-dropdown-menu-item')]
+    const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+    const matches = [...root.querySelectorAll('.global-search-wrapper .search-result .menu-item a.item-text, .ant-select-dropdown-menu-item')]
       .filter(item => item.getClientRects().length && item.innerText.trim() === title);
     if (matches.length > 1) throw new Error('高级版工作台存在同名节点');
     if (!matches.length) return false;
     matches[0].click();
     return true;
   }, title), timeoutMs, '高级版工作台找不到指定节点');
-  await waitForEvidence(() => page.evaluate(nodeKey => {
+  if (!forwarded) await waitForEvidence(() => page.evaluate(nodeKey => {
     const registry = sessionStorage.getItem('NCCAPPURL');
     return !!registry && Object.hasOwn(JSON.parse(registry), nodeKey);
   }, nodeKey), timeoutMs, '打开的高级版节点与节点编码不符');
@@ -78,20 +88,27 @@ async function openNode(page, { nodeKey, marker, menuTitle, timeoutMs = 15000, a
   const current = await premiumUrl(page);
   const target = new URL(workbenchPath, current.origin);
   target.hash = `/ifr?page=${nodeKey}`;
-  if (current.href !== target.href) {
+  const forwarded = new URL(await page.url()).pathname === portalPath;
+  const currentNode = new URLSearchParams(current.hash.split('?')[1]).get('page');
+  if (current.pathname !== workbenchPath || currentNode !== nodeKey) {
     if (menuTitle !== undefined) {
-      await registerNode(page, target, nodeKey, requiredText(menuTitle, 'menuTitle'), timeoutMs);
+      await registerNode(page, target, nodeKey, requiredText(menuTitle, 'menuTitle'), timeoutMs, forwarded);
+    } else if (forwarded && !(ajax && currentNode?.startsWith(nodeKey + '-'))) {
+      throw new Error('请先在工作台打开目标菜单并使用实际 nodeKey');
     }
-    if (await page.url() !== target.href) await page.goto(target.href, { waitUntil: 'commit', timeout: timeoutMs });
+    if (!forwarded && await page.url() !== target.href) await page.goto(target.href, { waitUntil: 'commit', timeout: timeoutMs });
   }
-  await waitForEvidence(() => page.evaluate(({ hash, marker, ajax, framePath }) => {
-    if (location.hash !== hash) return false;
-    const frame = document.querySelector('#mainiframe');
+  await waitForEvidence(() => page.evaluate(({ nodeKey, marker, ajax, framePath }) => {
+    const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+    const active = new URLSearchParams(root.location.hash.split('?')[1]).get('page');
+    if (active !== nodeKey && !(ajax && active?.startsWith(nodeKey + '-'))) return false;
+    const [frame, other] = [...root.querySelectorAll('#mainiframe')].filter(f => f.getClientRects().length);
+    if (other) return false;
     const doc = frame?.contentDocument;
     return !!doc?.querySelector(marker) && doc.readyState !== 'loading' &&
       (!framePath || frame.contentWindow.location.pathname === framePath) &&
       (!ajax || typeof frame.contentWindow['nc-lightapp-front']?.ajax === 'function');
-  }, { hash: target.hash, marker, ajax, framePath }), timeoutMs, `NC Cloud node did not become ready: ${nodeKey}`);
+  }, { nodeKey, marker, ajax, framePath }), timeoutMs, `NC Cloud node did not become ready: ${nodeKey}`);
   return { ok: true, nodeKey };
 }
 
@@ -126,9 +143,12 @@ async function openingTotals(page, input) {
   await openNode(page, { nodeKey: openingNode, marker: 'body', ajax: true,
     framePath: '/nccloud/resources/gl/openBalance/pages/main/index.html',
     menuTitle: input.menuTitle, timeoutMs: input.timeoutMs });
-  const totals = await page.evaluate(({ query, timeoutMs, hash }) => {
-    if (location.hash !== hash) throw new Error('总账期初余额节点已切换');
-    const frame = document.querySelector('#mainiframe')?.contentWindow;
+  const totals = await page.evaluate(({ query, timeoutMs, openingNode }) => {
+    const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+    const active = new URLSearchParams(root.location.hash.split('?')[1]).get('page');
+    const frames = [...root.querySelectorAll('#mainiframe')].filter(f => f.getClientRects().length);
+    if (frames.length !== 1 || (active !== openingNode && !active?.startsWith(openingNode + '-'))) throw new Error('总账期初余额节点已切换');
+    const frame = frames[0].contentWindow;
     const api = frame?.['nc-lightapp-front'];
     if (typeof api?.ajax !== 'function') throw new Error('高级版总账查询组件未就绪');
     return new Promise((resolve, reject) => {
@@ -147,7 +167,7 @@ async function openingTotals(page, input) {
         }
       });
     });
-  }, { query, timeoutMs: input.timeoutMs ?? 15000, hash: `#/ifr?page=${openingNode}` });
+  }, { query, timeoutMs: input.timeoutMs ?? 15000, openingNode });
   if (totals?.success === false) throw new Error('总账期初查询失败');
   const rows = totals?.data?.initvos;
   if (!Array.isArray(rows) || rows.some(row => !['Y', 'N'].includes(row?.endflag?.value))) {
@@ -188,9 +208,10 @@ function matched(check) {
 
 function readEvidence(page, options) {
   return page.evaluate(({ checks, rowSelector, totalSelector, columns, hash, frameSelector, modulePath }) => {
-    if (hash && location.hash !== hash) throw new Error('高级版节点已切换');
-    const frames = document.querySelectorAll(frameSelector ?? '#mainiframe');
-    const doc = frames.length === 1 ? frames[0].contentDocument : frames.length || hash || frameSelector ? null : document;
+    const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+    if (hash && root.location.hash !== hash) throw new Error('高级版节点已切换');
+    const frames = [...root.querySelectorAll(frameSelector ?? '#mainiframe')].filter(f => f.getClientRects().length);
+    const doc = frames.length === 1 ? frames[0].contentDocument : frames.length || hash || frameSelector ? null : root;
     if (!doc?.body || doc.readyState === 'loading') throw new Error('高级版业务页尚未就绪');
     if (modulePath && !doc.location.pathname.startsWith(modulePath)) return { wrongModule: true };
     const find = (root, selector) => {
@@ -220,7 +241,7 @@ function readEvidence(page, options) {
     const numberText = match?.[1] ?? totalText;
     const total = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(numberText) ? Number(numberText.replace(/,/g, '')) : null;
     const rows = Array.from(doc.querySelectorAll(rowSelector))
-      .filter(node => node.getClientRects().length)
+      .filter(node => node.getClientRects().length && !node.matches('.empty-table, .u-table-placeholder'))
       .map(row => Object.fromEntries(Object.entries(columns).map(([key, selector]) => [key, read(find(row, selector))])));
     return { context, total, rows };
   }, options);
@@ -293,7 +314,7 @@ async function arapOpening(page, input) {
 async function runtimeFields(page, input) {
   const current = await premiumUrl(page);
   const nodeKey = requiredText(input.nodeKey, 'nodeKey');
-  if (current.pathname !== workbenchPath || current.hash !== `#/ifr?page=${nodeKey}`) {
+  if (current.pathname !== workbenchPath || new URLSearchParams(current.hash.split('?')[1]).get('page') !== nodeKey) {
     return { ok: false, reason: 'wrong_node' };
   }
   const context = validateChecks(input.checks, 'checks');

@@ -187,6 +187,12 @@ function registerNccConfig(operations, service) {
     operations.set(name, { description, schema: z.object(shape).strict(), method });
   }
 
+  add('ncc_template_list',
+    '模板设置页按应用全名搜索菜单树。省略 pagecode 列页面；指定唯一页面编码后点击并读取可见模板编码、名称、级次和操作。集团默认不代表用户实际分配。',
+    { runId: id, requestId: id, pageLabel: id.optional(), nodeKey: id, application: id, pagecode: id.optional() },
+    ({ runId, requestId, pageLabel, ...input }) => runNccOperation(service, { runId, requestId, pageLabel },
+      'ncc_template_list', 'templateList', 'execute', input, nccConfigScriptPath));
+
   add('ncc_config_snapshot',
     '高级版配置快照与定向核对（对应旗舰版 config_sync/snapshot）：支持 template、account_aux、sysinit、workbench、userdef、master。传 select 时只返回目标项的 ok/different/missing/ambiguous，同时自动将完整未截断快照写入本机 ncc-baselines 供后续离线零浏览器读取与差异门禁。注意：同一 run 切换不同页面/节点时请顺序串行调用，避免并发抢占同一标签页。',
     {

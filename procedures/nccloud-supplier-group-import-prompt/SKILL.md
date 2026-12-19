@@ -3,7 +3,7 @@
   "id": "nccloud-supplier-group-import-prompt",
   "name": "高级版供应商-集团导入入口",
   "description": "读取当前供应商-集团导入入口的菜单、向导或提示，到入口即停止。",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "editions": ["高级版"],
   "productVersion": "NC Cloud 高级版；具体发行号须由当前现场提供",
   "node": "供应商-集团",

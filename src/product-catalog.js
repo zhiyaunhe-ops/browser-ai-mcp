@@ -19,10 +19,12 @@ const defaultGroups = {
 };
 
 const advancedGroups = {
-  ncc_config: ['ncc_config_snapshot', 'ncc_config_preview', 'ncc_config_apply', 'ncc_baseline_read', 'ncc_baseline_diff'],
-  ncc_core: ['ncc_search_node', 'ncc_open', 'ncc_ajax', 'ncc_inspect'],
+  ncc_config: ['ncc_template_list', 'ncc_config_snapshot', 'ncc_config_preview', 'ncc_config_apply', 'ncc_baseline_read', 'ncc_baseline_diff'],
+  ncc_core: ['ncc_session', 'ncc_session_check', 'ncc_open_menu', 'ncc_query', 'ncc_inspect', 'ncc_search_node', 'ncc_open', 'ncc_ajax', 'ncc_fx_query', 'ncc_fx_read'],
   ncc_opening: ['ncc_gl_opening_totals', 'ncc_fa_cards_summary', 'ncc_arap_opening_summary'],
-  ncc_master: ['ncc_master_query']
+  ncc_master: ['ncc_master_query'],
+  ncc_openapi: ['ncc_api_catalog', 'ncc_api_describe', 'ncc_api_query', 'ncc_api_execute',
+    'ncc_api_find', 'ncc_api_bills', 'ncc_api_partners']
 };
 
 const MISSING_EDITION = '当前 run 未确定产品版本。若已知版本，用新的 requestId 调用 run_begin，将产品类别传入顶层 domain_tag，再用新的 runId 查询。';
@@ -35,7 +37,7 @@ function editionRoute(run, yonbuilderActions = Object.keys(defaultGroups)) {
       editionRequired: true,
       recommendedDefault: DEFAULT_EDITION,
       productToolActions: [],
-      next: MISSING_EDITION
+      next: '普通网页直接用 browser_run.web，不需要产品版本。仅 product_tools 需要版本。' + MISSING_EDITION
     };
   }
   if (isAdvancedEdition(edition)) {
@@ -44,7 +46,7 @@ function editionRoute(run, yonbuilderActions = Object.keys(defaultGroups)) {
       productToolActions: Object.keys(advancedGroups),
       operations: { ...advancedGroups },
       guide: 'ncc-fastpath.md',
-      next: '已锁定高级版（NC Cloud）：先用 product_tools(action:"ncc_config") 查本地基线(ncc_baseline_read)或做定向配置快照/预演/受控批量应用(ncc_config_snapshot/preview/apply)；节点直达与结构化读页用 ncc_core，期初回读用 ncc_opening，基础数据直查用 ncc_master。'
+      next: '业务数据优先用 product_tools(action:"ncc_openapi")。ncc_api_catalog 按领域、模块、对象查动作，ncc_api_describe 看参数。查询用 ncc_api_query，新增、修改等用 ncc_api_execute 后查询回读。应收应付和客商可直接查 ncc_api_bills、ncc_api_partners。模板与配置用 ncc_config。网页用 ncc_core：已绑定 UAT 用 ncc_session 进入，ncc_open_menu → ncc_inspect → ncc_query → ncc_inspect；其他控件用 browser_run.web。期初及网页档案核对用 ncc_opening、ncc_master。'
     };
   }
   if (supportsYonbuilder(edition)) {
@@ -54,7 +56,17 @@ function editionRoute(run, yonbuilderActions = Object.keys(defaultGroups)) {
       next: '按业务动作调用 product_tools(action:"config_sync"|"fields"|...) 或匹配 script_find 流程。'
     };
   }
-  return { edition, productToolActions: [], next: 'script_find' };
+  return { edition, productToolActions: [], next: '使用 browser_run.web 操作网页，或用 script_find 匹配已有流程。' };
+}
+
+function advancedAction(intent) {
+  if (/登录|会话|网页|菜单|工作台|列表查询|读页/.test(intent)) return 'ncc_core';
+  if (/Open\s*API|业务接口|接口目录/i.test(intent)) return 'ncc_openapi';
+  if (/配置|模板|辅助核算|系统参数|基线|快照|预演|差异|自定义项/.test(intent)) return 'ncc_config';
+  if (/期初/.test(intent)) return 'ncc_opening';
+  if (/汇兑损益/.test(intent)) return 'ncc_core';
+  if (/业务数据|单据|凭证|订单|入库|出库|应付|应收|付款单|收款单|总账|固定资产|基础数据|档案|客商|客户|供应商|银行账户|部门|人员|科目|收支项目|成本中心|计量单位/.test(intent)) return 'ncc_openapi';
+  return 'ncc_core';
 }
 
 function catalogLookup(run) {
@@ -64,13 +76,7 @@ function catalogLookup(run) {
   const listRequest = /^(?:列出|列举)[^。；]*(?:入口|目录|入口名称|所需参数)[。？]?$/.test(intent);
   if (!onlyLookup && !listRequest) return;
   if (isAdvancedEdition(run.domain_tag)) {
-    const action = /配置|模板|辅助核算|系统参数|基线|快照|预演|差异|自定义项/.test(intent)
-      ? 'ncc_config'
-      : /期初|应付|应收|总账|固定资产/.test(intent)
-        ? 'ncc_opening'
-        : /基础数据|档案|客商|客户|供应商|银行账户|部门|人员|科目|自定义档案|收支项目|成本中心/.test(intent)
-          ? 'ncc_master'
-          : 'ncc_core';
+    const action = advancedAction(intent);
     return { tool: 'product_tools', arguments: { runId: run.runId, action } };
   }
   if (!supportsYonbuilder(run.domain_tag)) return;
@@ -93,6 +99,7 @@ function productCatalog(register, service, toolset) {
   const operations = new Map();
   require('./config-sync').registerSync(operations, service, readProductTools);
   require('./ncc-core').registerNccCore(operations, service);
+  require('./ncc-openapi').registerOpenApi(operations, service);
   require('./ncc-config').registerNccConfig(operations, service);
   register('product_tools', '用于定向目录查询或调用已知高效原生操作。核对同一 PC 模板多个字段时只调一次 config_sync/snapshot，select 传 dataSource、fields 和可选 expected（visible/required/editable），无需逐字段查询。已定位批量变更用 config_sync 先 preview；不要反复枚举目录或逐字段点按。未知字段主键/保存契约才定向查询 fields、designer、workbench 或 template。只查目录时传 {runId, action}，拿到所需操作和参数即可，不调用具体操作或 run_finish。查设计资料：传 {runId, action:"designer", operation:"yonbuilder_design_knowledge", args:{query:"组件与问题"}}。', {
     runId: z.string().min(1),
@@ -111,7 +118,7 @@ function productCatalog(register, service, toolset) {
         return {
           edition,
           actions: availableActions,
-          next: `调用 product_tools({runId:${JSON.stringify(runId)},action:${JSON.stringify(availableActions[0])}}) 查看参数契约。`
+          next: `调用 product_tools({runId:${JSON.stringify(runId)},action:${JSON.stringify(advancedAction(run.scriptContext?.intent || run.goal))}}) 查看参数契约。`
         };
       }
       if (!supported) {
@@ -152,8 +159,9 @@ function productCatalog(register, service, toolset) {
         lookupResult = { example,
           ...(resolvedAction === 'config_sync' ? { guidance: 'snapshot reads template fields. Preview exact changes before apply. Use a unique requestId per batch. Never replay an uncertain write. UDFs use the profile-bound designer.' } : {}),
           ...(resolvedAction === 'designer' ? { scope: '离线 operation 契约', pageActions: '未观察页面。此目录没有页面已注册的 ai.* 名称及参数；仅已打开且获授权的页面才能枚举。' } : {}),
-          ...(resolvedAction === 'ncc_config' ? { guidance: '高级版配置快车道：先用 ncc_baseline_read 零浏览器查本地基线；活查与定向核对用 ncc_config_snapshot（传 select 只回差异并自动落本地基线）；批量写入先 ncc_config_preview 再 ncc_config_apply（带 confirmHost、一次性 requestId 账本与独立回读）；变更后用 ncc_baseline_diff 核验越界范围。' } : {}),
-          ...(resolvedAction === 'ncc_core' ? { guidance: '高级版通用底座：优先 ncc_search_node / ncc_open 免菜单直达节点，ncc_inspect 一次读完页面按钮/表格/弹窗；ncc_ajax 仅对严格白名单只读 .do 开放 mode:"read"，其余接口必须显式传 mode:"write"。只读操作可省略 requestId，单次调用内联等待终态，无需循环 run_get。' } : {}),
+          ...(resolvedAction === 'ncc_openapi' ? { guidance: '先 ncc_api_catalog 逐层传 path，或按 keyword、kind 直达动作；用 ncc_api_describe 按 apiId 看授权和参数。只读查询也可 ncc_api_find → ncc_api_query；应收应付和客商直接用 ncc_api_bills、ncc_api_partners。新增、修改等用 ncc_api_execute，另查原记录验收。结果不明先查原执行，不重放。拒绝时不换身份。' } : {}),
+          ...(resolvedAction === 'ncc_config' ? { guidance: '模板设置页用 ncc_template_list 按应用查页面和模板级次。实时字段用 ncc_config_snapshot（传 select 只回目标项）；批量写入先 ncc_config_preview 再 ncc_config_apply（带 confirmHost、一次性 requestId 账本与独立回读）；用 ncc_baseline_diff 核验范围。' } : {}),
+          ...(resolvedAction === 'ncc_core' ? { guidance: '绑定 UAT 用 ncc_session，结果不明只查 ncc_session_check；ncc_open_menu 按全名点击，ncc_query 执行文本筛选，均需 requestId。ncc_inspect 独立回读活动页签、条件、列和弹窗。汇兑损益用 ncc_fx_query → ncc_fx_read。检索和直达用 ncc_search_node / ncc_open；ncc_ajax 仅白名单查询允许 mode:"read"。' } : {}),
           ...(resolvedAction === 'ncc_opening' ? { guidance: '高级版期初零选择器回读：总账期初走 getInit.do，固资卡片走 querylist.do，AR/AP/期初付款单/期初收款单自动打开节点并支持分体表格与 React Fiber 直读。缺少金额或总条数时严格报错，不静默补 0 或误判 complete。' } : {}),
           ...(resolvedAction === 'ncc_master' ? { guidance: '高级版基础数据只读直查（免 OpenAPI 密钥）：复用浏览器登录态走已验证同源只读 .do 接口，支持客户、供应商、银行账户、部门、人员、会计科目、辅助核算项、自定义档案、收支项目与成本中心。返回 observationId 可直接用于 run_finish 验收。' } : {}),
           catalogAnswer: [`只查目录的调用：${example}。此调用只传 runId 和 action，不传 operation 或 args。`, ...parameters].join('\n'),

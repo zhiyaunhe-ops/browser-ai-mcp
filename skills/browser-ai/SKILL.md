@@ -21,12 +21,14 @@ description: 启动 MCP 时先按 domain_tag 锁定用友产品版本，再走�
 
 1. **先看 `run_begin` 返回的 `editionRoute` 和 `scriptCache.matches`。** 优先调用 `editionRoute.productToolActions` 对应的 `product_tools` 快车道或已命中流程，不要一上来手写裸 DOM 点按和截图试错。
 2. **旗舰版 / 超级版：** 批量配置优先用 [配置快车道](../../config-sync.md)（`product_tools(action:"config_sync")`），其余按动作选 `fields`、`metadata`、`designer`、`page`、`rule` 或 `cli`。
-3. **高级版（NC Cloud）：** 选定 `domain_tag: "高级版"` 后，按 `run_begin.editionRoute` 弹出的高级版分组调用 `product_tools`，需要详细契约时再读 [高级版快车道](../../ncc-fastpath.md)。
+3. **高级版（NC Cloud）：** 业务数据用 `product_tools(action:"ncc_openapi")`。目录和参数用 `ncc_api_catalog` → `ncc_api_describe`：按 `path` 展开领域、模块、对象，或传 `keyword`、`kind` 找动作。同码看 `apiId`。查询用 `ncc_api_query`；应收应付和客商可直接查 `ncc_api_bills`、`ncc_api_partners`。新增、修改等获授权操作用 `ncc_api_execute`，传精确 `apiId`、唯一 `requestId` 和 `data`。另查原记录验收，结果不明查原执行，不重放。配置用 `ncc_config`，页面用 `ncc_core`。详见[高级版快车道](../../ncc-fastpath.md)。
 4. **用业务域、对象和动作匹配流程。** 把三者写进 `goal`，例如「供应商管理：查看供应商-集团的导入入口」或「费用管理：核对报销单表头金额」。任务中途换域或换动作，在同一 run 用 `script_find`，将本步业务意图填入 `intent`。只查目录时传 `criteria: []`；实际执行业务时登记独立验收条件。
 
 只问入口时引用目录的操作名、必填参数和示例，不调用具体操作。只查已有验收时，用已有 runId 调用 `run_get(view:"status")` 取回观察与最终引用；不传 view 仍返回完整历史。查询设计资料可用 designer 组的 `yonbuilder_design_knowledge`，引用命中项的版本和文档 ID。离线目录不能证明当前页面已注册哪些动作。
 
 ## 页面操作与验收
+
+普通网页用 `browser_run.web`，顶层页面只传 `steps`，同源内嵌页加从外到内的 `frames`。填写和点击用 `execute` 与唯一 `requestId`，观察用 `waitFor`。失败先看 `result.failedAt` 和 `trace`。
 
 从工作台查单时，在同一 run 传 `browser_run({runId,purpose:"execute",mdf:{menu:"菜单名",billCode:"单号",headerLabels:["页面标签"]}})`。只查显示用空 criteria。绑定的普通员工可加 `mdf.employee:{name,department,title}` 核对姓名、部门和工作台标题。YonCode 省略 requestId 和 waitMs 时自动等候查单结果，收到 queryReceipt 后按字段和缺口答复，无须另行 run_finish。脚本写入仍须唯一 requestId 和独立回读。
 

@@ -19,6 +19,13 @@ function write(file, data) {
   fs.renameSync(temporary, file);
 }
 
+// Share the round result format with native operations. Only their projected
+// receipt goes to disk; never include provider input or a raw response.
+function saveRoundResult({ directory, runId, executionId }, result) {
+  fs.mkdirSync(directory, { recursive: true });
+  write(path.join(directory, 'result.json'), { ...result, runId, executionId });
+}
+
 function notStarted(error) {
   return { state: 'failed', executionStopped: true, executionStarted: false, finishDispatched: false,
     error: { code: error?.code || 'EGO_PREPARATION_FAILED', message: String(error?.message || error), executionStarted: false } };
@@ -404,4 +411,4 @@ await save('result.json', envelope);
   }
 }
 
-module.exports = { EgoAdapter, normalizeProfileId };
+module.exports = { EgoAdapter, normalizeProfileId, saveRoundResult };

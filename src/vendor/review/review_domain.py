@@ -30,7 +30,12 @@ def resolve_domain(data):
     url = data.get("url")
     if url:
         target = urlsplit(url)
-        if target.path == "/nccloud" or target.path.startswith("/nccloud/"):
+        portal = target.path in (
+            "/yonbip/resources/workbench/public/common/main/index.html",
+            "/yonbip/resources/uap/rbac/login/main/index.html",
+        )
+        if target.path == "/nccloud" or target.path.startswith("/nccloud/") or (
+                portal and (not label or PREMIUM_LABEL.fullmatch(label))):
             return "高级版"
         try:
             ip_address(target.hostname)
