@@ -1078,7 +1078,7 @@ test('Toolkit central eval actions read and submit a Browser handoff offline', a
     assert.equal(proc.status, 0, proc.stderr);
     return JSON.parse(proc.stdout).data;
   };
-  const advanced = await call('run_begin', { requestId: 'advanced-live', url: 'https://erp.example.test/',
+  const advanced = await call('run_begin', { requestId: 'advanced-live', url: 'https://erp.example.test/nccloud/',
     goal: 'ASP 费控业务查询', domain_tag: '高级版' });
   const run = await call('run_begin', { requestId: 'central-start', url: 'https://example.test/', goal: 'Inspect fixture', criteria: [], domain_tag: '超级版和旗舰版' });
   await call('run_finish', { runId: run.runId, requestId: 'central-finish', outcome: 'unknown', note: 'No readback.' });

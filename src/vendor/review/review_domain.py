@@ -27,15 +27,15 @@ def resolve_domain(data):
     label = tag or previous or ""
     if SHARED_LABEL.fullmatch(label):
         return SHARED_EDITION
-    if PREMIUM_LABEL.fullmatch(label):
-        return "高级版"
     url = data.get("url")
     if url:
         target = urlsplit(url)
-        if target.path == "/nccloud" or target.path.startswith("/nccloud/") or (not label and target.path in (
+        portal = target.path in (
             "/yonbip/resources/workbench/public/common/main/index.html",
             "/yonbip/resources/uap/rbac/login/main/index.html",
-        )):
+        )
+        if target.path == "/nccloud" or target.path.startswith("/nccloud/") or (
+                portal and (not label or PREMIUM_LABEL.fullmatch(label))):
             return "高级版"
         try:
             ip_address(target.hostname)
@@ -62,6 +62,8 @@ def resolve_domain(data):
         if tag and not SHARED_LABEL.fullmatch(tag) and os.environ.get("BROWSER_AI_REVIEW_HOST") != "yoncode":
             raise ValueError(f"ASP 费控的产品版本标签是「{SHARED_EDITION}」")
         return SHARED_EDITION
+    if PREMIUM_LABEL.fullmatch(label):
+        return "高级版"
     if tag and (tag in ("测试", "生产", "开发") or ENVIRONMENT.fullmatch(tag) or
                 (("版" in tag or "用友" in context or "yonbip" in context or asp) and ENVIRONMENT.search(tag))):
         raise ValueError("用友的 domain_tag 使用产品版本；环境请记录在运行证据中")

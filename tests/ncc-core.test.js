@@ -426,7 +426,7 @@ test('a review host with an external evaluator retains the Advanced edition acro
   const dataDir = tempDir();
   const service = createService({ dataDir });
   const { runId } = service.begin({ requestId: 'advanced-reconnect', domain_tag: '高级版',
-    goal: 'ASP 费控业务查询', url: 'https://erp.example.test/' });
+    goal: 'ASP 费控业务查询', url: 'https://erp.example.test/yonbip/resources/workbench/public/common/main/index.html' });
   service.close();
   const { withClient: useContext } = require('../src/client-context');
   const env = { ...process.env, BROWSER_AI_REVIEW_TOOLKIT: path.join(dataDir, 'review.py') };
