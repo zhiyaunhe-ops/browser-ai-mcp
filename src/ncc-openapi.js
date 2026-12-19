@@ -228,7 +228,10 @@ function registerOpenApi(operations, service, send) {
       args: { ...args, application: catalog.application, uri: api.uri }, timeoutMs: 45000
     }, { read: () => queryApi(catalog, api, input, send), waitMs: 45000 });
     const { executionId, state, observationId, result, error } = execution;
-    return { executionId, state, observationId, result, error };
+    return { executionId, state, observationId, edition: service.run(runId).domain_tag, result, error,
+      ...(result?.ok && args.limit === 0 ? {
+        next: '本次查询已完成。行数看 result.count，产品版本看 edition，接口编码看 result.code，引用上面的 executionId。'
+      } : {}) };
   }
 
   operations.set('ncc_api_catalog', {

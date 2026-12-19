@@ -84,6 +84,64 @@ function nccModuleUrl() {
   return `${pathToFileURL(nccScriptPath).href}?revision=${hash}`;
 }
 
+function filterReadback(service, run, execution, result) {
+  if (!run.lastWriteSequence || !execution.observationId) return;
+  const rounds = service.executions(run.runId);
+  const query = rounds.find(e => e.sequence === run.lastWriteSequence);
+  if (query?.businessTool !== 'ncc_query' || !query.result?.ok) return;
+  const observed = rounds.find(e => e.executionId === execution.executionId);
+  const afterQuery = observed.sequence > query.sequence;
+  const samePage = observed.pageLabel === query.pageLabel && result.nodeKey === query.args.nodeKey;
+  const filtersMatch = Object.entries(query.args.fields).every(([key, value]) => {
+    const matches = result.searchFields?.filter(f => f.key === key);
+    return matches?.length === 1 && matches[0].value === value;
+  });
+  const totalMatches = Number.isInteger(result.total) && result.total === query.result.total;
+  const filterReadback = { queryExecutionId: query.executionId, afterQuery, samePage, filtersMatch, totalMatches };
+  if (!afterQuery || !samePage || !filtersMatch || !totalMatches) {
+    return { filterReadback, next: '回读时序、页面、条件或总数与筛选轮次不一致，不能当作该轮结果。先核对当前页，不重放。' };
+  }
+  const verification = run.criteria.map(({ id }) => ({ criterionId: id, observationId: execution.observationId }));
+  if (verification.length && service.criterionReadbacks(run, verification).every(r => r.afterLastWrite && r.matchesExpected)) {
+    return { filterReadback, next: '已匹配登记条件。再核对 tables[].sampleRows 和任务要求；全部符合才用下列引用完成验收。',
+      finishExample: { tool: 'run_finish', arguments: { runId: run.runId, outcome: 'succeeded', verification } } };
+  }
+  if (verification.length) return { filterReadback,
+    next: '筛选条件与总数已回读，仍有登记条件未在本轮满足。请用 run_get 查看验收进度。' };
+  return { filterReadback };
+}
+
+// These are suggestions, not automatic actions. A session or list query with
+// an uncertain result must never lead to another submit.
+function pageGuidance(service, run, businessTool, pageLabel, execution, result) {
+  if (!result?.ok) return;
+  const { runId } = run;
+  const { executionId } = execution;
+  const call = (operation, args) => ({ tool: 'product_tools', arguments: { runId, operation,
+    args: { ...(pageLabel ? { pageLabel } : {}), ...args } } });
+  switch (businessTool) {
+    case 'ncc_session':
+    case 'ncc_session_check':
+      return { next: '需要打开菜单时，将 menu 替换为完整菜单名。',
+        nextCall: call('ncc_open_menu', { requestId: 'menu-' + executionId, menu: '<菜单全名>' }) };
+    case 'ncc_open_menu':
+      return { next: '按 nextCall 读取当前页，不传 nodeKey 或框架路径。', nextCall: call('ncc_inspect', {}) };
+    case 'ncc_query':
+      return { next: '独立回读筛选条件、总条数和命中行，引用回读的 executionId。',
+        nextCall: call('ncc_inspect', { maxRows: 5 }) };
+    case 'ncc_inspect': {
+      const readback = filterReadback(service, run, execution, result);
+      if (readback?.next) return readback;
+      const keys = result.searchFields?.filter(field => field.textFilter).map(field => field.key);
+      const read = '条件看 result.searchFields，总数看 result.total，命中行看 result.tables[].sampleRows。已核对就引用本轮 executionId 答复。';
+      if (!result.nodeKey || !keys?.length) return { ...readback, next: read };
+      return { ...readback, next: read + '仅需改变筛选时，fields 传目标键值对；可填文本键：' + keys.join('、') + '。空串清除。',
+        filterExample: call('ncc_query', { requestId: 'filter-' + executionId, nodeKey: result.nodeKey,
+          fields: { '<key>': '<文本>' } }) };
+    }
+  }
+}
+
 async function runNccOperation(service, { runId, requestId, pageLabel, timeoutMs = 30000, hydrateFullResult = false }, businessTool, fnName, purpose, input, scriptPath = nccScriptPath) {
   const run = service.run(runId);
   const resolvedRequestId = requestId || `auto-${businessTool}-${randomUUID().slice(0, 8)}`;
@@ -125,6 +183,7 @@ async function runNccOperation(service, { runId, requestId, pageLabel, timeoutMs
     state: execution.state,
     ...(execution.observationId ? { observationId: execution.observationId } : {}),
     ...(execution.state === 'succeeded' ? { result } : { error: execution.error }),
+    ...(execution.state === 'succeeded' ? pageGuidance(service, run, businessTool, pageLabel, execution, result) : {}),
     ...(execution.recovery ? { recovery: execution.recovery } : {})
   };
 }
@@ -243,7 +302,7 @@ function registerNccCore(operations, service) {
     });
 
   add('ncc_inspect',
-    '高级版结构化读页（替代盲查 DOM 和截图）：一次返回当前 nodeKey、iframe 路径、ajax 状态、会话失效检测、可见按钮、查询区条件、分体/单表结构化表格、弹窗与提示。',
+    '独立回读当前页。按 nodeKey 和 searchFields 中 textFilter 为真的 key 筛选。total 是总条数，tables[].sampleRows 已含行数据，maxRows 控制样本行数。另含 iframe、会话状态、按钮、弹窗与提示。',
     {
       ...readBase,
       maxRows: z.number().int().min(1).max(50).optional(),

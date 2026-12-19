@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 SHARED_EDITION = "超级版和旗舰版"
 SHARED_LABEL = re.compile(r"(?:YonBIP\s*|NC\s*Cloud\s*)?(?:超级版|旗舰版|超级版和旗舰版|超级版/旗舰版|旗舰版/超级版)", re.I)
-PREMIUM_LABEL = re.compile(r"(?:(?:YonBIP\s*|NC\s*Cloud\s*)?高级版|yonbip-premium(?:-[a-z0-9]+)*)", re.I)
+PREMIUM_LABEL = re.compile(r"(?:(?:YonBIP\s*|NC\s*Cloud\s*)?高级版|NC\s*Cloud|yonbip-premium(?:-[a-z0-9]+)*)", re.I)
 # The original assessment predates edition tagging. Its scoped ASP expense
 # configuration and source receipts were independently identified.
 HISTORICAL_DOMAINS = {"7d732627-a871-43e6-a706-56de49635276": SHARED_EDITION}
@@ -43,10 +43,10 @@ def resolve_domain(data):
             pass
         else:
             return "高级版"
-        host = (target.hostname or "").lower()
+        host = (target.hostname or "").lower().rstrip(".")
         # Only auto-classify fresh untagged runs; never overwrite historical runs
         # (classifyLegacyRuns passes previous_tag) or explicit custom domain tags.
-        if "previous_tag" not in data and not label and "yonyoucloud" in host:
+        if "previous_tag" not in data and not label and re.search(r"(?:^|\.)yonyoucloud\.(?:com|cn)$", host):
             return SHARED_EDITION
     goal = str(data.get("goal") or "").lower()
     tool = data.get("business_tool")

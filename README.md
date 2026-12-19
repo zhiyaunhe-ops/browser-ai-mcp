@@ -8,7 +8,8 @@
 - 高级版 / NC Cloud：[分级查找 OpenAPI、查询和修改业务数据、核对网页配置](ncc-fastpath.md)
 
 1. [安装服务并连接客户端](install.md)：安装 Node.js 和 Ego Lite，在仓库根目录运行 `npm ci`。
-2. 在 MCP 客户端配置 `node <仓库绝对路径>/src/mcp.js`。默认是执行模式；启动 `run_begin` 时先确认 `domain_tag`（`yonyoucloud` 网址自动归入旗舰版，IP/`/nccloud` 自动归入高级版），确认版本后再走 `product_tools` 快车道。
+2. 在 MCP 客户端配置 `node <仓库绝对路径>/src/mcp.js`。默认使用执行模式。
+3. 已绑定的客户端用 `run_begin({goal:"只查字段修改入口"})`，默认旗舰版。高级版传 `domain_tag:"高级版"`。有网址就传原 `url`，普通站点只开放网页操作。两版共用任务入口，工具、脚本和回读按 `runId` 隔离。
 
 **做业务：** 使用 [`browser-ai`](skills/browser-ai/SKILL.md) 发现合适的流程、执行获准的操作并回读。可直接使用的只读流程：
 - [高级版工作台和业务回读（MCP 和 Ego Lite）](procedures/premium-readbacks/SKILL.md)

@@ -35,7 +35,9 @@ const { designerAction } = require('./designer-action');
 const { registerYonbuilder, registerYonbuilderWorkflow } = require('./yonbuilder');
 const { interactionRule } = require('./interaction-rule');
 const { readEmployeeRoute } = require('./employee-route');
-const { employeeRouteRole } = require('./cli-login-env');
+const { employeeRouteRole, boundRunTarget } = require('./cli-login-env');
+const { isAdvancedEdition, requestedEdition } = require('./product-edition');
+const { resolveDomainTag } = require('./review/review-toolkit');
 const { browserBinding } = require('./uat-browser-session');
 const packageInfo = require('../package.json');
 
@@ -50,7 +52,8 @@ const browserContext = z.object({
   pageLabel: text.optional().describe('业务流程页面名，仅用于匹配缓存流程；不是 Ego 页标签。'),
   intent: text.max(500).optional(), url: z.string().url().optional(), node: z.string().optional(), productVersion: z.string().optional()
 });
-const criterion = z.object({ id: text, path: z.string(), equals: z.unknown() });
+const criterion = z.object({ id: text, path: z.string(), equals: z.unknown() })
+  .describe('验收目标示例：{"id":"rows","path":"total","equals":3}。预期值的键用 equals。');
 const webTarget = { selector: text.trim().min(1), timeoutMs: z.number().int().min(1).max(120000).optional() };
 const webBatch = z.object({
   frames: z.array(text.trim().min(1)).max(8).optional().describe('外到内的同源 iframe CSS 路径；顶层省略。'),
@@ -83,7 +86,7 @@ function createMcpServer(service = createService(), toolset = 'execution', menuS
   const instructions = {
     all: yoncode ? 'Browser AI provides YonBuilder queries, durable browser runs and evidence review.' :
       'Browser AI provides YonBuilder queries, ASP workbench operations, durable browser runs and evidence review.',
-    execution: yoncode ? 'Start new work with run_begin (minimal: {goal, url}); read an existing run with run_get. Combine known actions, condition waits and compact final state in one browser_run. For a running round use run_get with its executionId, view:"status" and waitMs:4000 instead of repeated polls. For multi-field PC template checks use product_tools config_sync/snapshot with select once. For supported batch changes use config_sync/preview before apply. For 高级版 (NC Cloud) use domain_tag:"高级版" and follow editionRoute fast paths (offline baselines, targeted snapshots, guarded preview/apply) before raw DOM loops. Use product_tools only for targeted discovery or an efficient native operation. Read exact template/field IDs first; batch mutations, then independently reopen/read saved configuration and verify employee UI. DOM-only changes are not configuration. For 旗舰版/超级版 use domain_tag:"超级版和旗舰版".' :
+    execution: yoncode ? '新任务先 run_begin，已绑定只需 {goal}，默认旗舰版。提供了网址就传原 url；指定高级版用 domain_tag:"高级版"。只跟本次 editionRoute、catalogLookup 和回执，不猜地址和参数。只查入口或查数省略 criteria。执行中用原 executionId 调 run_get(view:"status",waitMs:4000)，不重放。保存后独立回读并验收目标界面。' :
       'Start new work with run_begin; read an existing run with run_get. Use a matched procedure or discover operations using product_tools with the runId. For standalone YonBuilder designer tasks use the MCP designer catalog, not a host Copilot probe.',
     review: 'Review browser run evidence, submit assessments and track improvements.'
   };
@@ -182,19 +185,38 @@ function createMcpServer(service = createService(), toolset = 'execution', menuS
   registerProduct('asp_ui_template_verify_batch', '在原 run 中按 targets 逐字段回读已保存的模板，返回期望值、实际值和验收观察引用。支持 verifiedTargets 和 allSelectedFieldsMatch 条件。', {
     ...idempotent, targets: z.array(batchTarget).nonempty()
   }, args => verifyTemplateBatch(service, args));
-  register('run_begin', '【第一步先选 domain_tag】登记产品版本 domain_tag（旗舰版/超级版填 "超级版和旗舰版"，高级版/NC Cloud/IP 环境填 "高级版"，YonBuilder 填 "YonBuilder"）、requestId（省略时自动生成）、目标 goal、url、可选 profileId 与验收 criteria（默认 []，每项 {id, path, equals}）。最小示例：{"domain_tag":"超级版和旗舰版","goal":"...","url":"https://global.yonyoucloud.com/","criteria":[]}。只查入口用 criteria: []，在 goal 保留“只查入口”；复核已有 run 不要重新登记。', {
+  register('run_begin', '新任务第一步。已绑定的用友环境只需 {"goal":"任务目标"}，默认旗舰版；明确高级版加 domain_tag:"高级版"。有网址传原 url，按站点识别，未提供不要猜。查询和筛选省略 criteria；只查入口在 goal 写明。正式验收才传 criteria，例如 [{"id":"rows","path":"total","equals":3}]，按实际目标填写。复核已有 run 用 run_get。', {
     domain_tag: domainTag,
     ...(employeeRouteSnapshot ? { employeeRoute: text.trim().min(1).optional().describe('ASP 员工入口：按完整菜单名或交易类型查配置快照；不代表当前账号权限，仍需实际菜单回读。') } : {}),
     catalog: z.literal('fields').optional().describe('只读：登记时同时返回完整字段目录。'),
     designQuery: z.string().trim().min(1).optional().describe('只读：登记时同时返回带出处的设计资料。'),
     browserRole: z.enum(['configuration','employee','yonyou']).optional().describe('ASP Thailand UAT: configuration (configured account), employee (gmail1), yonyou (ASP_USER). Reuse or renew the bound account; omit profileId.'),
     requestId: text.optional().describe('省略时新建 run 并返回生成的 requestId。重试原登记须沿用原键。'),
-    goal: text, url: z.string().url(), profileId: profileIdField, context: browserContext.optional(), criteria: z.array(criterion).max(30).default([]), recipeIds: z.array(text).optional(),
+    goal: text, url: z.string().url().optional().describe('指定站点或普通网页填原网址。省略使用当前客户端该版的绑定站点。'),
+    profileId: profileIdField, context: browserContext.optional(), criteria: z.array(criterion).max(30).default([]), recipeIds: z.array(text).optional(),
     ...(yoncode ? { continueFromRunId: text.optional().describe('YonCode only. Continue a previous run in its retained Ego space in the same application.') } : {}),
     improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
   }, async ({ catalog: group, designQuery, employeeRoute, ...args }) => {
     const generated = args.requestId === undefined ? { requestId: 'begin-' + randomUUID() } : {};
     Object.assign(args, generated);
+    if (!args.url) {
+      if (args.continueFromRunId) {
+        const previous = service.run(args.continueFromRunId);
+        args.url = previous.url;
+        args.domain_tag ??= previous.domain_tag;
+      } else {
+        const binding = JSON.parse(clientEnv().BROWSER_AI_CLI_LOGIN_BINDING || '{}');
+        const target = args.domain_tag ?? args.reviewMemory?.domain_tag ?? requestedEdition(args.goal);
+        Object.assign(args, await boundRunTarget(binding, target));
+      }
+    }
+    // Validate the edition before looking up an employee or starting a browser session.
+    if (args.browserRole || employeeRoute) {
+      const label = args.domain_tag ?? args.reviewMemory?.domain_tag;
+      if (isAdvancedEdition(label) || isAdvancedEdition(resolveDomainTag({ domain_tag: label, url: args.url, goal: args.goal }))) {
+        throw Object.assign(new Error('高级版请用自己的工作台或接口目录，省略旗舰版专用参数。'), { code: 'INVALID_ARGUMENT' });
+      }
+    }
     if ((group || designQuery) && (args.criteria.length || (group && designQuery))) {
       throw Object.assign(new Error('Choose one read-only lookup with criteria: [].'), { code: 'INVALID_ARGUMENT' });
     }
@@ -214,7 +236,7 @@ function createMcpServer(service = createService(), toolset = 'execution', menuS
       ? await require('./uat-route').resolveRole(service, request) : undefined;
     const run = service.begin(request, undefined, resolved);
     Object.assign(run, generated);
-    if (!group && !designQuery && clientEnv().BROWSER_AI_CLI_LOGIN_BINDING) {
+    if (!group && !designQuery && !isAdvancedEdition(run.domain_tag) && clientEnv().BROWSER_AI_CLI_LOGIN_BINDING) {
       const binding = JSON.parse(clientEnv().BROWSER_AI_CLI_LOGIN_BINDING);
       if (binding.profiles && new URL(run.url).origin === binding.baseUrl) {
         const account = binding.profiles[run.accountProfileId || run.profileId];
@@ -241,15 +263,15 @@ function createMcpServer(service = createService(), toolset = 'execution', menuS
       runId: run.runId, requestId: 'inspect-employee-entry', purpose: 'observe',
       code: "return { url: await page.url(), title: await page.title() };"
     } } }, ...run };
-    if (group || designQuery) {
+    if ((group || designQuery) && supportsYonbuilder(run.domain_tag)) {
       const edition = run.domain_tag;
-      if (!supportsYonbuilder(edition)) return run;
       const lookupResult = group ? await catalog.read({ runId: run.runId, action: 'fields' }) :
         await catalog.read({ runId: run.runId, action: 'designer', operation: 'yonbuilder_design_knowledge', args: { query: designQuery } });
       return { ...generated, runId: run.runId, edition, lookupResult };
     }
-    const edRoute = editionRoute(run, catalog.yonbuilderActions());
-    const lookup = catalogLookup(run);
+    const actions = catalog.yonbuilderActions();
+    const lookup = catalogLookup(run, actions);
+    const edRoute = editionRoute(run, actions, !!lookup);
     if (!lookup) return { ...run, editionRoute: edRoute };
     return { catalogLookup: lookup, editionRoute: edRoute, ...run, scriptCache: { ...run.scriptCache, productDiscovery: lookup } };
   });
@@ -339,6 +361,9 @@ function createMcpServer(service = createService(), toolset = 'execution', menuS
       args.code = 'return await ui.runSteps(input);';
     }
     if (mdf) {
+      if (isAdvancedEdition(service.run(args.runId).domain_tag)) {
+        throw Object.assign(new Error('此版本不支持 mdf。按本次 editionRoute 使用网页工具。'), { code: 'INVALID_ARGUMENT' });
+      }
       if (['code', 'codeFile', 'script', 'args'].some(k => args[k] !== undefined)) {
         throw Object.assign(new Error('Use mdf alone, without a script or args.'), { code: 'INVALID_ARGUMENT' });
       }

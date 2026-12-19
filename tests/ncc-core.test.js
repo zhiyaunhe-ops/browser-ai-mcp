@@ -500,6 +500,67 @@ test('web batches work on a generic site without a product edition; writes requi
     web: { steps: [{ do: 'waitFor', selector: '#key', value: 'A' }] } })).observationId);
 });
 
+test('Advanced page receipts guide a fresh run through menu, filters and an independent read', async t => {
+  const dataDir = tempDir();
+  const calls = [];
+  const nodeKey = 'EXAMPLE-list';
+  let filter = '';
+  const adapter = {
+    async run({ businessTool, args }) {
+      calls.push(businessTool);
+      const result = { ok: true };
+      if (businessTool === 'ncc_inspect') {
+        result.nodeKey = nodeKey;
+        result.searchFields = [{ key: 'pk_org' }, { key: 'code', textFilter: true, value: filter }];
+        result.total = filter ? 1 : 0;
+      }
+      if (businessTool === 'ncc_query') {
+        assert.equal(args.nodeKey, nodeKey);
+        assert.deepEqual(args.fields, { code: 'TEST' });
+        filter = args.fields.code;
+        result.total = 1;
+      }
+      return { state: 'succeeded', result, spaceId: 77, executionStopped: true };
+    },
+    async finish() { return { state: 'succeeded', executionStopped: true }; },
+    async recover() { return null; }
+  };
+  const service = createService({ dataDir, egoAdapter: adapter, clientContext: { role: 'standalone',
+    env: { BROWSER_AI_CLI_LOGIN_BINDING: JSON.stringify({ file: 'unused.env' }) } } });
+  const client = await withClient(t, service, dataDir);
+  const follow = async ({ tool, arguments: input }) => {
+    const result = await client.callTool({ name: tool, arguments: input });
+    assert.ok(!result.isError, result.structuredContent?.data?.message);
+    return result.structuredContent.data;
+  };
+  const { editionRoute } = await follow({ tool: 'run_begin',
+    arguments: { goal: '在工作台做网页筛选', url: 'https://erp.example.test/nccloud/',
+      criteria: [{ id: 'rows', path: 'total', equals: 1 }] } });
+  const session = await follow(editionRoute.start);
+  session.nextCall.arguments.args.menu = '物料-集团';
+  const menu = await follow(session.nextCall);
+  menu.nextCall.arguments.args.requestId = 'original-view';
+  const page = await follow(menu.nextCall);
+  assert.equal(page.finishExample, undefined);
+  assert.match(page.next, /文本键：code/);
+  page.filterExample.arguments.args.fields = { code: 'TEST' };
+  const query = await follow(page.filterExample);
+  const readback = await follow(query.nextCall);
+  assert.ok(readback.observationId && readback.observationId !== page.observationId);
+  assert.deepEqual(calls, ['ncc_session', 'ncc_open_menu', 'ncc_inspect', 'ncc_query', 'ncc_inspect']);
+  assert.deepEqual(readback.filterReadback, { queryExecutionId: query.executionId,
+    afterQuery: true, samePage: true, filtersMatch: true, totalMatches: true });
+  assert.deepEqual(readback.finishExample.arguments.verification, [{ criterionId: 'rows', observationId: readback.observationId }]);
+  const old = await follow(menu.nextCall);
+  assert.equal(old.filterReadback.afterQuery, false);
+  assert.equal(old.finishExample, undefined);
+  filter = 'OTHER';
+  const changed = await follow(query.nextCall);
+  assert.equal(changed.filterReadback.totalMatches, true);
+  assert.equal(changed.filterReadback.filtersMatch, false);
+  assert.equal(changed.finishExample, undefined);
+});
+
 test('MCP isolates editions, requires confirmed edition, enforces read allowlist and runs 高级版 fast paths inline', async t => {
   const executed = [];
   const adapter = {
@@ -552,6 +613,10 @@ test('MCP isolates editions, requires confirmed edition, enforces read allowlist
     criteria: []
   });
   assert.equal(cloudCnRun.domain_tag, '超级版和旗舰版');
+  const lookalike = await call('run_begin', { goal: '查看普通网页', url: 'https://c1.yonyoucloud.com.example.test/' });
+  assert.deepEqual(lookalike.editionRoute.productToolActions, []);
+  const unboundDefault = await call('run_begin', { goal: '未绑定站点不猜网址' });
+  assert.equal(unboundDefault.code, 'BROWSER_BINDING_INVALID');
 
   // 3. Unrecognized untagged run MUST NOT unlock flagship config/write tools
   const untaggedRun = await call('run_begin', {
@@ -587,6 +652,13 @@ test('MCP isolates editions, requires confirmed edition, enforces read allowlist
     url: 'https://erp.example.test/yonbip/resources/workbench/public/common/main/index.html' });
   assert.equal(portal.domain_tag, '高级版');
   assert.equal(portal.catalogLookup.arguments.action, 'ncc_openapi');
+  assert.equal(portal.editionRoute.start, undefined);
+  const mixed = await call('run_begin', { goal: '打开工作台', browserRole: 'configuration',
+    url: 'https://global.yonyoucloud.com/nccloud/' });
+  assert.equal(mixed.code, 'INVALID_ARGUMENT');
+  const wrongMdf = await call('browser_run', { purpose: 'observe', runId: portal.runId, mdf: { headerLabels: ['单号'] } });
+  assert.equal(wrongMdf.code, 'INVALID_ARGUMENT');
+  assert.equal(executed.length, 0);
   const apiList = await call('product_tools', { runId: portal.runId, action: 'ncc_openapi' });
   assert.ok(apiList.operations.some(item => item.operation === 'ncc_api_bills'));
   const writer = apiList.operations.find(item => item.operation === 'ncc_api_execute');

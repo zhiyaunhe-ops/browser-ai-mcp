@@ -12,6 +12,8 @@ const { Store } = require('./storage');
 const { Memory, matchesScope } = require('./memory');
 const { EgoAdapter, normalizeProfileId, saveRoundResult } = require('./ego');
 const { supportsYonbuilder } = require('./yonbuilder-specialties');
+const { isAdvancedEdition } = require('./product-edition');
+const { apiOnly } = require('./advanced-catalog');
 const { routeIntent } = require('./business-routing');
 const { ScriptCache, nodeFromUrl, SAME_ORIGIN_PAGE_PREPARATION } = require('./script-cache');
 const { MEMO_SHORT } = require('./memo');
@@ -316,7 +318,7 @@ class BrowserService {
   prepareScripts(run, args = {}, { resume = false } = {}) {
     const context = this.scriptContext(run, args);
     const started = performance.now();
-    const matches = this.scriptCache.match({ goal: context.intent || run.goal, edition: run.domain_tag, ...context });
+    const matches = run.apiOnly ? [] : this.scriptCache.match({ goal: context.intent || run.goal, edition: run.domain_tag, ...context });
     const matchMs = Math.round(performance.now() - started);
     const scope = fingerprint({ ownerId: this.ownerId, goal: run.goal, edition: run.domain_tag, context,
       packages: matches.map(({ id, version, digest }) => ({ id, version, digest })) });
@@ -332,7 +334,7 @@ class BrowserService {
     const briefingId = matches.length ? this.id() : null;
     const view = { status: matches.length ? 'matched' : 'miss', context,
       ...(!matches.length && supportsYonbuilder(run.domain_tag) ? routeIntent(context.intent || run.goal, this.yoncodeCleanup) : {}),
-      ...(!matches.length ? { availableProcedures: this.scriptCache.forEdition(run.domain_tag).map(({ id, name }) => ({ id, name })) } : {}),
+      ...(!matches.length ? { availableProcedures: run.apiOnly ? [] : this.scriptCache.forEdition(run.domain_tag).map(({ id, name }) => ({ id, name })) } : {}),
       ...(!matches.length && supportsYonbuilder(run.domain_tag) ? {
         productDiscovery: { tool: 'product_tools', arguments: { runId: run.runId } }
       } : {}),
@@ -342,7 +344,8 @@ class BrowserService {
         briefingId,
         invoke: { tool: 'browser_run', purpose: match.purpose === 'observe' ? 'observe' : 'execute',
           script: { id: match.id, version: match.version, briefingId } } })),
-      policy: '先读匹配脚本说明，再决定动作和参考普通经验；memo:false 不跳过说明。未命中可使用普通 code。' };
+      policy: run.apiOnly ? '本次只用 OpenAPI，不打开网页。' :
+        '先读匹配脚本说明，再决定动作和参考普通经验；memo:false 不跳过说明。未命中可使用普通 code。' };
     this.scriptBriefings.set(run.runId, { scope, briefingId, view, resumePending: !!forceResume });
     this.record(run, null, 'incident', { type: 'script-cache', phase: 'match', context, matchMs,
       reason: forceResume ? 'resume_after_user_action' : previous ? 'context_or_package_changed' : 'new_or_restored_session',
@@ -493,6 +496,7 @@ class BrowserService {
         ...(route ? { accountProfileId: route.accountProfileId, browserRole: route.browserRole,
           roleCheckedAt: route.roleCheckedAt, discoveryRunId: route.discoveryRunId } : {}),
         ...edition(domainTag),
+        ...(isAdvancedEdition(domainTag) && apiOnly(args.goal) ? { apiOnly: true } : {}),
         ...(reviewMemory ? { reviewMemory } : {}),
         ...bindImprovement(this, args, domainTag),
         ...(args.sessionSource ? { sessionSource: args.sessionSource } : {}),
@@ -625,6 +629,9 @@ class BrowserService {
         args.purpose !== (write ? 'execute' : 'observe') ||
         args.script || args.code !== undefined || args.codeFile !== undefined)) {
       throw problem('INVALID_ARGUMENT', 'A native operation must match its declared purpose and cannot include browser code');
+    }
+    if (!native && this.run(args.runId).apiOnly) {
+      throw problem('INVALID_ARGUMENT', '此任务限定 OpenAPI，不打开网页。', { executionStarted: false });
     }
     args = resolveCodeFile(args);
     await this.refresh(args.runId);

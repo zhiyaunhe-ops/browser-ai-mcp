@@ -2,7 +2,8 @@
 {
   "id": "approval-history-nodes",
   "name": "审批历史节点轨迹",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "editions": ["超级版和旗舰版"],
   "description": "按业务单据 businessKey 读取审批历史节点名称，保留顺序和重复项。",
   "productVersion": "YonBIP RBSM",
   "node": "审批历史",

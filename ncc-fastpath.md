@@ -2,7 +2,9 @@
 
 查单据或修改业务数据，优先用 `ncc_openapi`。目录按领域、模块、业务对象、动作逐层展开。查询和写入分别绑定应用，不占用浏览器页面。核对页面和模板、操作配置，走工作台。两种入口共用 run、请求去重和独立回读；不连接业务数据库。
 
-## 第一步：在 `run_begin` 锁定 `domain_tag: "高级版"`
+## 选高级版站点
+
+已绑定高级版的客户端传 `{goal:"查一月应付单",domain_tag:"高级版"}` 即可。未指定站点和版本时默认旗舰版。用户给定网址时传原地址；若自动识别为高级版，以下调用可省略版本。换版本另建 run。
 
 ```js
 const run = await run_begin({
@@ -72,6 +74,8 @@ const sent = await api("ncc_api_execute", { apiId, requestId, data });
 
 ## 直接查业务数据（`ncc_openapi`）
 
+只走接口时，在高级版 `goal` 中写清对象和约束，例如「查应付单返回行数，不打开网页」。回执标明 `apiOnly:true` 时，当前 run 只开放 `ncc_openapi`，不匹配网页脚本，也不能启动浏览器。查询回执的 `edition` 是产品版本，`result.code` 是实际接口编码，`result.count` 是本次响应行数。需要另做网页验收时新建 run。
+
 ```js
 const bills = await product_tools({ runId, operation: "ncc_api_bills", args: {
   kind: "ap", organization: "FIN01", from: "2026-01-01", through: "2026-01-31",
@@ -101,9 +105,11 @@ const bills = await product_tools({ runId, operation: "ncc_api_bills", args: {
 门户 `/yonbip/` 可能套有 `#forwardFrame`，工作台也可能保留其他页签的隐藏 `#mainiframe`。按回读的 `frames` 定位，不用固定的 iframe 序号。
 
 1. 已绑定 UAT 的站点，用 `ncc_session` 和唯一 `requestId` 进入。由宿主的 `BROWSER_AI_CLI_LOGIN_BINDING.file` 解析 `ASP_BIP_UAT_URL`、`ASP_BIP_TENANT`、`ASP_BIP_UAT_USER`、`ASP_BIP_UAT_PASSWORD`。出现验证、身份不符或登录结果不明时停止提交；只核对状态用 `ncc_session_check`。
-2. `ncc_open_menu` 传 `{menu:"供应商-集团",requestId:"menu-1"}`。用 `ncc_inspect` 读取当前 `nodeKey`、`activeTab`、`searchFields` 和表格。
-3. `ncc_query` 传 `{nodeKey,fields:{code:"A01"},requestId:"filter-1"}`。使用实际文本筛选键，空串清空。另调 `ncc_inspect` 验证筛选和结果，`visibleRows` 是可见行数，不是总数。
+2. 按回执的 `nextCall` 打开菜单。`ncc_open_menu` 传 `{menu:"供应商-集团",requestId:"menu-1"}`。用 `ncc_inspect` 读取当前 `nodeKey`、`activeTab` 和 `searchFields`，从 `textFilter:true` 的条件取 `key`。
+3. 按 `filterExample` 填本次键和值，例如 `ncc_query` 传 `{nodeKey,fields:{code:"A01"},requestId:"filter-1"}`。空串清空对应条件。另调 `ncc_inspect`，核对 `searchFields`、`total` 和 `tables[].sampleRows`，引用此次回读的 `executionId`。`visibleRows` 只表示当前可见行数。
 4. 从模板设置菜单进入后，`ncc_template_list` 传 `{nodeKey,application:"客户-集团",requestId:"tree-1"}`。再传选定的 `pagecode` 和新请求键核对模板。集团默认不等于某用户实际命中的模板。
+
+紧接筛选的回读会返回 `filterReadback`。核对是否仍为同页、筛选字段和总数是否一致；真实命中行仍以 `tables[].sampleRows` 为准。已登记正式验收条件且本轮全部匹配时，`finishExample` 给出可用的观察引用。先核对完整业务要求再交接。
 
 ### 在网页核对汇兑损益
 

@@ -883,14 +883,14 @@ export async function inspectPage(page, input = {}) {
 
     const searchFields = [];
     const seenSearch = new Set();
-    const pushSearch = (label, value, key) => {
+    const pushSearch = (label, value, key, textFilter) => {
       const l = clean(label).slice(0, 40);
       const v = clean(value).slice(0, 80);
       if (!l && !v) return;
       const k = [key, l, v].join('|');
       if (seenSearch.has(k) || searchFields.length >= 25) return;
       seenSearch.add(k);
-      searchFields.push({ ...(key ? { key } : {}), label: l, value: v });
+      searchFields.push({ ...(key ? { key } : {}), label: l, value: v, ...(textFilter ? { textFilter } : {}) });
     };
     const searchRoot = doc.querySelector('.nc-bill-search-area, .search-area, .NCC-search-area, .lightapp-component-search') || doc;
     for (const item of searchRoot.querySelectorAll('.search-item-wrap, .u-form-item, .form-item, .search-item, .refer-wrapper, .nc-search-item')) {
@@ -904,7 +904,10 @@ export async function inspectPage(page, input = {}) {
       const tags = [...item.querySelectorAll('.u-tag, .refer-selected-item, .u-select-selection-selected-value, .refer-input, .refer .refer-name')]
         .filter(visible).map(el => clean(el.innerText)).filter(Boolean);
       const val = inputEl?.value || tags.join(', ') || '';
-      pushSearch(label, val, key);
+      const textFilter = !!key && item.matches('.search-item-wrap') &&
+        ['input', 'residtxt'].includes(item.getAttribute('itemtype')) &&
+        inputEl?.matches('input[type=text]') && visible(inputEl) && !inputEl.disabled && !inputEl.readOnly;
+      pushSearch(label, val, key, textFilter);
     }
 
     const bodyText = clean(doc.body?.innerText || '');

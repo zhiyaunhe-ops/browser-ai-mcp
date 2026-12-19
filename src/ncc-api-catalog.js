@@ -118,7 +118,7 @@ function browse(catalog, { path = [], keyword, kind, code, availableOnly, offset
   if (level === 'operation') {
     return { ...summary, ...page(matches, offset, limit, brief),
       ...(path.length === 3 ? liveQueries(catalog, 'getApisById', inPath.map(api => api.objectId)) : {}),
-      next: '传 apiId 给 ncc_api_describe，查看参数、授权和同一对象的查询。' };
+      next: '传 apiId 给 ncc_api_describe，查看参数、授权和同一对象的查询。只查必填字段或主键加 requiredOnly:true。' };
   }
   const groups = new Map();
   for (const api of matches) {

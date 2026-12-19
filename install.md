@@ -76,6 +76,15 @@ console.log(JSON.stringify({ mcpServers: { 'browser-ai': server } }, null, 2))
 
 保存后，重启客户端管理的 MCP 服务，让客户端持有 Node 进程。使用默认数据目录即可，通常无需另外配置启动目录。
 
+### 核对用友版本分流
+
+一次连接可同时处理两版任务，每个 run 只用自己的目录和脚本。已配置 `BROWSER_AI_CLI_LOGIN_BINDING` 时，用下面两条只读登记核对站点，不会打开浏览器：
+
+- `run_begin({goal:"只查字段读取入口"})` 默认取 `baseUrl`，回执为 `超级版和旗舰版`，字段目录分组是 `fields`。
+- `run_begin({goal:"只查应付单接口定义",domain_tag:"高级版"})` 从绑定的 `file` 取 `ASP_BIP_UAT_URL`，接口目录分组是 `ncc_openapi`。
+
+未配置站点时传实际 `url`。指定的 URL 优先于默认地址；非用友网页可直接使用 `browser_run.web`。
+
 默认的 `browser-ai` 提供通用执行、发现与验收工具。确定产品版本后，`product_tools` 按当前 run 和业务动作返回可用操作及参数，客户端可在同一入口调用。完整工作台集成使用 `--tools all`。评审会话单独启用同一入口的 `--tools review`，服务名使用 `browser-ai-review`，数据目录与执行端一致。操作见[已交接运行的评审指南](skills/mcp-evaluation/references/browser-ai-review.md)。
 
 ## YonCode 的执行空间

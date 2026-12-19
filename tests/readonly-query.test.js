@@ -50,7 +50,7 @@ test('replays independent observations, rejects missing and wrong values, and ke
 
 test('installed pack matches its business query and binds its read-only source', () => {
   const cache = new ScriptCache({proceduresDir});
-  const goals = goal => cache.match({ goal }).filter(p => p.id === 'bill-detail-header-amount');
+  const goals = goal => cache.match({ goal, edition: '旗舰版' }).filter(p => p.id === 'bill-detail-header-amount');
   const [match] = goals('核对报销单表头总金额');
   assert.equal(match.purpose,'observe');
   assert.equal(match.pagePreparation,'same-origin');

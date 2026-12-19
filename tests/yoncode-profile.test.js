@@ -12,9 +12,12 @@ test('the YonCode stdio entry discovers operations without duplicating their sig
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yoncode-profile-'));
   const client = new Client({ name: 'profile-test', version: '1' });
   try {
+    const file = path.join(directory, 'sites.env');
+    await fs.writeFile(file, 'ASP_BIP_UAT_URL=https://erp.example.test/\n');
     await client.connect(new StdioClientTransport({
       command: process.execPath, args: [require.resolve('../src/mcp'), '--tools', 'execution', '--yoncode', '--data-dir', directory],
-      env: { ...process.env, BROWSER_AI_PROCEDURES_DIR: directory }, stderr: 'pipe'
+      env: { ...process.env, BROWSER_AI_PROCEDURES_DIR: directory,
+        BROWSER_AI_CLI_LOGIN_BINDING: JSON.stringify({ file, baseUrl: 'https://global.yonyoucloud.com' }) }, stderr: 'pipe'
     }));
     const { tools } = await client.listTools();
     const names = tools.map(tool => tool.name);
@@ -24,6 +27,57 @@ test('the YonCode stdio entry discovers operations without duplicating their sig
       assert(!result.isError, result.structuredContent.data.message);
       return result.structuredContent.data;
     };
+    const defaultRun = await call('run_begin', { goal: '只查字段修改入口' });
+    assert.equal(defaultRun.domain_tag, '超级版和旗舰版');
+    assert.equal(defaultRun.url, 'https://global.yonyoucloud.com/');
+    assert.equal(defaultRun.catalogLookup.arguments.action, 'fields');
+    assert.doesNotMatch(JSON.stringify(defaultRun), /ncc_|premium-readbacks/);
+    const other = await call('run_begin', { goal: '只查应付单修改接口定义', domain_tag: 'NC Cloud' });
+    assert.equal(other.domain_tag, '高级版');
+    assert.equal(other.url, 'https://erp.example.test/');
+    assert.equal(other.catalogLookup.arguments.action, 'ncc_openapi');
+    assert.doesNotMatch(JSON.stringify(other), /yonbuilder_|config_sync|config_ide|employeeRoute|sites\.env/);
+    const inlineMismatch = await call('run_begin', { goal: '只查工具入口', url: 'https://erp.example.test/nccloud/',
+      catalog: 'fields' });
+    assert.equal(inlineMismatch.lookupResult, undefined);
+    assert.ok(inlineMismatch.editionRoute.productToolActions.every(action => action.startsWith('ncc_')));
+    const [advanced, fields, wrong] = await Promise.all([
+      call('product_tools', { runId: other.runId, specialist: 'workflow' }),
+      call('product_tools', defaultRun.catalogLookup.arguments),
+      call('product_tools', { runId: other.runId, action: 'fields' })
+    ]);
+    assert.ok(advanced.actions.every(action => action.startsWith('ncc_')));
+    assert.doesNotMatch(JSON.stringify(advanced), /yonbuilder_|config_sync/);
+    assert.deepEqual(wrong.operations, []);
+    assert.equal(fields.operations[0].operation, 'yonbuilder_field_get');
+    const natural = await call('run_begin', { goal: '请在高级版 UAT 查应收单返回行数，不打开网页' });
+    assert.equal(natural.domain_tag, '高级版');
+    assert.equal(natural.editionRoute.action, 'ncc_openapi');
+    assert.equal(natural.editionRoute.start, undefined);
+    assert.equal(natural.editionRoute.example.arguments.operation, 'ncc_api_bills');
+    assert.equal(natural.editionRoute.example.arguments.args.kind, 'ar');
+    assert.equal(natural.editionRoute.example.arguments.args.limit, 0);
+    assert.deepEqual(natural.editionRoute.productToolActions, ['ncc_openapi']);
+    assert.deepEqual(natural.scriptCache.availableProcedures, []);
+    const apiRun = { runId: natural.runId };
+    assert.deepEqual((await call('product_tools', apiRun)).actions, ['ncc_openapi']);
+    assert.deepEqual((await call('product_tools', { ...apiRun, action: 'ncc_core' })).operations, []);
+    for (const [name, input] of [
+      ['product_tools', { operation: 'ncc_session_check', args: {} }],
+      ['browser_run', { purpose: 'observe', code: 'return true;' }]
+    ]) {
+      const blocked = await client.callTool({ name, arguments: { ...apiRun, ...input } });
+      assert.equal(blocked.structuredContent.data.code, 'INVALID_ARGUMENT');
+    }
+    assert.equal((await call('run_get', { ...apiRun, view: 'status' })).executionCount, 0);
+    const misplaced = await client.callTool({ name: 'product_tools', arguments: {
+      runId: natural.runId, operation: 'ncc_api_find', keyword: '应收单' } });
+    assert.ok(misplaced.isError);
+    assert.match(misplaced.content[0].text, /args/);
+    const negative = await call('run_begin', { goal: '不使用高级版，查字段读取入口' });
+    assert.equal(negative.domain_tag, defaultRun.domain_tag);
+    const next = await call('run_begin', { goal: '只查入口' });
+    assert.equal(next.domain_tag, defaultRun.domain_tag);
     const begin = { requestId: 'catalog', goal: '只查字段修改入口', url: 'https://example.test', domain_tag: '超级版和旗舰版', criteria: [] };
     const first = await call('run_begin', begin);
     assert.equal(first.lookupResult, undefined);

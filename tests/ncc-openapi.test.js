@@ -69,6 +69,7 @@ test('a signed business read has durable observations, no browser or raw unselec
   const args = { requestId: 'read-1', organization: 'A', kind: 'ap', from: '2026-01-01',
     through: '2026-01-31', select: ['billno'], limit: 1 };
   const receipt = await call('bills', args);
+  assert.equal(receipt.edition, '高级版');
   assert.ok(receipt.observationId);
   assert.deepEqual(receipt.result.rows, [{ billno: 'A' }]);
   assert.equal(receipt.result.nextOffset, 1);
