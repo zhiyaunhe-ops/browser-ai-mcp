@@ -23,7 +23,8 @@ const advancedGroups = {
   ncc_core: ['ncc_session', 'ncc_session_check', 'ncc_open_menu', 'ncc_query', 'ncc_inspect', 'ncc_search_node', 'ncc_open', 'ncc_ajax', 'ncc_fx_query', 'ncc_fx_read'],
   ncc_opening: ['ncc_gl_opening_totals', 'ncc_fa_cards_summary', 'ncc_arap_opening_summary'],
   ncc_master: ['ncc_master_query'],
-  ncc_openapi: ['ncc_api_find', 'ncc_api_query', 'ncc_api_bills', 'ncc_api_partners']
+  ncc_openapi: ['ncc_api_catalog', 'ncc_api_describe', 'ncc_api_query', 'ncc_api_execute',
+    'ncc_api_find', 'ncc_api_bills', 'ncc_api_partners']
 };
 
 const MISSING_EDITION = '当前 run 未确定产品版本。若已知版本，用新的 requestId 调用 run_begin，将产品类别传入顶层 domain_tag，再用新的 runId 查询。';
@@ -45,7 +46,7 @@ function editionRoute(run, yonbuilderActions = Object.keys(defaultGroups)) {
       productToolActions: Object.keys(advancedGroups),
       operations: { ...advancedGroups },
       guide: 'ncc-fastpath.md',
-      next: '业务数据优先用 product_tools(action:"ncc_openapi")：应收应付 ncc_api_bills，客商 ncc_api_partners，其他用 ncc_api_find → ncc_api_query，不启动浏览器。模板与配置用 ncc_config。网页用 ncc_core：已绑定 UAT 用 ncc_session 进入，ncc_open_menu → ncc_inspect → ncc_query → ncc_inspect；其他控件用 browser_run.web。期初及网页档案核对用 ncc_opening、ncc_master。'
+      next: '业务数据优先用 product_tools(action:"ncc_openapi")。ncc_api_catalog 按领域、模块、对象查动作，ncc_api_describe 看参数。查询用 ncc_api_query，新增、修改等用 ncc_api_execute 后查询回读。应收应付和客商可直接查 ncc_api_bills、ncc_api_partners。模板与配置用 ncc_config。网页用 ncc_core：已绑定 UAT 用 ncc_session 进入，ncc_open_menu → ncc_inspect → ncc_query → ncc_inspect；其他控件用 browser_run.web。期初及网页档案核对用 ncc_opening、ncc_master。'
     };
   }
   if (supportsYonbuilder(edition)) {
@@ -60,11 +61,11 @@ function editionRoute(run, yonbuilderActions = Object.keys(defaultGroups)) {
 
 function advancedAction(intent) {
   if (/登录|会话|网页|菜单|工作台|列表查询|读页/.test(intent)) return 'ncc_core';
+  if (/Open\s*API|业务接口|接口目录/i.test(intent)) return 'ncc_openapi';
   if (/配置|模板|辅助核算|系统参数|基线|快照|预演|差异|自定义项/.test(intent)) return 'ncc_config';
-  if (/Open\s*API/i.test(intent)) return 'ncc_openapi';
   if (/期初/.test(intent)) return 'ncc_opening';
   if (/汇兑损益/.test(intent)) return 'ncc_core';
-  if (/业务数据|应付|应收|付款单|收款单|总账|固定资产|基础数据|档案|客商|客户|供应商|银行账户|部门|人员|科目|收支项目|成本中心/.test(intent)) return 'ncc_openapi';
+  if (/业务数据|单据|凭证|订单|入库|出库|应付|应收|付款单|收款单|总账|固定资产|基础数据|档案|客商|客户|供应商|银行账户|部门|人员|科目|收支项目|成本中心|计量单位/.test(intent)) return 'ncc_openapi';
   return 'ncc_core';
 }
 
@@ -158,7 +159,7 @@ function productCatalog(register, service, toolset) {
         lookupResult = { example,
           ...(resolvedAction === 'config_sync' ? { guidance: 'snapshot reads template fields. Preview exact changes before apply. Use a unique requestId per batch. Never replay an uncertain write. UDFs use the profile-bound designer.' } : {}),
           ...(resolvedAction === 'designer' ? { scope: '离线 operation 契约', pageActions: '未观察页面。此目录没有页面已注册的 ai.* 名称及参数；仅已打开且获授权的页面才能枚举。' } : {}),
-          ...(resolvedAction === 'ncc_openapi' ? { guidance: '只查本站独立授权的业务数据，不涉及配置。单据用 ncc_api_bills，客户/供应商用 ncc_api_partners。其他先 ncc_api_find 查授权编码和参数，再 ncc_api_query。limit:0 看结构，select 仅取所需字段。count 为本次响应行数；按真实分页核对总数。未授权或被拒绝时不切换身份。' } : {}),
+          ...(resolvedAction === 'ncc_openapi' ? { guidance: '先 ncc_api_catalog 逐层传 path，或按 keyword、kind 直达动作；用 ncc_api_describe 按 apiId 看授权和参数。只读查询也可 ncc_api_find → ncc_api_query；应收应付和客商直接用 ncc_api_bills、ncc_api_partners。新增、修改等用 ncc_api_execute，另查原记录验收。结果不明先查原执行，不重放。拒绝时不换身份。' } : {}),
           ...(resolvedAction === 'ncc_config' ? { guidance: '模板设置页用 ncc_template_list 按应用查页面和模板级次。实时字段用 ncc_config_snapshot（传 select 只回目标项）；批量写入先 ncc_config_preview 再 ncc_config_apply（带 confirmHost、一次性 requestId 账本与独立回读）；用 ncc_baseline_diff 核验范围。' } : {}),
           ...(resolvedAction === 'ncc_core' ? { guidance: '绑定 UAT 用 ncc_session，结果不明只查 ncc_session_check；ncc_open_menu 按全名点击，ncc_query 执行文本筛选，均需 requestId。ncc_inspect 独立回读活动页签、条件、列和弹窗。汇兑损益用 ncc_fx_query → ncc_fx_read。检索和直达用 ncc_search_node / ncc_open；ncc_ajax 仅白名单查询允许 mode:"read"。' } : {}),
           ...(resolvedAction === 'ncc_opening' ? { guidance: '高级版期初零选择器回读：总账期初走 getInit.do，固资卡片走 querylist.do，AR/AP/期初付款单/期初收款单自动打开节点并支持分体表格与 React Fiber 直读。缺少金额或总条数时严格报错，不静默补 0 或误判 complete。' } : {}),

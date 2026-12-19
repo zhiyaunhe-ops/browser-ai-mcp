@@ -2,6 +2,7 @@
 
 const { acceptanceProgress, valueAt, fresh, matchesValue } = require('./acceptance-progress');
 const crypto = require('node:crypto');
+const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { isDeepStrictEqual } = require('node:util');
@@ -127,6 +128,7 @@ function executionReference({ executionId, state, executionStopped, startedAt, f
   return { executionId, state, executionStopped, startedAt, finishedAt };
 }
 const inProgress = execution => ['queued', 'running'].includes(execution.state);
+const nativeRound = execution => execution.nativeRead || execution.nativeWrite;
 
 // Recovery is an instruction for the next observation, never an automatic replay.
 function recoveryFor(error) {
@@ -224,7 +226,8 @@ class BrowserService {
   }
   async canSnapshotExecution(execution) {
     if (this.pending.has(execution.executionId)) return false;
-    if (execution.state === 'queued' || execution.nativeRead) {
+    if (execution.state === 'queued' || nativeRound(execution)) {
+      if (execution.providerPid && hostAlive(execution.providerPid)) return false;
       if (!Number.isSafeInteger(execution.ownerPid) || execution.ownerPid < 1) return false;
       try { process.kill(execution.ownerPid, 0); }
       catch (error) { return error.code === 'ESRCH'; }
@@ -541,7 +544,7 @@ class BrowserService {
       if (!execution.ownerPid || hostAlive(execution.ownerPid)) continue;
       const run = this.run(execution.runId);
       if (run.sequence !== execution.sequence || run.feedback) continue;
-      if (execution.state === 'queued' || execution.nativeRead) {
+      if (execution.state === 'queued' || nativeRound(execution)) {
         this.failUnclaimed(execution);
         continue;
       }
@@ -551,6 +554,19 @@ class BrowserService {
   }
 
   failUnclaimed(execution) {
+    if (execution.nativeWrite && execution.state !== 'queued') {
+      // A provider can outlive the client. Never redispatch it or convert an
+      // interrupted write into a definite rejection.
+      if (execution.executionStopped || execution.providerPid && hostAlive(execution.providerPid)) return;
+      let saved;
+      try { saved = JSON.parse(fs.readFileSync(path.join(execution.directory, 'result.json'), 'utf8')); }
+      catch { /* No complete receipt. Reconcile using a fresh business read. */ }
+      if (saved?.runId === execution.runId && saved.executionId === execution.executionId && saved.executionStopped) {
+        return this.complete(execution.executionId, saved);
+      }
+      return this.complete(execution.executionId, { state: 'outcome_unknown', executionStopped: true,
+        error: { code: 'WRITE_INTERRUPTED', message: 'Read back the original record before continuing. Do not repeat the write.' } });
+    }
     if (execution.nativeRead && execution.state !== 'queued') {
       return this.complete(execution.executionId, { state: 'failed', executionStopped: true,
         error: { code: 'READ_INTERRUPTED', message: 'The read owner exited without a result. Start a fresh query.' } });
@@ -563,7 +579,7 @@ class BrowserService {
     const executions = this.executions(runId);
     for (const execution of executions) {
       if (!['queued', 'running', 'outcome_unknown'].includes(execution.state) || this.pending.has(execution.executionId)) continue;
-      if (execution.state === 'queued' || execution.nativeRead) {
+      if (execution.state === 'queued' || nativeRound(execution)) {
         if (!execution.ownerPid || !hostAlive(execution.ownerPid)) this.failUnclaimed(execution);
         continue;
       }
@@ -601,12 +617,14 @@ class BrowserService {
     return Math.max(0, free);
   }
 
-  async browserRun(args, { lastWriteSequence, waitMs = this.waitMs, read } = {}) {
-    // A host-owned query shares the same request, sequence and observation
-    // lifecycle, but has no Page or recoverable browser invocation.
-    if (read && (typeof read !== 'function' || !args.businessTool || args.purpose !== 'observe' ||
+  async browserRun(args, { lastWriteSequence, waitMs = this.waitMs, read, write, body } = {}) {
+    // Only trusted host operations can supply a callback. They share the
+    // run's sequencing and readback rules without acquiring an Ego page.
+    const native = read || write;
+    if (native && (typeof native !== 'function' || read && write || !args.businessTool ||
+        args.purpose !== (write ? 'execute' : 'observe') ||
         args.script || args.code !== undefined || args.codeFile !== undefined)) {
-      throw problem('INVALID_ARGUMENT', 'A native read must be a named observation without browser code');
+      throw problem('INVALID_ARGUMENT', 'A native operation must match its declared purpose and cannot include browser code');
     }
     args = resolveCodeFile(args);
     await this.refresh(args.runId);
@@ -618,7 +636,11 @@ class BrowserService {
       // A named workbench read keeps its request identity across implementation revisions.
       const identity = args.businessTool ? { requestId: args.requestId, businessTool: args.businessTool,
         pageLabel: args.pageLabel, args: args.args, ...edition(args.domain_tag) } : args;
-      const request = this.request('browser_run', args.runId, identity);
+      // Compare the submitted body on retries, but keep it out of the
+      // persisted execution and its artifacts. Write keys span site runs.
+      const request = write
+        ? this.request('native_write', new URL(run.url).origin, { ...identity, runId: run.runId, body, resolutions: args.resolutions })
+        : this.request('browser_run', args.runId, identity);
       if (request.previous) return this.store.get('execution', request.previous.executionId);
       if (run.feedback && run.feedback.outcome !== 'unknown' ||
           !['active', 'needs_verification', 'awaiting_user'].includes(run.state) ||
@@ -655,7 +677,7 @@ class BrowserService {
           }
         }
       }
-      if (!read && (typeof code !== 'string' || !code.trim())) throw problem('INVALID_ARGUMENT',
+      if (!native && (typeof code !== 'string' || !code.trim())) throw problem('INVALID_ARGUMENT',
         'Provide code (inline JavaScript), codeFile (an absolute UTF-8 file on the MCP host), or script from the current briefing.',
         { executionStarted: false });
       if (!['execute', 'observe'].includes(args.purpose)) throw problem('INVALID_ARGUMENT', 'purpose must be execute or observe');
@@ -695,14 +717,14 @@ class BrowserService {
       }
       // Reject definite SDK/context mistakes before dispatch or write sequencing.
       // Request deduplication above still returns an existing invocation unchanged.
-      const programCheck = read ? { warnings: [] } : assertProgram(code);
-      const pageAllowance = read ? undefined : this.pageAllowance(run);
+      const programCheck = native ? { warnings: [] } : assertProgram(code);
+      const pageAllowance = native ? undefined : this.pageAllowance(run);
       const executionId = this.id();
       if (run.feedback) run.feedback.sequence ??= run.sequence;
       const pageRules = args.memo === false ? [] : this.memory.pageRules(new URL(run.url), run.domain_tag);
-      if (!read) run.spaceOwnerId = this.ownerId;
+      if (!native) run.spaceOwnerId = this.ownerId;
       delete run.returnedQuery;
-      if (!read && this.yoncodeCleanup) this.yoncodeRuns.add(run.runId);
+      if (!native && this.yoncodeCleanup) this.yoncodeRuns.add(run.runId);
       const requestedProfileId = normalizeProfileId(args.profileId);
       if (requestedProfileId) {
         if (run.spaceId != null && run.profileId !== requestedProfileId) {
@@ -714,7 +736,7 @@ class BrowserService {
         if (run.spaceId == null) run.profileId = requestedProfileId;
       }
       // Reserve before dispatch so parallel rounds cannot both spend the last page.
-      if (!read) run.reservedPages = Math.max(pageAllowance, run.agentPages ?? 0);
+      if (!native) run.reservedPages = Math.max(pageAllowance, run.agentPages ?? 0);
       const execution = { executionId, runId: run.runId, requestId: args.requestId, state: 'queued', pageAllowance,
         protectPages: unknown.length > 0 || run.state === 'needs_verification' || run.state === 'awaiting_user',
         ...(args.mdfLookup ? { mdfLookup: true } : {}),
@@ -731,6 +753,7 @@ class BrowserService {
         pageMemoRead: pageRules.some(rule => rule.match?.dialogTitle) ? 'dialog' : pageRules.length ? 'url' : null,
         programWarnings: programCheck.warnings,
         ...(read ? { nativeRead: true } : {}),
+        ...(write ? { nativeWrite: true } : {}),
         directory: path.join(this.store.directory, 'executions', executionId),
         ownerId: this.ownerId, ownerPid: process.pid, startedAt: this.now(), executionStopped: false };
       if (args.purpose === 'execute') run.lastWriteSequence = execution.sequence;
@@ -764,8 +787,8 @@ class BrowserService {
     }
     if (execution.executionStarted === false) return execution;
     if (execution.state === 'queued' && execution.ownerId === this.ownerId && !this.pending.has(execution.executionId)) {
-      if (!execution.nativeRead) this.pageRuns.set(execution.name, execution.runId);
-      this.launchExecution(execution, read);
+      if (!nativeRound(execution)) this.pageRuns.set(execution.name, execution.runId);
+      this.launchExecution(execution, native);
     }
     await this.wait(this.pending.get(execution.executionId), waitMs);
     const run = this.run(args.runId);
@@ -790,7 +813,7 @@ class BrowserService {
     return { queryReceipt: receipt, ...response };
   }
 
-  launchExecution(execution, read) {
+  launchExecution(execution, native) {
     const claimed = this.store.transaction(() => {
       const current = this.store.get('execution', execution.executionId);
       if (current.state !== 'queued' || current.ownerId !== this.ownerId) return false;
@@ -808,16 +831,28 @@ class BrowserService {
         this.complete(execution.executionId, value, Math.round(performance.now() - started));
         if (this.disconnected && this.yoncodeCleanup) this.deferUnhandedSpace(execution.runId);
       };
-      if (execution.nativeRead) {
-        try { result = { state: 'succeeded', result: await read(), executionStopped: true }; }
+      if (nativeRound(execution)) {
+        const writer = execution.nativeWrite;
+        // The provider receives its input only after we can track its exit.
+        const track = pid => this.store.transaction(() => {
+          const current = this.store.get('execution', execution.executionId);
+          current.providerPid = pid;
+          this.store.put('execution', current.executionId, current);
+        });
+        try { result = { state: 'succeeded', result: await native(writer ? track : undefined), executionStopped: true }; }
         catch (error) {
-          result = { state: 'failed', executionStopped: true,
-            error: { code: error.code || 'READ_FAILED', message: error.message } };
+          const unknown = writer && !error.rejected;
+          result = { state: unknown ? 'outcome_unknown' : 'failed', executionStopped: true,
+            error: { code: error.code || (writer ? 'WRITE_INTERRUPTED' : 'READ_FAILED'),
+              message: unknown ? 'Write outcome unknown. Query the original record; do not replay.' : error.message } };
         }
         try { saveRoundResult(execution, result); }
         catch {
-          result = { state: 'failed', executionStopped: true,
-            error: { code: 'READ_RECEIPT_FAILED', message: 'Could not store the query receipt.' } };
+          result = writer
+            ? { state: 'outcome_unknown', executionStopped: true,
+                error: { code: 'WRITE_RECEIPT_FAILED', message: 'Missing write receipt. Read back the target; do not replay.' } }
+            : { state: 'failed', executionStopped: true,
+                error: { code: 'READ_RECEIPT_FAILED', message: 'Could not store the query receipt.' } };
         }
         settle(result);
         return;
@@ -873,7 +908,7 @@ class BrowserService {
       if (execution.pagePreparation) this.record(run, executionId, 'incident', {
         type: 'page-preparation', ...execution.pagePreparation });
       if (result.spaceId != null) { execution.spaceId = result.spaceId; run.spaceId = result.spaceId; }
-      if (!execution.nativeRead && result.executionStopped && run.sequence === execution.sequence) {
+      if (!nativeRound(execution) && result.executionStopped && run.sequence === execution.sequence) {
         if (result.pageUsage) {
           execution.pageUsage = result.pageUsage;
           run.agentPages = result.pageUsage.agentPages;
@@ -1373,11 +1408,11 @@ class BrowserService {
   getMemory(args) { return this.memory.get(args.memoryId); }
   gaps(runId, executionId) {
     const executions = this.executions(runId).filter(execution => !executionId || execution.executionId === executionId);
-    if (executions.length && executions.every(e => e.nativeRead)) return [];
+    if (executions.length && executions.every(nativeRound)) return [];
     const attempts = executions.filter(execution => execution.networkCapture);
     const gaps = new Map();
     for (const execution of executions) {
-      if (execution.nativeRead) continue;
+      if (nativeRound(execution)) continue;
       const issues = execution.networkCapture?.gaps ||
         (['succeeded', 'failed', 'outcome_unknown'].includes(execution.state) ? [{ kind: 'network-round-capture-missing' }] : []);
       for (const kind of new Set(issues.map(issue => issue.kind))) {

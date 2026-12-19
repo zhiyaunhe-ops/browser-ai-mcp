@@ -81,7 +81,7 @@ test('one agent shares two pages across runs; another agent and a continuation r
   assert.equal((await read(a,three,'r3')).pageUsage.allowance,1);
 });
 
-test('an OpenAPI observation at capacity does not borrow or reclaim an Ego page', async t => {
+test('OpenAPI reads and writes at capacity do not borrow or reclaim an Ego page', async t => {
   const f = fixture(t), service = f.open();
   const begin = requestId => service.begin({ requestId, goal: '查询数据',
     url: 'https://erp.example.test/nccloud/', domain_tag: '高级版' }).runId;
@@ -94,6 +94,11 @@ test('an OpenAPI observation at capacity does not borrow or reclaim an Ego page'
     { read: async () => ({ count: 3 }) });
   assert.ok(result.observationId);
   assert.equal(result.result.count, 3);
+  const write = await service.browserRun({ runId, requestId: 'edit', purpose: 'execute',
+    businessTool: 'ncc_api_execute', args: { apiId: 'header' }, memo: false },
+    { write: async () => ({ readbackRequired: true }), body: { memo: 'updated' } });
+  assert.equal(write.state, 'succeeded');
+  assert.equal(write.observationId, undefined);
   assert.equal(service.run(runId).spaceId, null);
   assert.equal(service.run(runId).reservedPages, undefined);
   assert.equal(service.pageRuns.size, 2);

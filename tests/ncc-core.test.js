@@ -589,6 +589,11 @@ test('MCP isolates editions, requires confirmed edition, enforces read allowlist
   assert.equal(portal.catalogLookup.arguments.action, 'ncc_openapi');
   const apiList = await call('product_tools', { runId: portal.runId, action: 'ncc_openapi' });
   assert.ok(apiList.operations.some(item => item.operation === 'ncc_api_bills'));
+  const writer = apiList.operations.find(item => item.operation === 'ncc_api_execute');
+  assert.deepEqual(writer.inputSchema.required, ['runId', 'apiId', 'requestId', 'data']);
+  const update = await call('run_begin', { requestId: 'advanced-update', goal: '只查应付单修改接口目录和参数',
+    domain_tag: '高级版', url: 'https://erp.example.test/' });
+  assert.equal(update.catalogLookup.arguments.action, 'ncc_openapi');
   const unbound = await call('product_tools', { runId: portal.runId, operation: 'ncc_api_find', args: {} });
   assert.equal(unbound.code, 'NCC_API_UNBOUND');
 
@@ -602,7 +607,8 @@ test('MCP isolates editions, requires confirmed edition, enforces read allowlist
   });
   assert.equal(advRun.domain_tag, '高级版');
   assert.deepEqual(advRun.editionRoute.productToolActions, ['ncc_config', 'ncc_core', 'ncc_opening', 'ncc_master', 'ncc_openapi']);
-  assert.deepEqual(advRun.editionRoute.operations.ncc_openapi, ['ncc_api_find', 'ncc_api_query', 'ncc_api_bills', 'ncc_api_partners']);
+  assert.deepEqual(advRun.editionRoute.operations.ncc_openapi, ['ncc_api_catalog', 'ncc_api_describe',
+    'ncc_api_query', 'ncc_api_execute', 'ncc_api_find', 'ncc_api_bills', 'ncc_api_partners']);
   assert.deepEqual(advRun.editionRoute.operations.ncc_master, ['ncc_master_query']);
   assert.equal(advRun.editionRoute.guide, 'ncc-fastpath.md');
   assert.ok(advRun.scriptCache.matches.some(m => m.id === 'premium-readbacks'));

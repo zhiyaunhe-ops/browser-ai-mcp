@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
+const { kinds, operationsFor, selectApi, browse, details, validRoute } = require('./ncc-api-catalog');
 
 const fail = (code, message) => Object.assign(new Error(message), { code });
 const provider = path.resolve(__dirname, '../scripts/ncc-openapi.py');
@@ -22,8 +23,7 @@ function catalogFor(directory, origin) {
   const { apis, application } = catalog || {};
   if (catalog?.origin !== origin || catalog.active !== true || !/^[\w-]+$/.test(application || '') ||
       !Array.isArray(apis) || !apis.length || catalog.total !== apis.length ||
-      apis.some(api => !api || !/^[\w-]+$/.test(api.code || '') || !api.name || api.method !== 'POST' ||
-        !/^\/nccloud\/api\/[\w-]+(?:\/[\w-]+)+$/.test(api.uri)) ||
+      !apis.every(validRoute) ||
       new Set(apis.map(api => api.code)).size !== apis.length ||
       new Set(apis.map(api => api.uri)).size !== apis.length) {
     throw fail('NCC_API_INVALID_CATALOG', '站点、应用或查询清单与已核准的授权不一致。');
@@ -56,17 +56,22 @@ function findApis(catalog, { keyword, module, code, offset = 0, limit = 15 }) {
   return result;
 }
 
-function postQuery(input) {
+function postApi(input, mode = 'query', track) {
   return new Promise(resolve => {
     const failed = code => resolve({ ok: false, code });
-    const proc = execFile('python', ['-I', '-B', '-X', 'utf8', provider, 'query'],
+    const proc = execFile('python', ['-I', '-B', '-X', 'utf8', provider, mode],
       { windowsHide: true, timeout: 45000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => {
         if (err) return failed(err.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'NCC_API_TOO_LARGE' :
           err.code === 'ENOENT' ? 'NCC_API_DEPENDENCY_MISSING' : 'NCC_API_CLIENT_FAILED');
         try { resolve(JSON.parse(stdout)); }
         catch { failed('NCC_API_CLIENT_FAILED'); }
       });
-    proc.stdin.on('error', () => failed('NCC_API_CLIENT_FAILED'));
+    // Only settle after the provider exits, including broken pipes/timeouts.
+    proc.stdin.on('error', () => {});
+    if (track && proc.pid) {
+      try { track(proc.pid); }
+      catch { proc.stdin.end(); return; }
+    }
     proc.stdin.end(JSON.stringify(input));
   });
 }
@@ -122,9 +127,15 @@ function project(data, { rowsAt, select, groupBy, offset = 0, limit = 10 }) {
   return result;
 }
 
-async function queryApi(catalog, api, args, send = postQuery) {
+async function queryApi(catalog, api, args, send = postApi) {
   const reply = await send({ origin: catalog.origin, app: catalog.application, uri: api.uri, data: args.data });
   if (!reply.ok) {
+    if (reply.code === 'NCC_API_INVALID_RESPONSE') {
+      const message = api.uri.endsWith('/opm/category/getDetailAPIInfo')
+        ? '平台未返回可解析的接口定义。用 ncc_api_describe 核对本站卡片和文档；缺少定义不代表无需参数。'
+        : '平台未返回有效 JSON，无法判断记录数。';
+      throw fail(reply.code, message);
+    }
     const detail = [reply.stage, reply.platformCode, reply.reason, reply.kind].filter(Boolean).join(' / ');
     const fallback = reply.platformCode === 'HTTP_500' && describe(api).web
       ? '请在授权工作台使用 ncc_fx_query 和 ncc_fx_read 核对。' : '';
@@ -138,7 +149,50 @@ async function queryApi(catalog, api, args, send = postQuery) {
     ? { paginationIgnored: true }
     : Object.keys(pagination || {}).length ? { pagination } : {};
   return { ok: true, source: 'NC Cloud OpenAPI', application: catalog.application,
-    code: api.code, name: api.name, ...page, ...slice };
+    ...(args.apiId ? { apiId: api.id } : {}), code: api.code, name: api.name, ...page, ...slice };
+}
+
+function withAccount(data, catalog) {
+  if (!data.ufinterface || typeof data.ufinterface !== 'object' ||
+      Array.isArray(data.ufinterface) || Object.hasOwn(data.ufinterface, 'account')) {
+    throw fail('INVALID_ARGUMENT', 'useBoundAccount 仅适用于未提供 account 的 ufinterface 对象。');
+  }
+  if (typeof catalog.exchangeAccount !== 'string' || !catalog.exchangeAccount.trim()) {
+    throw fail('NCC_API_ACCOUNT_UNBOUND', '本站尚未核对交换平台账套编码，不能用数据源名称代替。');
+  }
+  return { ...data, ufinterface: { ...data.ufinterface, account: catalog.exchangeAccount } };
+}
+
+function checkNumbers(value) {
+  if (typeof value === 'number' && (!Number.isFinite(value) || Number.isInteger(value) && !Number.isSafeInteger(value))) {
+    throw fail('INVALID_ARGUMENT', '写入数值超出安全范围。长整数和高精度金额请按接口约定传字符串。');
+  }
+  if (value && typeof value === 'object') Object.values(value).forEach(checkNumbers);
+}
+
+async function executeApi(catalog, api, data, track, send = postApi) {
+  const reply = await send({ origin: catalog.origin, app: api.application, uri: api.uri, data }, 'execute', track);
+  if (!reply.ok) {
+    const detail = reply.reason === 'exchange_account' ? '请核对交换平台账套编码，不能直接用数据源名称' : reply.reason;
+    const reason = [reply.stage, reply.platformCode, detail].filter(Boolean).join(' / ');
+    const error = fail(reply.code, '高级版 OpenAPI 未接受操作' + (reason ? '：' + reason : '') + '。');
+    error.rejected = ['NCC_API_REJECTED', 'NCC_API_UNBOUND', 'NCC_API_BINDING_MISMATCH',
+      'NCC_API_INVALID_REQUEST', 'NCC_API_DEPENDENCY_MISSING'].includes(reply.code) || reply.stage === 'token';
+    throw error;
+  }
+  // A success response is not a readback. Keep generated identifiers, never
+  // mirror an entire bill or the submitted data into the execution receipt.
+  const records = Array.isArray(reply.data) ? reply.data : [reply.data];
+  const identifiers = [];
+  for (const record of records.slice(0, 20)) {
+    const fields = record && typeof record === 'object' ? Object.entries(record) : [['id', record]];
+    const values = fields.filter(([key, value]) =>
+      /^(?:id|pk|pk_[\w]+|bdocid|billid|billno|code|primarykey)$/i.test(key) &&
+      ['number', 'string'].includes(typeof value) && /^[\w.-]{1,100}$/.test(value)).slice(0, 12);
+    if (values.length) identifiers.push(Object.fromEntries(values));
+  }
+  return { ok: true, source: 'NC Cloud OpenAPI', application: api.application,
+    apiId: api.id, code: api.code, name: api.name, kind: api.kind, identifiers, readbackRequired: true };
 }
 
 function registerOpenApi(operations, service, send) {
@@ -147,35 +201,88 @@ function registerOpenApi(operations, service, send) {
   const key = text.regex(/^[\w\u4e00-\u9fff-]+(?:\.[\w\u4e00-\u9fff-]+)*$/);
   const common = { runId: text, offset: z.number().int().nonnegative().optional() };
   const load = runId => catalogFor(service.store.directory, new URL(service.run(runId).url).origin);
+  const index = runId => operationsFor(service.store.directory, load(runId));
+  const data = z.union([z.record(z.unknown()), z.array(z.unknown())]);
+  const useAccount = z.boolean().optional().describe('单据交换要求 ufinterface.account 时传 true，由宿主使用已绑定账套，不再传 account。');
+  const listSize = z.number().int().min(1).max(50).optional();
   const view = { ...common, requestId: text.optional(), select: z.array(key).min(1).max(50).optional(),
     limit: z.number().int().min(0).max(100).optional() };
 
   async function read(businessTool, { runId, requestId, ...args }, uri) {
-    const catalog = load(runId);
-    const api = catalog.apis.find(item => uri ? item.uri === uri : item.code === args.code);
+    let catalog = load(runId);
+    let api;
+    const registry = args.apiId || args.useBoundAccount ? operationsFor(service.store.directory, catalog) : null;
+    if (args.apiId) {
+      api = selectApi(registry, args);
+      if (api.operation !== 'ncc_api_query') throw fail('NCC_API_NOT_GRANTED', '该接口不在本站查询授权中。');
+      catalog = { origin: catalog.origin, application: api.application };
+    } else {
+      api = catalog.apis.find(item => uri ? item.uri === uri : item.code === args.code);
+    }
     if (!api) throw fail('NCC_API_NOT_GRANTED', '不在本站业务查询授权中，请用 ncc_api_find 核对。');
     if (args.select && args.groupBy) throw fail('INVALID_ARGUMENT', 'select 和 groupBy 只能选一个。');
+    const input = args.useBoundAccount ? { ...args, data: withAccount(args.data, registry) } : args;
     const execution = await service.browserRun({
       runId, requestId: requestId || randomUUID(), purpose: 'observe', memo: false,
       businessTool, domain_tag: service.run(runId).domain_tag,
       args: { ...args, application: catalog.application, uri: api.uri }, timeoutMs: 45000
-    }, { read: () => queryApi(catalog, api, args, send), waitMs: 45000 });
+    }, { read: () => queryApi(catalog, api, input, send), waitMs: 45000 });
     const { executionId, state, observationId, result, error } = execution;
     return { executionId, state, observationId, result, error };
   }
 
+  operations.set('ncc_api_catalog', {
+    description: '分级查本站全部 OpenAPI：不传条件列领域；沿返回的 path 进入模块、业务对象和动作。keyword、code 或 kind 可在任一层直达动作。operation 为空表示只有目录，availableOnly 只看已关联。按需用 metadataQueries 实查平台定义。',
+    schema: z.object({ ...common, path: z.array(text).max(3).optional(), keyword: text.optional(),
+      code: text.optional(), kind: z.enum(kinds).optional(), availableOnly: z.boolean().optional(), limit: listSize }).strict(),
+    method: ({ runId, ...args }) => browse(index(runId), args)
+  });
+  operations.set('ncc_api_describe', {
+    description: '按 apiId 或唯一 code 展开单个接口的路径、执行入口、参数和回读候选。section 指定表头或子表，requiredOnly 只看文档标为必填的字段。metadataQueries 给出实查参数的只读调用。',
+    schema: z.object({ ...common, apiId: text.optional(), code: text.optional(),
+      section: text.optional(), requiredOnly: z.boolean().optional(), limit: listSize }).strict(),
+    method({ runId, ...args }) {
+      const catalog = index(runId);
+      const api = selectApi(catalog, args);
+      const { web } = describe(api);
+      return { ...details(catalog, api, args), ...(web ? { web } : {}) };
+    }
+  });
+  operations.set('ncc_api_execute', {
+    description: '执行一次已授权的新增、修改、保存、提交、收回或删除等业务操作。删除须先确认目标。传目录中的精确 apiId、本站唯一 requestId、非空 data。执行回执不能代替验收。另用查询核对目标；状态未知时先 run_get，再读原记录，切勿重放。',
+    schema: z.object({ runId: text, apiId: text, requestId: text, data,
+      useBoundAccount: useAccount,
+      resolutions: z.array(z.object({ executionId: text, observationId: text, note: text }).strict()).optional() }).strict(),
+    async method({ runId, requestId, apiId, data, resolutions, useBoundAccount = false }) {
+      const catalog = index(runId);
+      const api = selectApi(catalog, { apiId });
+      if (api.operation !== 'ncc_api_execute') throw fail('NCC_API_NOT_GRANTED', '未关联该业务写入。请用 ncc_api_describe 核对。');
+      if (!Object.keys(data).length) throw fail('INVALID_ARGUMENT', '业务写入需要非空请求体。');
+      if (useBoundAccount) data = withAccount(data, catalog);
+      checkNumbers(data);
+      const execution = await service.browserRun({
+        runId, requestId, resolutions, purpose: 'execute', memo: false, businessTool: 'ncc_api_execute',
+        domain_tag: service.run(runId).domain_tag, timeoutMs: 45000,
+        args: { apiId, code: api.code, uri: api.uri, application: api.application, kind: api.kind, useBoundAccount }
+      }, { body: data, write: track => executeApi(catalog, api, data, track, send), waitMs: 45000 });
+      const { executionId, state, executionStopped, result, error } = execution;
+      return { executionId, state, executionStopped, result, error };
+    }
+  });
   operations.set('ncc_api_find', {
     description: '按业务名、API 编码或模块查本站已授权的只读数据接口。唯一匹配时返回已知请求参数。目录不代表实际查询结果。',
     schema: z.object({ ...common, keyword: text.optional(), module: text.optional(), code: text.optional(),
-      limit: z.number().int().min(1).max(50).optional() }).strict(),
+      limit: listSize }).strict(),
     method: ({ runId, ...args }) => findApis(load(runId), args)
   });
   operations.set('ncc_api_query', {
-    description: '直接查业务数据。传 ncc_api_find 的精确 code 及请求体 data。limit:0 只看本次响应的行数和结构；rowsAt 指定嵌套列表，select 选字段（点路径），offset/limit 只裁剪本次响应，服务端分页放 data。新读用新 requestId。',
-    schema: z.object({ ...view, code: text,
-      data: z.union([z.record(z.unknown()), z.array(z.unknown())]),
+    description: '直接查业务数据。传 ncc_api_catalog 的 apiId 或 ncc_api_find 的只读 code，以及请求体 data。limit:0 只看本次响应的行数和结构；rowsAt 指定嵌套列表，select 选字段（点路径），offset/limit 只裁剪本次响应，服务端分页放 data。新读用新 requestId。',
+    schema: z.object({ ...view, code: text.optional(), apiId: text.optional(), data, useBoundAccount: useAccount,
       rowsAt: key.optional(), groupBy: key.optional().describe('按单值字段汇总本次响应，只返回 value、count。') }).strict(),
-    method: args => read('ncc_api_query', args)
+    method(args) {
+      if (Boolean(args.apiId) === Boolean(args.code)) throw fail('INVALID_ARGUMENT', '请传 apiId 或只读 code 中的一个。');
+      return read('ncc_api_query', args);
+    }
   });
 
   const bills = { ap: 'payablebill', pay: 'paybill', ar: 'recbill', rec: 'gatheringbill' };

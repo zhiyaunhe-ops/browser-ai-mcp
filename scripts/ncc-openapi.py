@@ -1,7 +1,7 @@
 """NC Cloud application credentials stay in Windows Credential Manager.
 
 Enrollment is a host operation fed by the authorized application form, not
-an MCP argument. Only the query result or a bounded diagnostic goes to stdout.
+an MCP argument. No signed headers, tokens or raw diagnostics go to stdout.
 """
 import base64
 import hashlib
@@ -80,13 +80,19 @@ def post(origin, path, body, headers):
         client.close()
 
 
-def rejection(stage, response):
+def rejection(stage, response, inputs=None):
     code = str(response.get('code') or '')
     message = str(response.get('message') or response.get('msg') or '')
     reasons = {
+        'exchange_account': r'无法获得数据源.*[账帐]套|[账帐]套编码.*不存在',
         'access': r'无权限|没有权限|未授权|禁止访问|未关联|denied|forbidden',
         'identity': r'数据源|账号|身份|usercode|dsname',
         'signature': r'签名|解密|签验|密钥|密文|signature|secret',
+        'conflict': r'重复|已存在|已被修改|已被删除|并发|重复编码|duplicate|conflict',
+        'sender': r'外部系统|发送方|来源系统|sender',
+        'billtype': r'未注册单据类型|单据类型不存在|billtype',
+        'account': r'账套|帐套|account',
+        'group': r'集团编码|集团不存在|groupcode',
         'application': r'应用|app[_ ]?id|client[_ ]?id',
         'empty': r'无符合|没有符合|没有查询到|未查询到|未查到|查无|没有数据|无数据|没有查到|不存在|未找到|数据为空',
         'parameters': r'参数|格式|不能为空|不可为空|必填|至少|条件|argument|parameter|缺少',
@@ -95,6 +101,20 @@ def rejection(stage, response):
     }
     reason = next((key for key, pattern in reasons.items()
                    if re.search(pattern, message, re.I)), None)
+    if stage == 'execute' and reason not in ('access', 'identity', 'signature'):
+        # Report only matching *field names* from the submitted schema,
+        # never echoes of user data from the platform message.
+        def keys(value):
+            if isinstance(value, dict):
+                for key, row in value.items():
+                    if re.fullmatch(r'[a-zA-Z_]\w{1,48}', key):
+                        yield key
+                    yield from keys(row)
+            elif isinstance(value, list) and value:
+                yield from keys(value[0])
+        fields = [k for k in dict.fromkeys(keys(inputs)) if re.search(r'(?<![a-zA-Z0-9_])' + k + r'(?![a-zA-Z0-9_])', message, re.I)]
+        if fields:
+            reason = (reason or 'input') + ':' + ','.join(fields)[:100]
     if stage == 'query' and reason != 'access':
         fields = re.findall(r'\b(?:pk_org|pk_group|pk_user|node_code|isinit|cxfs|busidate|billdate|billyear|billperiod|yearmonth|date|name)\b|单据日期|核销方案|组织编码|会计期间|财务组织|处理日期|用户编码|方案名称|集团编码|查询方式|节点号|JSON(?:String)?', message, re.I)
         if fields:
@@ -103,7 +123,24 @@ def rejection(stage, response):
             'platformCode': code if re.fullmatch(r'[\w.-]{1,32}', code) else None}
 
 
-def query(request):
+def exchange_result(data, inputs):
+    # NC can accept an envelope while rejecting its bill(s). In particular,
+    # a bdocid is present in some negative sendresult entries.
+    envelope = data['ufinterface']
+    status = envelope.get('successful')
+    results = envelope.get('sendresult') or []
+    if isinstance(results, dict):
+        results = [results]
+    if status is True or status == 'Y':
+        return {'ok': True, 'data': [{'bdocid': item.get('bdocid')} for item in results]}
+    if (status is False or status == 'N') and len(results) == 1:
+        item = results[0]
+        return rejection('execute', {'code': item.get('resultcode'),
+                                     'message': item.get('resultdescription')}, inputs)
+    return {'ok': False, 'code': 'NCC_API_WRITE_UNKNOWN', 'stage': 'execute'}
+
+
+def invoke(request, mode):
     import win32cred
     import pywintypes
 
@@ -117,21 +154,48 @@ def query(request):
     binding = json.loads(record['CredentialBlob'].decode('utf-16-le'))
     if binding['origin'] != origin or binding['app'] != app:
         return {'ok': False, 'code': 'NCC_API_BINDING_MISMATCH'}
-    if sys.argv[1:] == ['status']:
+    if mode == 'status':
         return {'ok': True, 'bound': True}
-    auth = post(origin, '/nccloud/opm/accesstoken', urlencode({
+    token_request = urlencode({
         'grant_type': 'client_credentials', 'client_id': app, 'langCode': 'zh_CN',
         'dsname': binding['dsname'], 'usercode': binding['usercode'],
         'signature': binding['tokenSignature'], 'client_secret': binding['clientSecret']
-    }), {'Content-Type': 'application/x-www-form-urlencoded'})
-    token = (auth.get('data') or {}).get('access_token') if auth.get('success') is not False else None
+    })
+    try:
+        auth = post(origin, '/nccloud/opm/accesstoken', token_request,
+                    {'Content-Type': 'application/x-www-form-urlencoded'})
+        token = (auth.get('data') or {}).get('access_token') if auth.get('success') is not False else None
+    except (OSError, http.client.HTTPException, ValueError, AttributeError):
+        return {'ok': False, 'code': 'NCC_API_TRANSPORT_FAILED', 'stage': 'token'}
     if not token:
         return rejection('token', auth)
     body = json.dumps(request['data'], ensure_ascii=False, separators=(',', ':'))
-    result = post(origin, request['uri'], body, {
+    headers = {
         'Content-Type': 'application/json', 'access_token': token, 'appid': app,
         'signature': signature(app + body, binding), 'timestamp': str(int(time.time() * 1000))
-    })
+    }
+    if mode == 'execute':
+        # From here on, an interruption may have happened *after* acceptance.
+        try:
+            result = post(origin, request['uri'], body, headers)
+            if result.get('success') is True:
+                data = result.get('data')
+                if isinstance(data, dict) and 'ufinterface' in data:
+                    return exchange_result(data, request['data'])
+                return {'ok': True, 'data': data}
+            error = rejection('execute', result, request['data'])
+            status = error.get('platformCode') or ''
+            if result.get('success') is False and error.get('reason') != 'server' and (not status.startswith('HTTP_') or
+                    status in ('HTTP_400', 'HTTP_401', 'HTTP_403', 'HTTP_404', 'HTTP_405', 'HTTP_422')):
+                return error
+        except Exception:
+            # Do not expose the original request or retry a write.
+            pass
+        return {'ok': False, 'code': 'NCC_API_WRITE_UNKNOWN', 'stage': 'execute'}
+    try:
+        result = post(origin, request['uri'], body, headers)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return {'ok': False, 'code': 'NCC_API_INVALID_RESPONSE', 'stage': 'query'}
     if result.get('success') is not True or 'data' not in result:
         return rejection('query', result)
     page = result.get('pageInfo') or result.get('pageinfo') or result
@@ -144,13 +208,14 @@ def query(request):
 
 def main():
     request = json.load(sys.stdin)
-    if sys.argv[1:] == ['enroll']:
+    mode = sys.argv[1] if len(sys.argv) == 2 else None
+    if mode == 'enroll':
         return enroll(request)
-    if sys.argv[1:] == ['status']:
-        return query(request)
-    if sys.argv[1:] != ['query'] or not re.fullmatch(r'/nccloud/api/[\w/-]+', request['uri']):
+    if mode == 'status':
+        return invoke(request, mode)
+    if mode not in ('query', 'execute') or not re.fullmatch(r'/nccloud/api/[\w-]+(?:/[\w-]+)+', request['uri']):
         return {'ok': False, 'code': 'NCC_API_INVALID_REQUEST'}
-    return query(request)
+    return invoke(request, mode)
 
 
 if __name__ == '__main__':

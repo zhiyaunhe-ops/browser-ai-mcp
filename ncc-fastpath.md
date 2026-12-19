@@ -1,6 +1,6 @@
-# 高级版：查业务数据、操作网页和核对配置
+# 高级版：分级查找 OpenAPI、办理业务和核对网页配置
 
-查单据、客商、组织等业务数据，优先用独立授权的 `ncc_openapi`，不启动浏览器。核对页面和模板、操作配置，走工作台。两种入口共用 run、请求去重和独立回读；不连接业务数据库。
+查单据或修改业务数据，优先用 `ncc_openapi`。目录按领域、模块、业务对象、动作逐层展开。查询和写入分别绑定应用，不占用浏览器页面。核对页面和模板、操作配置，走工作台。两种入口共用 run、请求去重和独立回读；不连接业务数据库。
 
 ## 第一步：在 `run_begin` 锁定 `domain_tag: "高级版"`
 
@@ -14,6 +14,62 @@ const run = await run_begin({
 const runId = run.runId;
 ```
 
+## 找到应付单的修改接口
+
+只查目录时用空 `criteria`，不执行业务动作。知道业务名称可以跳过逐层查找：
+
+```js
+const api = (operation, args = {}) => product_tools({ runId, action: "ncc_openapi", operation, args });
+const edits = await api("ncc_api_catalog", { keyword: "应付单", kind: "update" });
+```
+
+不确定叫法时，先执行 `api("ncc_api_catalog")`，再把目标项的 `path` 传回，直到 `level` 为 `operation`。例如：
+
+```js
+await api("ncc_api_catalog", { path: ["20"] });                    // 财务会计下的模块
+await api("ncc_api_catalog", { path: ["20", "2008"] });            // 应付管理下的对象
+await api("ncc_api_catalog", { path: ["20", "2008", "200802"] });  // 应付单动作
+```
+
+`registered` 是登记数，`available` 是已关联的接口数。`availableOnly:true` 只看可调用项。按 `code` 搜索可能返回多个不同动作，先核对名称和归属，再用唯一 `apiId`。同名接口也不能只取第一条。
+
+```js
+const info = await api("ncc_api_describe", { apiId, requiredOnly: true });
+// 要看完整子表，用返回的 sections[].section
+await api("ncc_api_describe", { apiId, section: "items" });
+```
+
+详情返回请求结构、字段、来源和可用入口。用 `offset: nextOffset` 续查。参数来自站点卡片、原生目录或路径一致的文档。`noParameters:true` 是平台明确标为无参数，`example-keys` 只有示例键，`unavailable` 表示缺少可靠说明。目录和文档都不能证明本次业务成功。`operation: null` 表示尚未关联该动作。
+
+### 需要核对平台当前定义时
+
+本站绑定目录接口后，`metadataQueries` 给出可直接调用的实查参数。目录层读分类，单据层按分组主键查动作，详情层按接口主键查请求字段。以下只核对选定的接口，不执行业务操作：
+
+```js
+for (const query of info.metadataQueries ?? []) {
+  const current = await product_tools({ runId, ...query });
+  // 查看 current.result.rows；有 nextOffset 时按相同参数续查
+}
+```
+
+分类有未挂接、空分组或重复登记时，按主键比对。定义接口返回的子表父键有时与实际表头中的参数主键不匹配，不凭后缀拼接；应回到同路径文档和工作台核实。数据查询可用 `useBoundAccount: true` 填入交换账套。实查目录不会替代应用授权。
+
+## 新增、修改、保存
+
+执行前在 `run_begin` 设好可独立回读的条件，核对组织、目标记录和用户授权。按选定接口的定义组装 `data`，长主键用字符串。修改时从原记录取主键；若有明细，分清表头主键和行主键。传平台所需的原始请求体，不传应用密文、地址、签名或 HTTP 头。
+
+```js
+// apiId 来自目录，data 按该接口组装；requestId 对应本次获授权的业务操作
+const sent = await api("ncc_api_execute", { apiId, requestId, data });
+```
+
+- 只对 `operation: "ncc_api_execute"` 使用这个入口。同一站点的写入键只能用于同一 run 和相同请求。返回 `queued` 或 `running` 时用原 `executionId` 调 `run_get`。
+- 交换类接口要求 `ufinterface.account` 时，可省略该字段，在 `data` 同级传 `useBoundAccount: true` 使用绑定账套。按接口要求填写集团编码、单据类型、发送方和表头。平台接受外层报文但 `ufinterface.successful` 为 `N` 时，不能当成写入成功。
+- 修改由同一应用新增的计量单位时，使用原发送方，`ufinterface.replace` 填 `"Y"`，`ufinterface.bill.id` 填新增回执的 `result.identifiers[0].bdocid`。这个交换单号和档案主键不同，只填档案编码可能报重复。
+- 普通业务单据按 `kind: "submit"`、`"withdraw"` 或 `"delete"` 查提交、收回或删除。保存并提交属于提交；收回并删除属于删除。核对单据当前状态和本次授权，破坏性操作先确认目标。
+- `state: "succeeded"` 表示平台接受请求。`identifiers` 只包含可识别的返回键。按业务键或主键另查原记录，核实目标字段，以查询产生的 `observationId` 验收。详情里的 `readback` 是同对象的查询候选，须核对过滤条件。
+- `outcome_unknown` 时禁止重发。查原执行，确认已停止后在同一 run 独立回读。若还需下一项不同的写入，用 `resolutions: [{executionId, observationId, note}]` 引用原执行、后续观察和核实结论。无法判定时保持待核实。
+
 ## 直接查业务数据（`ncc_openapi`）
 
 ```js
@@ -25,16 +81,20 @@ const bills = await product_tools({ runId, operation: "ncc_api_bills", args: {
 
 - 应付、付款、应收、收款分别用 `ap`、`pay`、`ar`、`rec`。传财务组织编码，起止日期都包含。小数及超过 JavaScript 安全范围的整数按字符串保留。
 - 核对集团供应商用 `ncc_api_partners`，传 `{kind:"supplier", organization:"集团编码", pageIndex:0}`。客户用 `kind:"customer"`。默认只查启用档案，省略组织会包含其他组织。与页面核对前先统一条件。
-- 其他数据先用 `ncc_api_find` 传 `keyword`、`module` 或精确 `code`。唯一命中时看 `parameters` 和 `parameterSource`，缺文档不等于没有必填参数。用 `ncc_api_query` 传已授权的 `code` 和请求体 `data`。例：`{code:"00222010", data:{}, select:["code","name"]}` 查财务组织。不要把应用密文、请求头或地址放进参数。
+- 其他查询用 `ncc_api_query` 传 `apiId` 和 `data`。已有的只读调用仍可用 `ncc_api_find` 按 `keyword`、`module` 或精确 `code` 定位，再用只读 `code` 代替 `apiId`。例：`{code:"00222010", data:{}, select:["code","name"]}` 查财务组织。
 - `limit:0` 只读行数和结构；`select` 支持点路径，`rowsAt` 指向响应内的列表，`groupBy` 按单值字段统计本次响应。`count` 是本次响应行数，`offset` / `limit` 和 `nextOffset` 只控制本次返回的切片。另有服务端分页时看 `pagination`，逐页使用新请求。若 `paginationIgnored:true`，平台分页总数与返回行不符，不可报成零条。
 - 目录只表明授权范围。实际查询在 `state:"succeeded"`、`result.ok:true` 时产生 `observationId`。同一请求键返回既有结果；复查需新键或省略。多次核对同一路径（如不同单据的 `count`）用 `run_step` 分别引用各自的观察，已交接结果看 `run_get(view:"status")` 的 `readbacks`。遇到拒绝先核对原应用权限，不自动改用其他身份。
 
-### 绑定独立查询应用（Windows 服务端）
+### 绑定本站应用（Windows 服务端）
 
 在目标环境的应用管理页单独授权业务只读接口。核对完整路径和实际动作，排除配置、写入及同时更新状态的查询；按接口主键复读已保存的关联。不同动作可能同码，不能只按编码勾选。
 
 1. 使用安装了 `pywin32`、`cryptography` 的 Python 3 和 JDK 11 以上版本。由受信任的本机绑定流程将应用表单中的 `origin, app, dsname, usercode, publicKey, secret` 作为 JSON 经标准输入一次性交给 [凭据提供程序](scripts/ncc-openapi.py) 的 `enroll` 模式，不经命令行参数、日志或 MCP 回执。绑定保存在当前 Windows 用户的凭据管理器；日常查询只需 Python 和 `pywin32`。
 2. 由回读结果生成 `<dataDir>/ncc-openapi/<encodeURIComponent(origin)>.json`。保存 `origin`（协议、主机、端口）、`application`（应用编码）、`active:true`、`total` 及 `apis` 数组。每项为唯一 `code`、`name`、`uri`（以 `/nccloud/api/` 开头）、`method:"POST"`，可附 `group` 路径数组和匹配该路径的 `fields`、`fieldSource`。不存令牌或密钥。授权调整后重新核对目录。
+
+3. 分级目录和业务操作另建应用，核对实际关联后，在 `<dataDir>/ncc-openapi/catalog/<encodeURIComponent(origin)>/` 安装 `index.json`。写入应用不复用查询应用。索引含 `origin, asOf, application, active, total, apis, granted, grants`。`apis` 来自本站维护页，每条含 `id, code, name, uri, method, group, kind`；`group` 是三个“编码 名称”，`kind` 用目录列出的动作类型。按实际语义标注动作，尤其注意有状态更新的查询和保存并提交。`grants` 只含已回读的操作，逐条匹配主键、编码、名称、方法、类型和路径。额外的目录查询仅支持平台的分类、分组和详情接口。
+4. 每条接口记录可用 `objectId` 指向平台分组主键；原生目录按 `getAPICategories`、`getApisById`、`getDetailAPIInfo` 分别核对分类、分组内容和单接口定义。有可靠字段说明的条目标注 `fieldSource`，在同目录下的 `parameters/<id>.json` 保存对应 `id, uri, fields` 和可选的 `root, containers, billtype, response`。字段用 `name`、`group`、`type`、布尔值 `required` 和 `description`。只保存定义，不复制请求示例中的业务取值。调整关联后重新核对两套清单。
+5. 使用单据交换时，先在同一站点、同一集团的有效交换记录中核对业务账套编码，再把它作为可选的 `exchangeAccount` 写入分级目录索引。令牌使用的数据源名称 `dsname` 可能带环境后缀，不能据此推断账套编码。
 
 ### 从菜单进入网页
 

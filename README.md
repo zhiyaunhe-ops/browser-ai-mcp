@@ -5,7 +5,7 @@
 ## 从这里开始
 
 - 旗舰版/超级版（主力）：[配置快车道：读取模板、预演与应用批量变更](config-sync.md)
-- 高级版 / NC Cloud：[用 OpenAPI 查业务数据，用工作台操作页面和核对配置](ncc-fastpath.md)
+- 高级版 / NC Cloud：[分级查找 OpenAPI、查询和修改业务数据、核对网页配置](ncc-fastpath.md)
 
 1. [安装服务并连接客户端](install.md)：安装 Node.js 和 Ego Lite，在仓库根目录运行 `npm ci`。
 2. 在 MCP 客户端配置 `node <仓库绝对路径>/src/mcp.js`。默认是执行模式；启动 `run_begin` 时先确认 `domain_tag`（`yonyoucloud` 网址自动归入旗舰版，IP/`/nccloud` 自动归入高级版），确认版本后再走 `product_tools` 快车道。
