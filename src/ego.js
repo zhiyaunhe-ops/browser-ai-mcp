@@ -67,6 +67,7 @@ class EgoAdapter {
       pageLabel: options.pageLabel || 'p1', args: options.args ?? null, pageMemoRead: options.pageMemoRead,
       pageAllowance: options.pageAllowance,
       protectPages: options.protectPages,
+      checkIdlePages: options.checkIdlePages === true,
       preparePage: options.preparePage ?? null,
       verifySpaceIdentity: options.verifySpaceIdentity === true || options.dueAt != null,
       resumeAfterUserAction: options.resumeAfterUserAction === true,
@@ -153,6 +154,12 @@ try {
   await save('context.json', { executionId: config.executionId, spaceId: task.spaceId });
   let result;
   if (config.mode === 'finish') {
+    if (config.checkIdlePages) {
+      const { canReleaseSpace } = await import(${JSON.stringify(memoUrl)});
+      if (!await canReleaseSpace(task)) {
+        throw Object.assign(new Error('A tab is not safe to release early'), { code: 'EGO_TASK_SPACE_NOT_IDLE' });
+      }
+    }
     finishDispatched = true;
     await task.finish({ keep: config.keep });
     result = { finished: true };
