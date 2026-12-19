@@ -112,15 +112,30 @@ function instrument(page, c, label, selected = true) {
   }
   return page;
 }
+export async function pageUsage(task, allowance) {
+  const tabs = await task.tabs();
+  const agentPages = tabs.filter(tab => tab.openedBy !== 'unknown').length;
+  return { agentPages, userPages: tabs.length - agentPages, allowance, overLimit: agentPages > allowance };
+}
+
 function instrumentTask(task, c) {
   if (!task) return;
   registry.tasks.set(task, c);
   wrap(task, 'page', function (original, args) { return instrument(original.apply(this, args), registry.tasks.get(task), args[0]); });
   for (const key of ['newPage', 'adopt']) wrap(task, key, async function (original, args) {
     const c = registry.tasks.get(task);
-    const page = instrument(await original.apply(this, args), c);
-    c.lastPage = page;
-    return page;
+    const creating = key === 'newPage' && c.pageAllowance != null;
+    const limit = () => Object.assign(new Error('Two-page agent budget: reuse p1 or close an unused agent page before opening another.'), { code: 'EGO_PAGE_LIMIT' });
+    if (creating && c.opening) throw limit();
+    if (creating) c.opening = true;
+    try {
+      if (creating && (await pageUsage(task, c.pageAllowance)).agentPages >= c.pageAllowance) throw limit();
+      const page = instrument(await original.apply(this, args), c);
+      c.lastPage = page;
+      return page;
+    } finally {
+      if (creating) c.opening = false;
+    }
   });
   wrap(task, 'pages', async function (original, args) {
     return (await original.apply(this, args)).map(page => instrument(page, registry.tasks.get(task), undefined, false));
@@ -139,6 +154,7 @@ export async function install(page, opts = {}) {
   const c = collector(); latest = c;
   c.network = opts.network;
   c.memo = opts.memo;
+  c.pageAllowance = opts.pageAllowance;
   instrumentTask(opts.task, c); instrument(page, c, opts.pageLabel);
   if (c.memo === false) return { installed: false };
   page.__egoMemoInstalled = `${VERSION}:${new URL(import.meta.url).search}`;

@@ -21,6 +21,7 @@ const { callReviewToolkit, resolveDomainTag, resolveDomainTags } = require('./re
 
 const problem = (code, message, details = {}) => Object.assign(new Error(message), { code, ...details });
 const EGO_PAGE_LABEL = /^[A-Za-z][A-Za-z0-9_-]*$/;
+const PAGE_LIMIT = 2;
 const isEgoPageLabel = value => typeof value === 'string' && EGO_PAGE_LABEL.test(value);
 const edition = domain_tag => domain_tag ? { domain_tag } : {};
 function aspProject(sourceUrl, requestId) {
@@ -131,6 +132,8 @@ const inProgress = execution => ['queued', 'running'].includes(execution.state);
 function recoveryFor(error) {
   const text = `${error?.code || ''} ${error?.message || ''}`;
   if (!error) return null;
+  if (error.code === 'EGO_PAGE_LIMIT') return { kind: 'reuse-page',
+    next: 'Inspect task.tabs() and reuse your existing page. Do not close user tabs or replay earlier actions.' };
   if (/unknown ref|stale ref/i.test(text)) return { kind: 'refresh-snapshot',
     next: 'Take a fresh page.snapshot() on the observed Page; choose refs from that snapshot before acting.' };
   if (/page.*label.*not found|no page.*label|page.*not found/i.test(text)) return { kind: 'inspect-pages',
@@ -158,6 +161,7 @@ class BrowserService {
     this.scriptCache = options.scriptCache || host?.scriptCache || new ScriptCache();
     this.scriptBriefings = new Map();
     this.ownerId = crypto.randomUUID();
+    this.pageRuns = new Map(); // Per MCP connection, never the shared resident process.
     this.pending = host?.pending || new Map();
     this.closed = false;
     this.yoncodeCleanup = options.yoncodeCleanup === true;
@@ -449,7 +453,7 @@ class BrowserService {
   }
 
   begin(args, domainContext, route) {
-    return this.store.transaction(() => {
+    const response = this.store.transaction(() => {
       const request = this.request('run_begin', null, args);
       if (request.previous) {
         const run = this.run(request.previous.runId);
@@ -497,6 +501,10 @@ class BrowserService {
       this.record(run, null, 'incident', { type: 'run-begin', goal: run.goal });
       return this.scriptResponse(run, { ...run, memo: MEMO_SHORT }, this.prepareScripts(run, args));
     });
+    if (response.continuedFromRunId && response.spaceOwnerId === this.ownerId && response.cleanup.state === 'not_requested') {
+      this.pageRuns.set(response.name, response.runId);
+    }
+    return response;
   }
 
   continueSpace(run, previousRunId) {
@@ -511,7 +519,10 @@ class BrowserService {
         (cleanup.dueAt != null && cleanup.dueAt <= this.now())) {
       throw problem('SPACE_UNAVAILABLE', 'The previous Ego space is no longer eligible for continuation');
     }
-    Object.assign(run, { spaceId: previous.spaceId, name: previous.name, pageLabel: previous.pageLabel, spaceOwnerId: this.ownerId,
+    run.name = previous.name;
+    run.agentPages = previous.agentPages ?? 1;
+    this.pageAllowance(run);
+    Object.assign(run, { spaceId: previous.spaceId, pageLabel: previous.pageLabel, spaceOwnerId: this.ownerId,
       ...(previous.profileId ? { profileId: previous.profileId } : {}),
       continuedFromRunId: previous.runId });
     Object.assign(cleanup, { state: 'continued', continuedByRunId: run.runId, finishedAt: this.now() });
@@ -566,6 +577,24 @@ class BrowserService {
       if (result && result.state !== 'running') this.completeCleanup(runId, result);
     }
     return this.run(runId);
+  }
+
+  pageAllowance(run) {
+    let free = PAGE_LIMIT;
+    for (const [name, id] of this.pageRuns) {
+      if (name === run.name) continue; // Also covers an explicit continuation.
+      const peer = this.run(id);
+      if (peer.spaceOwnerId !== this.ownerId || peer.state === 'awaiting_user' ||
+          ['succeeded', 'skipped', 'continued', 'not_needed'].includes(peer.cleanup.state)) {
+        this.pageRuns.delete(name);
+        continue;
+      }
+      free -= peer.reservedPages ?? peer.agentPages ?? 0;
+    }
+    if (free < (run.agentPages ?? 1) && (run.spaceId == null || run.spaceOwnerId !== this.ownerId)) {
+      throw problem('EGO_PAGE_LIMIT', 'This agent has two pages open or reserved. Reuse an existing page, finish an idle run with keepPages: [], or wait for its cleanup. Do not replay a write.', { executionStarted: false });
+    }
+    return Math.max(0, free);
   }
 
   async browserRun(args, { lastWriteSequence, waitMs = this.waitMs } = {}) {
@@ -657,6 +686,7 @@ class BrowserService {
       // Reject definite SDK/context mistakes before dispatch or write sequencing.
       // Request deduplication above still returns an existing invocation unchanged.
       const programCheck = assertProgram(code);
+      const pageAllowance = this.pageAllowance(run);
       const executionId = this.id();
       if (run.feedback) run.feedback.sequence ??= run.sequence;
       const pageRules = args.memo === false ? [] : this.memory.pageRules(new URL(run.url), run.domain_tag);
@@ -673,7 +703,9 @@ class BrowserService {
         }
         if (run.spaceId == null) run.profileId = requestedProfileId;
       }
-      const execution = { executionId, runId: run.runId, requestId: args.requestId, state: 'queued',
+      // Reserve before dispatch so parallel rounds cannot both spend the last page.
+      run.reservedPages = Math.max(pageAllowance, run.agentPages ?? 0);
+      const execution = { executionId, runId: run.runId, requestId: args.requestId, state: 'queued', pageAllowance,
         ...(args.mdfLookup ? { mdfLookup: true } : {}),
         sequence: ++run.sequence, purpose: args.purpose, code, ...(usedScript ? { scriptCache: usedScript } : {}),
         ...(args.codeFile ? { codeSource: { kind: 'file', path: args.codeFile, sha256: args.codeFileSha256 } } : {}),
@@ -706,7 +738,10 @@ class BrowserService {
       return execution;
     });
     if (execution.executionStarted === false) return execution;
-    if (execution.state === 'queued' && execution.ownerId === this.ownerId && !this.pending.has(execution.executionId)) this.launchExecution(execution);
+    if (execution.state === 'queued' && execution.ownerId === this.ownerId && !this.pending.has(execution.executionId)) {
+      this.pageRuns.set(execution.name, execution.runId);
+      this.launchExecution(execution);
+    }
     await this.wait(this.pending.get(execution.executionId), waitMs);
     const run = this.run(args.runId);
     const view = this.executionView(this.store.get('execution', execution.executionId));
@@ -799,6 +834,15 @@ class BrowserService {
       if (execution.pagePreparation) this.record(run, executionId, 'incident', {
         type: 'page-preparation', ...execution.pagePreparation });
       if (result.spaceId != null) { execution.spaceId = result.spaceId; run.spaceId = result.spaceId; }
+      if (result.executionStopped && run.sequence === execution.sequence) {
+        if (result.pageUsage) {
+          execution.pageUsage = result.pageUsage;
+          run.agentPages = result.pageUsage.agentPages;
+        } else if (run.spaceId != null) {
+          run.agentPages = run.reservedPages ?? run.agentPages ?? 1;
+        }
+        delete run.reservedPages;
+      }
       if (result.state === 'succeeded' && execution.memo !== false && result.pageContext) {
         const url = URL.parse(result.pageContext.url);
         execution.pageMemos = [];
@@ -859,6 +903,7 @@ class BrowserService {
     return { ...executionReference(execution), purpose, sequence, pageLabel, spaceId,
       ...lookupView(execution, run, body), result: body,
       observationId, error, recovery, pageMemos, networkCapture, programWarnings,
+      ...(execution.pageUsage ? { pageUsage: execution.pageUsage } : {}),
       resultArtifact: path.join(directory, 'result.json') };
   }
   executionSummary(execution) {
@@ -1105,12 +1150,14 @@ class BrowserService {
         run.cleanup = { state: 'not_needed' };
       } else {
         const defer = this.yoncodeCleanup;
+        const releaseIdle = args.keepPages?.length === 0 && run.state !== 'awaiting_user' &&
+          !executions.some(e => e.state === 'outcome_unknown' && !e.resolution);
         run.state = defer ? (args.outcome === 'succeeded' ? 'completed' : args.outcome) : 'finishing';
         const executionId = this.id();
         run.cleanup = { executionId, runId: run.runId, spaceId: run.spaceId, name: run.name,
           state: defer ? 'deferred' : 'pending', keep: args.keepPages || [],
           ...(defer ? { hostId: this.ownerId, hostPid: process.pid,
-            dueAt: startContinuationWindow ? this.now() + CLEANUP_GRACE_MS : null } : {}),
+            dueAt: startContinuationWindow || releaseIdle ? this.now() + CLEANUP_GRACE_MS : null } : {}),
           directory: path.join(this.store.directory, 'executions', executionId),
           requestedAt: this.now(), executionStopped: false };
       }

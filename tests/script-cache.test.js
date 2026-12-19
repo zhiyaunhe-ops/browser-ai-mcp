@@ -82,6 +82,7 @@ function makeService(cache) {
   service.id = () => `test-${++nextId}`;
   service.waitMs = 100;
   service.ownerId = 'owner1';
+  service.pageRuns = new Map();
   service.pending = new Map();
   service.closed = false;
   service.scriptCache = cache;

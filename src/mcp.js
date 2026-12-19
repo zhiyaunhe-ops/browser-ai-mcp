@@ -382,7 +382,7 @@ function createMcpServer(service = createService(), toolset = 'execution', menuS
     verification: z.array(z.object({ criterionId: text, observationId: text })).default([]),
     decision: z.enum(['confirmed', 'corrected', 'learned', 'no-change']).optional(),
     usedMemoryIds: z.array(text).default([]), updates: z.array(z.record(z.unknown())).max(10).default([]),
-    note: text.optional(), keepPages: z.array(text).optional(), retryCleanup: z.boolean().optional()
+    note: text.optional(), keepPages: z.array(text).optional().describe('每个代理跨 run 最多主动开 2 页。YonCode 显式传 [] 时，已结束且结果明确的空间 30 秒后回收，无须等待会话退出。'), retryCleanup: z.boolean().optional()
   }, (args, extra) => {
     if (args.requestId === undefined) {
       if (args.retryCleanup) throw Object.assign(new Error('Cleanup retry requires a new requestId.'), { code: 'INVALID_ARGUMENT' });

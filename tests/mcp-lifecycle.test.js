@@ -749,7 +749,7 @@ test('automatic request evidence is stored and referenced by a recipe draft', as
 test('independent clients hand off, submit and retrieve a review with scoped evidence and idempotency', async t => {
   const dataDir = temporaryDirectory();
   const { adapter } = makeAdapter({ async run() { return { state: 'succeeded', spaceId: 41, executionStopped: true,
-    result: { padding: 'x'.repeat(15000), customer: { code: 'C-1001' } } }; } });
+    pageUsage: {agentPages: 1}, result: { padding: 'x'.repeat(15000), customer: { code: 'C-1001' } } }; } });
   const executorService = createService({ dataDir, egoAdapter: adapter, idFactory: identifiers(), waitMs: 5 });
   const executor = await withMcp(t, executorService);
   const reviewerService = createService({ dataDir, egoAdapter: adapter, idFactory: (() => { let n = 0; return () => `review-${++n}`; })(), waitMs: 5 });
@@ -1180,7 +1180,7 @@ test('improvement loop requires a version-matched linked pass and records fail/r
     async run(options) {
       const version = options.improvementVersion ?? options.improvement?.version ?? 'unlinked';
       return { state: 'succeeded', result: { saved: true, improvementVersion: version }, networkCapture: requestCapture(),
-        spaceId: 41, executionStopped: true };
+        spaceId: 41, executionStopped: true, pageUsage: {agentPages: 1} };
     },
   });
   const dataDir = temporaryDirectory();

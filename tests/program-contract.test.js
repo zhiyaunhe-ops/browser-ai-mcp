@@ -122,6 +122,12 @@ test('possible outer captures stay warnings because a page can independently def
   assert.equal(await new AsyncFunction('page', code)(page), true);
 });
 
+test('a round uses its assigned task instead of creating an untracked space', () => {
+  assert.throws(() => assertProgram('await globalThis.createTaskSpace("extra")'), /supplied task/);
+  assert.throws(() => assertProgram('await taskSpace("extra")'), /supplied task/);
+  assert.doesNotThrow(() => assertProgram('await task.newPage()'));
+});
+
 test('assertProgram exposes a stable contract error with located issues', () => {
   assert.throws(() => assertProgram('document.title'), error => {
     assert.equal(error.code, 'EGO_PROGRAM_CONTRACT');
