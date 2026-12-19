@@ -23,6 +23,10 @@
 
 **评估结果或比较改法：** 使用 [`mcp-evaluation`](skills/mcp-evaluation/SKILL.md)。问“这次做对了吗”，先核对现有答案与证据；问“换种做法值不值”，再比较质量、耗时和 token。通用评估可以独立安装。复核已交接的 browser-ai 运行时，同一个 skill 会指向[专用操作指南](skills/mcp-evaluation/references/browser-ai-review.md)，评审方仍使用独立 MCP。
 
+每个执行端 MCP 连接跨 run 共用 **2 个 AI 页面**。优先复用当前页。需要对照时用 `const next = await task.newPage()`。满额时，系统先打开新页，再关闭同一空间最早可回收的 AI 页。例如 p1、p2 已打开时，新开 p3 后保留 p2、p3。本轮用返回的 next；下一轮未指定标签时自动使用 p3。`pageUsage.closed` 和 `pageUsage.defaultPage` 记录变化。网站自行弹出的页面在成功轮次结束时整理。
+
+用户页、固定空间、检测到未保存编辑的页面和结果不明的操作不自动轮换。找不到可回收页时，用 `await task.tabs()` 查看可复用的页。YonCode 已用完的空间通过 `run_finish({runId, outcome, keepPages: []})` 明确交还，最多保留 30 秒供接续；新 run 需要额度时优先回收最早交还的空闲空间。省略 keepPages 时保留原会话结束后的回收策略。
+
 ## 开发
 
 本仓库统一在 `main` 维护。默认启动使用版本目录；YonCode 使用 `node src/mcp.js --tools execution --yoncode`，无需切换分支。角色绑定的工作台续登、查询回执和空间交接按宿主启用。独立配置继续支持显式 CLI 会话和指定目标租户。

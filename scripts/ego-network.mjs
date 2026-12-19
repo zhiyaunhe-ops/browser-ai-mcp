@@ -154,11 +154,25 @@ export function createNetworkCapture(executionId, startedAt = Date.now()) {
     catch { if (!finished) addGap('network-page-events-unavailable', label); }
   }
 
+  async function canRetire(label) {
+    const state = pages.get(label);
+    if (!state || state.retired) return true;
+    await drain(state.readEvents, label);
+    return state.drained && ![...state.active.values()].some(({responded, record}) =>
+      !responded && !['GET', 'HEAD', 'OPTIONS'].includes(record.method));
+  }
+
+  function retire(label) {
+    const state = pages.get(label);
+    if (state) state.retired = true;
+  }
+
   async function finish() {
     // Ego's public API drains one Page session. Drain after the caller's code so
     // page.events() inside that code still returns the batch it would normally see.
     const timeout = Symbol('network-drain-timeout');
     await Promise.all([...pages].map(async ([label, state]) => {
+      if (state.retired) return;
       let timer;
       const expired = new Promise(resolve => { timer = setTimeout(resolve, 500, timeout); });
       const result = await Promise.race([drain(state.readEvents, label), expired]);
@@ -187,5 +201,5 @@ export function createNetworkCapture(executionId, startedAt = Date.now()) {
       : gaps.length ? 'partial' : 'captured';
     return { version: 1, source: SOURCE, status, capturedRequests, gaps, records };
   }
-  return { track, accept, finish };
+  return { track, accept, canRetire, retire, finish };
 }

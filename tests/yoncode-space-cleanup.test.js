@@ -30,7 +30,8 @@ function fixture(t) {
         dataDir, yoncodeCleanup, clock: () => now, waitMs: 100,
         startCleanupWorker: (_, runId) => { scheduled.push(runId); return process.pid; },
         egoAdapter: {
-          run: async () => ({ state: 'succeeded', spaceId: 41, result: { ready: true }, executionStopped: true }),
+          run: async ({pageAllowance}) => ({ state: 'succeeded', spaceId: 41, result: { ready: true }, executionStopped: true,
+            pageUsage: {agentPages: 1, userPages: 0, allowance: pageAllowance, overLimit: false} }),
           finish: async cleanup => {
             closedSpaces.push(cleanup.spaceId);
             return { state: 'succeeded', executionStopped: true, finishDispatched: true };
@@ -54,6 +55,114 @@ async function start(service) {
   return { runId, requestId: 'finish', outcome: 'succeeded',
     verification: [{ criterionId: 'ready', observationId: read.observationId }] };
 }
+
+test('one agent shares two pages across runs; another agent and a continuation retain their own rights', async t => {
+  const f = fixture(t);
+  const a = f.open(), b = f.open();
+  const begin = (service, key, extra = {}) => service.begin({requestId:key,goal:key,url:'https://example.test/',criteria:[],...extra}).runId;
+  const read = (service, runId, key) => service.browserRun({runId, requestId:key, purpose:'observe',code:'return 1'});
+  const one = begin(a,'one'), two = begin(a,'two'), three = begin(a,'three');
+  assert.equal((await read(a,one,'r1')).pageUsage.allowance,2);
+  assert.equal((await read(a,two,'r2')).pageUsage.allowance,1);
+  await assert.rejects(read(a,three,'r3'),{code:'EGO_PAGE_LIMIT'});
+  assert.equal(a.run(three).sequence,0);
+  assert.equal((await read(b,begin(b,'independent'),'other')).pageUsage.allowance,2);
+  await a.finish({runId:one,requestId:'end-one',outcome:'cancelled',keepPages:[]});
+  const next = begin(a,'next',{continueFromRunId:one});
+  await assert.rejects(read(a,three,'r3'),{code:'EGO_PAGE_LIMIT'});
+  assert.equal((await read(a,next,'r4')).pageUsage.allowance,1);
+  await read(a,one,'r1'); // Idempotent replay must not replace the successor's reservation.
+  await assert.rejects(read(a,three,'r3'),{code:'EGO_PAGE_LIMIT'});
+  await a.finish({runId:next,requestId:'end-next',outcome:'cancelled',keepPages:[]});
+  await a.flushDeferredCleanup(next);
+  assert.equal(f.closedSpaces.length,0);
+  f.advance(CLEANUP_GRACE_MS);
+  await a.flushDeferredCleanup(next);
+  assert.equal((await read(a,three,'r3')).pageUsage.allowance,1);
+});
+
+test('a third run can reclaim an explicitly surrendered space but not a retained one', async t => {
+  const f = fixture(t), service = f.open();
+  const begin = requestId => service.begin({requestId,goal:'inspect',url:'https://example.test/',criteria:[]}).runId;
+  const read = runId => service.browserRun({runId,requestId:'read',purpose:'observe',code:'return 1'});
+  const a = begin('a'), b = begin('b'), c = begin('c');
+  await read(a);
+  await service.finish({runId:a,requestId:'keep',outcome:'cancelled',keepPages:['p1']});
+  await read(b);
+  await service.finish({runId:b,requestId:'release',outcome:'cancelled',keepPages:[]});
+  assert.equal((await read(c)).pageUsage.allowance,1);
+  assert.equal(service.run(a).cleanup.state,'deferred');
+  assert.equal(service.run(b).cleanup.state,'succeeded');
+  await read(c);
+  assert.equal(f.closedSpaces.length,1);
+  assert.equal(service.run(c).sequence,1);
+});
+
+test('an unfinished launch reserves before another run can spend the same pages', async t => {
+  const a = fixture(t).open(false);
+  const begin = requestId => a.begin({requestId,goal:'read',url:'https://example.test/',criteria:[]}).runId;
+  const first = begin('first'), second = begin('second');
+  const read = runId => a.browserRun({runId,requestId:'step',purpose:'observe',code:'return 1'}, {waitMs:0});
+  const launch = Promise.withResolvers();
+  a.ego.run = () => launch.promise;
+  const pending = await read(first);
+  await assert.rejects(read(second),{code:'EGO_PAGE_LIMIT', executionStarted:false});
+  launch.resolve({state:'succeeded',spaceId:42,executionStopped:true,pageUsage:{agentPages:2}});
+  await a.pending.get(pending.executionId);
+  await assert.rejects(read(second),{code:'EGO_PAGE_LIMIT'});
+  await a.finish({runId:first,requestId:'end',outcome:'cancelled'});
+  assert.notEqual((await read(second)).error?.code,'EGO_PAGE_LIMIT');
+});
+
+test('FIFO rotates by creation label, skips edits, and never loses a tab on failed creation', async () => {
+  const {install, pageUsage} = await import('../scripts/ego-memo.mjs');
+  const tabs = [{openedBy:'unknown',label:'user'}, {openedBy:'agent',label:'p10'}, {openedBy:'agent',label:'p2'}];
+  let fail = true, pinned = false, next = 11;
+  const task = {
+    tabs: async () => tabs,
+    page(label) {
+      return {label, evaluate: async () => label !== 'p10',
+        close: async () => tabs.splice(tabs.findIndex(tab => tab.label === label), 1)};
+    },
+    async newPage() {
+      if (fail) throw new Error('create failed');
+      const label = 'p' + next++;
+      tabs.push({label,openedBy:'agent'});
+      return this.page(label);
+    }
+  };
+  await install({}, {task, memo:false, pageAllowance:2, canRotate:async () => !pinned});
+  await assert.rejects(task.newPage(), /create failed/);
+  assert.equal(tabs.length,3);
+  fail = false;
+  assert.equal((await task.newPage()).label,'p11');
+  assert.equal((await task.newPage()).label,'p12');
+  assert.deepEqual(tabs.map(t => t.label),['user','p10','p12']);
+  pinned = true;
+  await assert.rejects(task.newPage(),{code:'EGO_PAGE_LIMIT'});
+  pinned = false;
+  tabs.push({openedBy:'agent',label:'p13'});
+  assert.equal((await pageUsage(task,2,false)).overLimit,true);
+  const usage = await pageUsage(task,2,true);
+  assert.deepEqual(usage.closed,['p2','p11','p12']);
+  assert.equal(usage.defaultPage,'p13');
+  assert.deepEqual(tabs.map(t => t.label),['user','p10','p13']);
+});
+
+test('page guard covers parallel calls with memo off and leaves user tabs alone', async () => {
+  const {install, pageUsage} = await import('../scripts/ego-memo.mjs');
+  const tabs = [{openedBy:'agent'}, {openedBy:'unknown'}];
+  const task = {tabs:async()=>tabs, async newPage(){tabs.push({openedBy:'agent'});return {};}};
+  await install({}, {task, memo:false, pageAllowance:2});
+  const results = await Promise.allSettled([task.newPage(),task.newPage()]);
+  assert.deepEqual(results.map(x=>x.status),['fulfilled','rejected']);
+  assert.equal(results[1].reason.code,'EGO_PAGE_LIMIT');
+  await assert.rejects(task.newPage(),{code:'EGO_PAGE_LIMIT'});
+  assert.deepEqual(await pageUsage(task,2),{agentPages:2,userPages:1,allowance:2,overLimit:false});
+  tabs.pop();
+  await task.newPage();
+  assert.equal(tabs.length,3);
+});
 
 test('a finished child lookup can expire while the YonCode session stays open', async t => {
   const f = fixture(t);

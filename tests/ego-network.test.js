@@ -3,6 +3,19 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
+test('a page with an unanswered write stays open and its response survives retirement', async () => {
+  const { createNetworkCapture } = await import('../scripts/ego-network.mjs');
+  const capture = createNetworkCapture('fifo', 1000);
+  const events = [{method:'Network.requestWillBeSent',params:{type:'Fetch', requestId:'r',
+    wallTime:2,timestamp:2, request:{method:'POST',url:'https://example.test/save'}}}];
+  capture.track({},'p1', async () => events.splice(0));
+  assert.equal(await capture.canRetire('p1'),false);
+  events.push({method:'Network.responseReceived',params:{requestId:'r',response:{status:200},timestamp:3}});
+  assert.equal(await capture.canRetire('p1'),true);
+  capture.retire('p1');
+  assert.equal((await capture.finish()).records.length,2);
+});
+
 test('network capture drains requests and responses, retaining structure without values', async () => {
   const { createNetworkCapture } = await import('../scripts/ego-network.mjs');
   const capture = createNetworkCapture('exec-1', 1000);

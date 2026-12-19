@@ -253,6 +253,9 @@ function inspectProgram(code) {
     }
     if (!browser && node.type === 'CallExpression') {
       const method = chain(node.callee);
+      if (['taskSpace', 'createTaskSpace', 'globalThis.taskSpace', 'globalThis.createTaskSpace'].includes(method)) {
+        add(issues, node, 'Use the supplied task and page. Open a separate run only for a distinct goal.', 'EGO_PAGE_LIMIT');
+      }
       if (method) {
         const args = node.arguments.map(argument => argument.type === 'SpreadElement' ? UNKNOWN : literal(argument));
         // A spread can supply wheel arguments that are not statically visible.
