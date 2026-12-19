@@ -77,7 +77,12 @@ test('a signed business read has durable observations, no browser or raw unselec
   assert.deepEqual(sent, [{ origin, app: catalog.application, uri: apis[0].uri,
     data: { pk_org: 'A', billdate: '2026-01-01,2026-01-31' } }]);
   const saved = await service.get({ runId, executionId: receipt.executionId, view: 'status' });
-  assert.equal(saved.executions[0].resultArtifact, undefined);
+  const file = saved.executions[0].resultArtifact;
+  const artifact = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(artifact.executionId, receipt.executionId);
+  assert.equal(artifact.runId, runId);
+  assert.deepEqual(artifact.result, receipt.result);
+  assert.doesNotMatch(JSON.stringify(artifact), /not-in-receipt|billdate|pk_org/);
   assert.doesNotMatch(JSON.stringify(saved), /not-in-receipt/);
   const next = await call('bills', { ...args, requestId: 'read-2', offset: 1 });
   assert.equal(sent.length, 2);

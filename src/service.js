@@ -9,7 +9,7 @@ const { CLEANUP_GRACE_MS, startCleanupWorker, hostAlive } = require('./yoncode-s
 const { bindImprovement } = require('./review/improvements');
 const { Store } = require('./storage');
 const { Memory, matchesScope } = require('./memory');
-const { EgoAdapter, normalizeProfileId } = require('./ego');
+const { EgoAdapter, normalizeProfileId, saveRoundResult } = require('./ego');
 const { supportsYonbuilder } = require('./yonbuilder-specialties');
 const { routeIntent } = require('./business-routing');
 const { ScriptCache, nodeFromUrl, SAME_ORIGIN_PAGE_PREPARATION } = require('./script-cache');
@@ -730,7 +730,8 @@ class BrowserService {
         memo: args.memo !== false,
         pageMemoRead: pageRules.some(rule => rule.match?.dialogTitle) ? 'dialog' : pageRules.length ? 'url' : null,
         programWarnings: programCheck.warnings,
-        ...(read ? { nativeRead: true } : { directory: path.join(this.store.directory, 'executions', executionId) }),
+        ...(read ? { nativeRead: true } : {}),
+        directory: path.join(this.store.directory, 'executions', executionId),
         ownerId: this.ownerId, ownerPid: process.pid, startedAt: this.now(), executionStopped: false };
       if (args.purpose === 'execute') run.lastWriteSequence = execution.sequence;
       run.state = 'active'; run.updatedAt = this.now();
@@ -812,6 +813,11 @@ class BrowserService {
         catch (error) {
           result = { state: 'failed', executionStopped: true,
             error: { code: error.code || 'READ_FAILED', message: error.message } };
+        }
+        try { saveRoundResult(execution, result); }
+        catch {
+          result = { state: 'failed', executionStopped: true,
+            error: { code: 'READ_RECEIPT_FAILED', message: 'Could not store the query receipt.' } };
         }
         settle(result);
         return;
