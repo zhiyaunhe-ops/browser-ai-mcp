@@ -1,8 +1,15 @@
 'use strict';
 
 const { readFile } = require('node:fs/promises');
+const { join } = require('node:path');
 const { parseArgs, parseEnv } = require('node:util');
 const { DEFAULT_EDITION, productEdition, isAdvancedEdition } = require('./product-edition');
+const { clientEnv } = require('./client-context');
+
+function advancedBindingFile() {
+  try { return JSON.parse(clientEnv().BROWSER_AI_CLI_LOGIN_BINDING || '{}').file; }
+  catch { throw Object.assign(new Error('Cannot read the Advanced UAT binding.'), { code: 'BROWSER_BINDING_INVALID' }); }
+}
 
 // Give the password only to the exact CAS login subprocess, never to the MCP
 // process environment or to browser/script subprocesses.
@@ -36,9 +43,9 @@ async function load(binding) {
   }
 }
 
-// The launcher owns the site selection. A run can use the configured origin
-// without receiving any login values, URL parameters or environment paths.
-async function boundRunTarget(binding, label = DEFAULT_EDITION) {
+// Only origins are shared. A client's account binding takes precedence and
+// remains private to its launcher; site defaults never supply an identity.
+async function boundRunTarget(binding, label = DEFAULT_EDITION, directory) {
   const edition = productEdition(label);
   if (!isAdvancedEdition(edition) && ![DEFAULT_EDITION, 'YonBuilder'].includes(edition)) {
     throw Object.assign(new Error('请为此产品提供目标 url。'), { code: 'INVALID_ARGUMENT' });
@@ -49,9 +56,18 @@ async function boundRunTarget(binding, label = DEFAULT_EDITION) {
   } else {
     url = binding.baseUrl;
   }
+  if (!url) {
+    try {
+      const sites = JSON.parse(await readFile(join(directory, 'edition-sites.json'), 'utf8'));
+      url = isAdvancedEdition(edition) ? sites.advanced : sites.flagship;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw Object.assign(new Error('无法读取站点配置 edition-sites.json。'),
+        { code: 'BROWSER_BINDING_INVALID' });
+    }
+  }
   const site = URL.parse(url);
   if (!site || !['https:', 'http:'].includes(site.protocol) || site.username || site.password) {
-    throw Object.assign(new Error('当前客户端没有此版本的绑定站点，请提供已确认的 url，不要猜网址。'),
+    throw Object.assign(new Error('此版本未配置站点，请提供已确认的 url 或在 edition-sites.json 配置站点。'),
       { code: 'BROWSER_BINDING_INVALID' });
   }
   return { url: site.origin + '/', domain_tag: edition };
@@ -73,4 +89,4 @@ async function passwordLoginArgs(binding, account) {
     '--username', username, '--password-source', 'env:' + binding.variable, '--max-risk-retries', '0', '--format', 'json'];
 }
 
-module.exports = { loginEnv, passwordLoginArgs, employeeRouteRole, boundRunTarget };
+module.exports = { loginEnv, passwordLoginArgs, employeeRouteRole, boundRunTarget, advancedBindingFile };

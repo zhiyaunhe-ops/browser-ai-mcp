@@ -366,6 +366,21 @@ test('exchange envelopes can fail inside a successful HTTP / OpenAPI response', 
   assert.equal(unknown.code, 'NCC_API_WRITE_UNKNOWN');
 });
 
+test('a scalar from a query cannot be mistaken for an empty result or a client exception', () => {
+  const { execFileSync } = require('node:child_process');
+  const script = path.resolve(__dirname, '../scripts/ncc-openapi.py');
+  const output = execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-I', '-B', '-X', 'utf8', '-c', [
+    'import json, runpy, sys',
+    'check = runpy.run_path(sys.argv[1])["query_result"]',
+    'print(json.dumps([check("not-for-output"), check({"success": True, "data": []})]))'
+  ].join('\n'), script], { encoding: 'utf8', windowsHide: true });
+  assert.doesNotMatch(output, /not-for-output/);
+  const [error, empty] = JSON.parse(output);
+  assert.equal(error.code, 'NCC_API_INVALID_RESPONSE');
+  assert.equal(error.kind, 'str');
+  assert.deepEqual(empty, { ok: true, data: [], pagination: {} });
+});
+
 test('invalid directory detail JSON is reported as missing evidence, not an empty definition', async () => {
   const api = { uri: '/nccloud/api/opm/category/getDetailAPIInfo' };
   await assert.rejects(queryApi(catalog, api, { data: {} },

@@ -80,14 +80,12 @@ function readWorkbench(service, businessTool, method, { runId, requestId, pageLa
   return service.browserRun({ runId, requestId, pageLabel, profileId, domain_tag, businessTool, args: input, purpose: 'observe', timeoutMs: 120000, code });
 }
 
-function createMcpServer(service = createService(), toolset = 'execution', menuSnapshot = clientEnv().BROWSER_AI_ASP_MENU_SNAPSHOT) {
+function createMcpServer(service = createService(), toolset = 'execution', employeeRouteSnapshot = clientEnv().BROWSER_AI_ASP_MENU_SNAPSHOT) {
   const yoncode = service.yoncodeCleanup;
-  const employeeRouteSnapshot = yoncode ? menuSnapshot : undefined;
   const instructions = {
     all: yoncode ? 'Browser AI provides YonBuilder queries, durable browser runs and evidence review.' :
       'Browser AI provides YonBuilder queries, ASP workbench operations, durable browser runs and evidence review.',
-    execution: yoncode ? '新任务先 run_begin，已绑定只需 {goal}，默认旗舰版。提供了网址就传原 url；指定高级版用 domain_tag:"高级版"。只跟本次 editionRoute、catalogLookup 和回执，不猜地址和参数。只查入口或查数省略 criteria。执行中用原 executionId 调 run_get(view:"status",waitMs:4000)，不重放。保存后独立回读并验收目标界面。' :
-      'Start new work with run_begin; read an existing run with run_get. Use a matched procedure or discover operations using product_tools with the runId. For standalone YonBuilder designer tasks use the MCP designer catalog, not a host Copilot probe.',
+    execution: '新任务先 run_begin，已配置站点时只需 {goal}，默认旗舰版。提供了网址就传原 url；指定高级版用 domain_tag:"高级版"。按本次 editionRoute、catalogLookup 和回执选用工具，不猜地址和参数。只查入口或查数省略 criteria。设计器工具查 product_tools，不探测宿主 Copilot。复核已有 run 用 run_get；执行中传原 executionId、view:"status"、waitMs:4000，不重放。保存后独立回读并验收目标界面。',
     review: 'Review browser run evidence, submit assessments and track improvements.'
   };
   if (!Object.hasOwn(instructions, toolset)) throw new Error('Expected --tools all, execution or review.');
@@ -207,7 +205,7 @@ function createMcpServer(service = createService(), toolset = 'execution', menuS
       } else {
         const binding = JSON.parse(clientEnv().BROWSER_AI_CLI_LOGIN_BINDING || '{}');
         const target = args.domain_tag ?? args.reviewMemory?.domain_tag ?? requestedEdition(args.goal);
-        Object.assign(args, await boundRunTarget(binding, target));
+        Object.assign(args, await boundRunTarget(binding, target, service.store.directory));
       }
     }
     // Validate the edition before looking up an employee or starting a browser session.
@@ -275,24 +273,22 @@ function createMcpServer(service = createService(), toolset = 'execution', menuS
     if (!lookup) return { ...run, editionRoute: edRoute };
     return { catalogLookup: lookup, editionRoute: edRoute, ...run, scriptCache: { ...run.scriptCache, productDiscovery: lookup } };
   });
-  if (yoncode) {
-    catalog.add('yonbuilder_interaction_rule_get', 'Read one saved interaction rule by exact template, bill, domain and code on the current designer origin.', {
-      ...idempotent, pageLabel: text.optional(), templateId: z.string().regex(/^\d+$/), billNo: text, ownDomain: text, ruleCode: text
-    }, ({ templateId, billNo, ownDomain, ruleCode, ...round }) => service.browserRun({
-      ...round, purpose: 'observe', args: { templateId, billNo, ownDomain, ruleCode },
-      code: `return await page.evaluate(async ({ templateId, billNo, ownDomain, ruleCode }) => {
-        if (!location.pathname.startsWith('/iuap-yonbuilder-designer/')) throw new Error('Expected designer page');
-        const params = new URLSearchParams({ templateId, billNo, ownDomain, caseType: '', pageSize: '1000', pageNumber: '0' });
-        const response = await fetch('/iuap-yonbuilder-designer/iuap-front/hpabillstaterule/new/listRules?' + params, { cache: 'no-store' });
-        const body = await response.json();
-        if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.rules)) throw new Error('Interaction rule query failed');
-        if (body.data.count > body.data.rules.length) throw new Error('Incomplete interaction rule list');
-        const matches = body.data.rules.filter(rule => rule.code === ruleCode && String(rule.templateId) === templateId && rule.billNo === billNo);
-        if (matches.length !== 1) throw new Error('Expected one matching rule, got ' + matches.length);
-        return matches[0];
-      }, input);`
-    }));
-  }
+  catalog.add('yonbuilder_interaction_rule_get', 'Read one saved interaction rule by exact template, bill, domain and code on the current designer origin.', {
+    ...idempotent, pageLabel: text.optional(), templateId: z.string().regex(/^\d+$/), billNo: text, ownDomain: text, ruleCode: text
+  }, ({ templateId, billNo, ownDomain, ruleCode, ...round }) => service.browserRun({
+    ...round, purpose: 'observe', args: { templateId, billNo, ownDomain, ruleCode },
+    code: `return await page.evaluate(async ({ templateId, billNo, ownDomain, ruleCode }) => {
+      if (!location.pathname.startsWith('/iuap-yonbuilder-designer/')) throw new Error('Expected designer page');
+      const params = new URLSearchParams({ templateId, billNo, ownDomain, caseType: '', pageSize: '1000', pageNumber: '0' });
+      const response = await fetch('/iuap-yonbuilder-designer/iuap-front/hpabillstaterule/new/listRules?' + params, { cache: 'no-store' });
+      const body = await response.json();
+      if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.rules)) throw new Error('Interaction rule query failed');
+      if (body.data.count > body.data.rules.length) throw new Error('Incomplete interaction rule list');
+      const matches = body.data.rules.filter(rule => rule.code === ruleCode && String(rule.templateId) === templateId && rule.billNo === billNo);
+      if (matches.length !== 1) throw new Error('Expected one matching rule, got ' + matches.length);
+      return matches[0];
+    }, input);`
+  }));
   registerProduct('yonbuilder_interaction_rule', 'Read a rule, capture one successful unchanged save in page memory, rename with readback, or release the capture. Use the same designer document for all rounds.', {
     ...idempotent, pageLabel: text.optional(), operation: z.enum(['read', 'capture', 'rename', 'release']),
     templateId: text, billNo: text, ownDomain: text, ruleCode: text,

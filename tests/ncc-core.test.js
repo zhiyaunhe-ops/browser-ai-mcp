@@ -500,6 +500,34 @@ test('web batches work on a generic site without a product edition; writes requi
     web: { steps: [{ do: 'waitFor', selector: '#key', value: 'A' }] } })).observationId);
 });
 
+test('shared execution profiles use the same edition catalogs without inheriting another client account', async t => {
+  const dataDir = tempDir();
+  const file = path.join(dataDir, 'edition-sites.json');
+  fs.writeFileSync(file, JSON.stringify({ flagship: 'https://f.example.test', advanced: 'https://a.example.test' }));
+  const service = createService({ dataDir, clientContext: { role: 'standalone', env: {} } });
+  const client = await withClient(t, service, dataDir);
+  const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent.data;
+  const flagship = await call('run_begin', { goal: '查工作台模板' });
+  const advanced = await call('run_begin', { goal: '高级版网页筛选' });
+  assert.equal(flagship.url, 'https://f.example.test/');
+  assert.equal(advanced.url, 'https://a.example.test/');
+  assert.equal(advanced.editionRoute.start.arguments.operation, 'ncc_inspect');
+  assert.equal(advanced.profileId, undefined);
+  for (const [action, target] of [['rule', 'yonbuilder_interaction_rule_get'],
+    ['workbench', 'asp_workbench_query_templates'], ['template', 'asp_ui_template_verify_batch']]) {
+    const list = await call('product_tools', { runId: flagship.runId, action });
+    assert.ok(list.operations.some(op => op.operation === target));
+    assert.deepEqual((await call('product_tools', { runId: advanced.runId, action })).operations, []);
+  }
+  const wrong = await call('product_tools', { runId: advanced.runId, operation: 'ncc_session_check', args: {} });
+  assert.equal(wrong.code, 'BROWSER_BINDING_INVALID');
+  const urlOnly = await call('run_begin', { goal: '按地址切换', url: 'https://other.example.test/nccloud/' });
+  assert.equal(urlOnly.domain_tag, '高级版');
+  assert.equal(urlOnly.url, 'https://other.example.test/nccloud/');
+  fs.writeFileSync(file, '{');
+  assert.equal((await call('run_begin', { goal: '查目录' })).code, 'BROWSER_BINDING_INVALID');
+});
+
 test('Advanced page receipts guide a fresh run through menu, filters and an independent read', async t => {
   const dataDir = tempDir();
   const calls = [];

@@ -5,7 +5,7 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { z } = require('zod');
-const { clientEnv } = require('./client-context');
+const { advancedBindingFile } = require('./cli-login-env');
 
 const nccScriptPath = path.join(__dirname, '..', 'scripts', 'ncc-core.mjs');
 const sessionScript = path.join(__dirname, '..', 'scripts', 'ncc-session.mjs');
@@ -208,9 +208,7 @@ function registerNccCore(operations, service) {
   }
 
   function uatSession(request, signIn) {
-    let file;
-    try { file = JSON.parse(clientEnv().BROWSER_AI_CLI_LOGIN_BINDING || '{}').file; }
-    catch { throw Object.assign(new Error('Cannot read the Advanced UAT binding.'), { code: 'BROWSER_BINDING_INVALID' }); }
+    const file = advancedBindingFile();
     if (!file) throw Object.assign(new Error('Advanced UAT has no bound environment file.'), { code: 'BROWSER_BINDING_INVALID' });
     return runNccOperation(service, request, signIn ? 'ncc_session' : 'ncc_session_check',
       signIn ? 'openUat' : 'checkUat', signIn ? 'execute' : 'observe', { file }, sessionScript);

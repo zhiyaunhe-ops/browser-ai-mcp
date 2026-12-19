@@ -8,14 +8,13 @@
 - 高级版 / NC Cloud：[分级查找 OpenAPI、查询和修改业务数据、核对网页配置](ncc-fastpath.md)
 
 1. [安装服务并连接客户端](install.md)：安装 Node.js 和 Ego Lite，在仓库根目录运行 `npm ci`。
-2. 在 MCP 客户端配置 `node <仓库绝对路径>/src/mcp.js`。默认使用执行模式。
+2. 在 MCP 客户端配置 `node <仓库绝对路径>/src/mcp.js --tools execution`。通用入口支持分版目录、脚本、分级 OpenAPI、网页筛选与独立回读。YonCode 需要页面交接时另加 `--yoncode`。
 3. 已绑定的客户端用 `run_begin({goal:"只查字段修改入口"})`，默认旗舰版。高级版传 `domain_tag:"高级版"`。有网址就传原 `url`，普通站点只开放网页操作。两版共用任务入口，工具、脚本和回读按 `runId` 隔离。
 
 **做业务：** 使用 [`browser-ai`](skills/browser-ai/SKILL.md) 发现合适的流程、执行获准的操作并回读。可直接使用的只读流程：
 - [高级版工作台和业务回读（MCP 和 Ego Lite）](procedures/premium-readbacks/SKILL.md)
 - [查看审批历史节点](procedures/approval-history-nodes/SKILL.md)
 - [检查供应商集团导入入口](procedures/nccloud-supplier-group-import-prompt/SKILL.md)
-
 - [核对单据表头金额](procedures/bill-detail-header-amount/SKILL.md)
 - [核对已保存报销单的税额、发票和 OCR 明细](procedures/expense-invoice-readback/SKILL.md)
 - [查询电话补贴的交易和服务编码](procedures/expense-transaction-route/SKILL.md)

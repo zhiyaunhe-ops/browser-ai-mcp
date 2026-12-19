@@ -196,6 +196,14 @@ def invoke(request, mode):
         result = post(origin, request['uri'], body, headers)
     except (json.JSONDecodeError, UnicodeDecodeError):
         return {'ok': False, 'code': 'NCC_API_INVALID_RESPONSE', 'stage': 'query'}
+    return query_result(result)
+
+
+def query_result(result):
+    # A scalar response is neither a successful query nor an empty page.
+    if not isinstance(result, dict):
+        return {'ok': False, 'code': 'NCC_API_INVALID_RESPONSE', 'stage': 'query',
+                'kind': type(result).__name__}
     if result.get('success') is not True or 'data' not in result:
         return rejection('query', result)
     page = result.get('pageInfo') or result.get('pageinfo') or result

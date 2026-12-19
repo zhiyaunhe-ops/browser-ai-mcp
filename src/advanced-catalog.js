@@ -1,6 +1,7 @@
 'use strict';
 
 const { productEdition } = require('./product-edition');
+const { advancedBindingFile } = require('./cli-login-env');
 
 const groups = {
   ncc_config: ['ncc_template_list', 'ncc_config_snapshot', 'ncc_config_preview', 'ncc_config_apply', 'ncc_baseline_read', 'ncc_baseline_diff'],
@@ -59,14 +60,19 @@ function route(run, lookupOnly) {
   const bills = Object.keys(billKinds).filter(name => intent.includes(name));
   if (action === 'ncc_openapi' && !lookupOnly && bills.length === 1 &&
       /查|行数|条数|多少/.test(intent) && !/定义|主键|必填|参数|修改|更新|删除|提交|撤回|收回|新增/.test(intent)) {
-    route.next = '直接用 product_tools 查单据，替换组织编码和日期。只查行数传 limit:0。返回的 result.count 为本次行数，result.code 为接口编码，引用同一 executionId；无需再调通用接口。';
-    route.example = { tool: 'product_tools', arguments: { runId: run.runId, operation: 'ncc_api_bills',
+    route.next = '查' + bills[0] + '直接按 start 调用一次。organization 传用户给出的财务组织编码，不需要组织主键、枚举组织或另查接口定义。替换组织和日期后调用；只问行数传 limit:0。按回执的 edition、result.count、result.code 和 executionId 答复。';
+    route.start = { tool: 'product_tools', arguments: { runId: run.runId, operation: 'ncc_api_bills',
       args: { kind: billKinds[bills[0]], organization: '<组织编码>', from: 'YYYY-MM-DD', through: 'YYYY-MM-DD',
         ...(/行数|条数|多少(?:条|行)/.test(intent) ? { limit: 0 } : {}) } } };
   } else if (action === 'ncc_openapi') {
     route.next = '查接口定义：product_tools 传 operation:"ncc_api_catalog"、args:{keyword:"业务对象名"}。用返回的 apiId 调 ncc_api_describe，查必填项加 requiredOnly:true。目录有完整定义就停止，不请求业务数据。' +
       (lookupOnly ? '' : '业务查询用 ncc_api_query；单据和客商可直接用 ncc_api_bills、ncc_api_partners。已授权修改用 ncc_api_execute，另查原记录验收。');
   } else if (action === 'ncc_core' && !lookupOnly && wantsPage(intent)) {
+    if (!advancedBindingFile()) {
+      route.next = '此客户端未绑定账号。仅在已有授权页面时先检查当前页面，需要登录就停止。';
+      route.start = { tool: 'product_tools', arguments: { runId: run.runId, operation: 'ncc_inspect', args: {} } };
+      return route;
+    }
     route.next = '新开绑定工作台用下列调用，不传账号。已进入则按完整菜单名打开，读取筛选键，再筛选并独立回读。每步用同一 runId，按回执继续。';
     route.start = { tool: 'product_tools', arguments: { runId: run.runId, operation: 'ncc_session',
       args: { requestId: 'session-' + run.runId } } };

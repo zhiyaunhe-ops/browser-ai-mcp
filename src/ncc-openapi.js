@@ -133,7 +133,7 @@ async function queryApi(catalog, api, args, send = postApi) {
     if (reply.code === 'NCC_API_INVALID_RESPONSE') {
       const message = api.uri.endsWith('/opm/category/getDetailAPIInfo')
         ? '平台未返回可解析的接口定义。用 ncc_api_describe 核对本站卡片和文档；缺少定义不代表无需参数。'
-        : '平台未返回有效 JSON，无法判断记录数。';
+        : '查询接口没有返回可验证的响应对象，无法判断行数。请核对接口定义及查询条件。';
       throw fail(reply.code, message);
     }
     const detail = [reply.stage, reply.platformCode, reply.reason, reply.kind].filter(Boolean).join(' / ');
@@ -290,7 +290,7 @@ function registerOpenApi(operations, service, send) {
 
   const bills = { ap: 'payablebill', pay: 'paybill', ar: 'recbill', rec: 'gatheringbill' };
   operations.set('ncc_api_bills', {
-    description: '按财务组织编码和单据日期闭区间查应付单 ap、付款单 pay、应收单 ar、收款单 rec。日期 YYYY-MM-DD。默认返回单号、日期和组织编码；limit:0 看行数及字段，select 可指定金额等字段。',
+    description: '直接按财务组织编码和单据日期闭区间查应付单 ap、付款单 pay、应收单 ar、收款单 rec。organization 传已给的组织编码，不用先查组织主键。日期 YYYY-MM-DD。默认返回单号、日期和组织编码；limit:0 看行数及字段，select 可指定金额等字段。',
     schema: z.object({ ...view, kind: z.enum(['ap', 'pay', 'ar', 'rec']),
       organization: text, from: z.string().date(), through: z.string().date() }).strict(),
     method({ kind, organization, from, through, select = ['billno', 'billdate', 'pk_org_code'], ...args }) {

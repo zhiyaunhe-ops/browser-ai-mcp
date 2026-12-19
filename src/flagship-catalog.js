@@ -10,7 +10,9 @@ const defaultGroups = {
   fields: ['yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set'],
   page: ['yonbuilder_open', 'yonbuilder_current_page'],
   designer: ['yonbuilder_designer_action', 'yonbuilder_design_knowledge'],
-  rule: ['yonbuilder_interaction_rule'],
+  rule: ['yonbuilder_interaction_rule', 'yonbuilder_interaction_rule_get'],
+  workbench: ['asp_workbench_open_node', 'asp_workbench_query_templates', 'asp_workbench_query_general_applications'],
+  template: ['asp_ui_template_update_field', 'asp_ui_template_verify_batch'],
   workflow: ['yonbuilder_workflow', 'workflow_bill_predict'],
   cli: ['yonbuilder_cli']
 };
@@ -27,13 +29,7 @@ function actionFor(intent) {
 }
 
 function create(register, service, toolset, readProductTools) {
-  const groups = service.yoncodeCleanup
-    ? {
-        ...defaultGroups,
-        rule: [...defaultGroups.rule, 'yonbuilder_interaction_rule_get'],
-        workbench: ['asp_workbench_open_node', 'asp_workbench_query_templates', 'asp_workbench_query_general_applications'],
-        template: ['asp_ui_template_update_field', 'asp_ui_template_verify_batch'],
-      } : { ...defaultGroups };
+  const groups = { ...defaultGroups };
   if (service.clientContext?.role === 'dsh') delete groups.workflow;
   const operations = new Map();
   require('./config-sync').registerSync(operations, service, readProductTools);

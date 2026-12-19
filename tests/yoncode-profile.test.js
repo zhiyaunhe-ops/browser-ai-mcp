@@ -14,6 +14,9 @@ test('the YonCode stdio entry discovers operations without duplicating their sig
   try {
     const file = path.join(directory, 'sites.env');
     await fs.writeFile(file, 'ASP_BIP_UAT_URL=https://erp.example.test/\n');
+    await fs.writeFile(path.join(directory, 'edition-sites.json'), JSON.stringify({
+      flagship: 'https://other.example.test/', advanced: 'https://other.example.test/nccloud/'
+    }));
     await client.connect(new StdioClientTransport({
       command: process.execPath, args: [require.resolve('../src/mcp'), '--tools', 'execution', '--yoncode', '--data-dir', directory],
       env: { ...process.env, BROWSER_AI_PROCEDURES_DIR: directory,
@@ -53,10 +56,9 @@ test('the YonCode stdio entry discovers operations without duplicating their sig
     const natural = await call('run_begin', { goal: '请在高级版 UAT 查应收单返回行数，不打开网页' });
     assert.equal(natural.domain_tag, '高级版');
     assert.equal(natural.editionRoute.action, 'ncc_openapi');
-    assert.equal(natural.editionRoute.start, undefined);
-    assert.equal(natural.editionRoute.example.arguments.operation, 'ncc_api_bills');
-    assert.equal(natural.editionRoute.example.arguments.args.kind, 'ar');
-    assert.equal(natural.editionRoute.example.arguments.args.limit, 0);
+    assert.equal(natural.editionRoute.start.arguments.operation, 'ncc_api_bills');
+    assert.equal(natural.editionRoute.start.arguments.args.kind, 'ar');
+    assert.equal(natural.editionRoute.start.arguments.args.limit, 0);
     assert.deepEqual(natural.editionRoute.productToolActions, ['ncc_openapi']);
     assert.deepEqual(natural.scriptCache.availableProcedures, []);
     const apiRun = { runId: natural.runId };

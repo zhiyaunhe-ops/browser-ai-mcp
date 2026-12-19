@@ -78,12 +78,21 @@ console.log(JSON.stringify({ mcpServers: { 'browser-ai': server } }, null, 2))
 
 ### 核对用友版本分流
 
-一次连接可同时处理两版任务，每个 run 只用自己的目录和脚本。已配置 `BROWSER_AI_CLI_LOGIN_BINDING` 时，用下面两条只读登记核对站点，不会打开浏览器：
+所有执行客户端都用 `browser-ai`。同一连接可交替处理两版任务，目录和脚本按 run 隔离。要让不同客户端共用默认站点，可在 MCP 数据目录（默认 `~/.browser-ai`）建立 `edition-sites.json`，只填站点，不放账号、密钥或会话：
 
-- `run_begin({goal:"只查字段读取入口"})` 默认取 `baseUrl`，回执为 `超级版和旗舰版`，字段目录分组是 `fields`。
-- `run_begin({goal:"只查应付单接口定义",domain_tag:"高级版"})` 从绑定的 `file` 取 `ASP_BIP_UAT_URL`，接口目录分组是 `ncc_openapi`。
+```json
+{
+  "flagship": "https://global.yonyoucloud.com",
+  "advanced": "https://erp.example.test"
+}
+```
 
-未配置站点时传实际 `url`。指定的 URL 优先于默认地址；非用友网页可直接使用 `browser_run.web`。
+用实际地址替换示例。显式 `url` 优先，其次使用客户端自身的站点绑定，最后使用共享站点。站点配置不授予登录身份。用以下两条登记检查分流，不会打开浏览器：
+
+- `run_begin({goal:"只查字段读取入口"})` 取客户端 `baseUrl` 或 `flagship`，回执为 `超级版和旗舰版`，字段目录分组是 `fields`。
+- `run_begin({goal:"只查应付单接口定义",domain_tag:"高级版"})` 取绑定环境的 `ASP_BIP_UAT_URL` 或 `advanced`，接口目录分组是 `ncc_openapi`。
+
+没有站点配置时直接传实际 `url`。普通网页用 `browser_run.web`。只在启动端已配置菜单快照时提供 `employeeRoute`；页面仍须核实当前身份和权限。
 
 默认的 `browser-ai` 提供通用执行、发现与验收工具。确定产品版本后，`product_tools` 按当前 run 和业务动作返回可用操作及参数，客户端可在同一入口调用。完整工作台集成使用 `--tools all`。评审会话单独启用同一入口的 `--tools review`，服务名使用 `browser-ai-review`，数据目录与执行端一致。操作见[已交接运行的评审指南](skills/mcp-evaluation/references/browser-ai-review.md)。
 
