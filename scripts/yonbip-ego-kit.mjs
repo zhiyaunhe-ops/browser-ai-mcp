@@ -2122,6 +2122,13 @@ export async function runSteps(page, steps, { stopOnError = true } = {}) {
         case "openBill":
           result = await openBill(page, step.code, step);
           break;
+        case "premiumReadback": {
+          const source = new URL("../procedures/premium-readbacks/probe.mjs", import.meta.url);
+          source.search = new URL(import.meta.url).search;
+          const { probe } = await import(source.href);
+          result = await probe({ page, input: step });
+          break;
+        }
         case "click":
           result = await clickVisible(page, step);
           break;

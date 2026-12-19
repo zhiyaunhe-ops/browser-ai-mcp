@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 SHARED_EDITION = "超级版和旗舰版"
 SHARED_LABEL = re.compile(r"(?:YonBIP\s*|NC\s*Cloud\s*)?(?:超级版|旗舰版|超级版和旗舰版|超级版/旗舰版|旗舰版/超级版)", re.I)
-PREMIUM_LABEL = re.compile(r"(?:(?:YonBIP\s*|NC\s*Cloud\s*)?高级版|yonbip-premium(?:-[a-z0-9]+)*)", re.I)
+PREMIUM_LABEL = re.compile(r"(?:(?:YonBIP\s*|NC\s*Cloud\s*)?高级版|NC\s*Cloud|yonbip-premium(?:-[a-z0-9]+)*)", re.I)
 # The original assessment predates edition tagging. Its scoped ASP expense
 # configuration and source receipts were independently identified.
 HISTORICAL_DOMAINS = {"7d732627-a871-43e6-a706-56de49635276": SHARED_EDITION}
@@ -30,7 +30,12 @@ def resolve_domain(data):
     url = data.get("url")
     if url:
         target = urlsplit(url)
-        if target.path == "/nccloud" or target.path.startswith("/nccloud/"):
+        portal = target.path in (
+            "/yonbip/resources/workbench/public/common/main/index.html",
+            "/yonbip/resources/uap/rbac/login/main/index.html",
+        )
+        if target.path == "/nccloud" or target.path.startswith("/nccloud/") or (
+                portal and (not label or PREMIUM_LABEL.fullmatch(label))):
             return "高级版"
         try:
             ip_address(target.hostname)
@@ -38,10 +43,10 @@ def resolve_domain(data):
             pass
         else:
             return "高级版"
-        host = (target.hostname or "").lower()
+        host = (target.hostname or "").lower().rstrip(".")
         # Only auto-classify fresh untagged runs; never overwrite historical runs
         # (classifyLegacyRuns passes previous_tag) or explicit custom domain tags.
-        if "previous_tag" not in data and not label and "yonyoucloud" in host:
+        if "previous_tag" not in data and not label and re.search(r"(?:^|\.)yonyoucloud\.(?:com|cn)$", host):
             return SHARED_EDITION
     goal = str(data.get("goal") or "").lower()
     tool = data.get("business_tool")

@@ -217,6 +217,72 @@ async function readAccountAuxLive(page, input, timeoutMs) {
   return { ok: true, pkAccchart, auxItems, accounts };
 }
 
+// The settings tree lists multiple pages per application. A page code is not
+// the code of its assigned template, and a group default is not a user binding.
+function templateState({ nodeKey, application }) {
+  const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+  const visible = el => el?.getClientRects().length;
+  const [frame, other] = [...root.querySelectorAll('#mainiframe')].filter(visible);
+  const doc = frame?.contentDocument;
+  const key = new URLSearchParams(root.location.hash.split('?')[1]).get('page');
+  if (other || key !== nodeKey || !doc?.location.pathname.endsWith('/TemplateSetting/index.html')) {
+    return { ok: false, reason: 'template_settings_required' };
+  }
+  const pages = [];
+  for (const leaf of doc.querySelectorAll('.tree-area li.wui-tree-treenode-leaf')) {
+    if (!visible(leaf)) continue;
+    const parent = leaf.parentElement.closest('li')?.querySelector('.wui-tree-title')?.innerText.trim();
+    if (parent?.replace(/^\S+\s+/, '') !== application) continue;
+    const title = leaf.querySelector('.wui-tree-title').innerText.trim();
+    pages.push({ pagecode: title.split(/\s+/)[0], title, selected: leaf.classList.contains('wui-tree-treenode-selected') });
+  }
+  const templates = [...doc.querySelectorAll('.nc-workbench-ownpage-right table.table-next-body tbody tr:not(.empty-table)')]
+    .filter(visible).map(row => {
+      const value = key => row.querySelector('td[colkey="' + key + '"]')?.innerText.trim();
+      return { code: value('code'), name: value('name'), level: value('templateLevelMessage'),
+        actions: [...row.querySelectorAll('td[colkey=opr] a')].filter(visible).map(a => a.innerText.trim()) };
+    });
+  return { ok: true, pages, templates, frames: root === document ? ['#mainiframe'] : ['#forwardFrame', '#mainiframe'] };
+}
+
+export async function templateList(page, { runUrl, nodeKey, application, pagecode }, ui) {
+  await ensureNcCloudUrl(page, runUrl);
+  const read = () => page.evaluate(templateState, { nodeKey, application });
+  const current = await read();
+  if (!current.ok) return current;
+  const operate = steps => ui.runSteps({ runUrl, frames: current.frames, steps });
+  const search = await operate([
+    { do: 'fill', selector: '.tree-area input.wui-input-search', value: application },
+    { do: 'click', selector: '.tree-area i.uf-search' }
+  ]);
+  if (!search.ok) return search;
+  const deadline = Date.now() + 10000;
+  let requested = false;
+  do {
+    const view = await read();
+    if (!view.ok) return view;
+    if (view.pages.length) {
+      if (!pagecode) return { ok: true, application, pages: view.pages };
+      const choices = view.pages.filter(p => p.pagecode === pagecode);
+      if (choices.length !== 1) return { ok: false, reason: choices.length ? 'ambiguous_page' : 'page_not_found', pages: view.pages };
+      const [choice] = choices;
+      if (!choice.selected && !requested) {
+        const select = await operate([{ do: 'click', selector: '.tree-area .wui-tree-title', text: choice.title }]);
+        if (!select.ok) return select;
+        requested = true;
+      }
+      const rows = view.templates;
+      const fresh = current.pages.some(p => p.selected && p.pagecode === pagecode) ||
+        rows.length !== current.templates.length || rows.some((row, i) => row.code !== current.templates[i]?.code);
+      if (choice.selected && fresh && rows.length && rows.every(row => row.code && row.level)) {
+        return { ok: true, application, pagecode, title: choice.title, templates: rows };
+      }
+    }
+    await new Promise(resolve => setTimeout(resolve, 150));
+  } while (Date.now() < deadline);
+  return { ok: false, reason: requested ? 'template_list_unconfirmed' : 'application_not_confirmed' };
+}
+
 export async function configSnapshot(page, input = {}) {
   const kind = requiredText(input.kind, 'kind');
   const timeoutMs = Number.isInteger(input.timeoutMs) && input.timeoutMs > 0 ? input.timeoutMs : 25000;
@@ -242,8 +308,13 @@ export async function configSnapshot(page, input = {}) {
     const target = input.autoOpen !== false ? 'frame' : (input.target || 'auto');
 
     // 1. Try React runtime props.meta.getMeta() directly inside the opened page (zero extra network call, exact effective meta).
-    let rawMeta = await page.evaluate(() => {
-      const doc = document.querySelector('#mainiframe')?.contentDocument || document;
+    let rawMeta = await page.evaluate(({ appcode, pagecode }) => {
+      const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+      const [frame, other] = [...root.querySelectorAll('#mainiframe')].filter(f => f.getClientRects().length);
+      const node = new URLSearchParams(root.location.hash.split('?')[1]).get('page');
+      const expected = appcode + '-' + pagecode;
+      if (other || node && (node !== expected && !node.startsWith(expected + '-'))) return null;
+      const doc = frame?.contentDocument || root;
       const candidates = [doc.querySelector('.nc-bill-list'), doc.querySelector('.nc-bill-card'), doc.querySelector('#app'), doc.body].filter(Boolean);
       for (const el of candidates) {
         const key = Object.keys(el).find(k => k.startsWith('__reactInternalInstance$') || k.startsWith('__reactFiber$'));
@@ -263,7 +334,7 @@ export async function configSnapshot(page, input = {}) {
         }
       }
       return null;
-    });
+    }, { appcode, pagecode });
     let source = 'react_meta';
 
     // 2. Fallback to /nccloud/platform/templet/querypage.do if React meta wasn't exposed.

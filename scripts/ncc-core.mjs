@@ -2,6 +2,7 @@
 // Runs inside ego-browser nodejs (or unit tests with a mock Page).
 
 export const WORKBENCH_PATH = '/nccloud/resources/workbench/public/common/main/index.html';
+const PORTAL_PATH = WORKBENCH_PATH.replace('/nccloud/', '/yonbip/');
 
 export const OPENING_NODES = {
   gl: { appcode: '20020401', pagecode: '20020401PAGE', modulePath: '/nccloud/resources/gl/openBalance/' },
@@ -229,17 +230,31 @@ export async function ensureNcCloudUrl(page, fallbackUrl, timeoutMs = 15000) {
   let current = null;
   try { current = new URL(await page.url()); } catch { /* about:blank or malformed */ }
   const isNcCloud = u => Boolean(u && /^https?:$/.test(u.protocol) && /^\/nccloud(?:\/|$)/.test(u.pathname) && !isLoginOrSsoUrl(u));
+  const target = fallbackUrl ? new URL(fallbackUrl) : null;
+  async function activeUrl(outer) {
+    if (target && outer?.origin !== target.origin) {
+      throw Object.assign(new Error('Advanced page is outside the run origin.'), { code: 'BROWSER_SITE_MISMATCH' });
+    }
+    if (outer.pathname !== PORTAL_PATH) return outer;
+    const href = await waitFor(() => page.evaluate(() => {
+      const doc = document.querySelector('iframe#forwardFrame')?.contentDocument;
+      return doc?.body && doc.location.origin === location.origin && doc.location.href;
+    }), timeoutMs, 'Advanced workbench frame is not ready');
+    const inner = new URL(href);
+    if (inner.origin !== outer.origin || inner.pathname !== WORKBENCH_PATH) {
+      throw Object.assign(new Error('Expected the same-origin NC Cloud workbench.'), { code: 'NCC_WORKBENCH_UNAVAILABLE' });
+    }
+    return inner;
+  }
   if (isLoginOrSsoUrl(current)) {
     throw Object.assign(
       new Error(`NC Cloud session requires login (current: ${current.href})`),
       { code: 'NCC_SESSION_EXPIRED', currentUrl: current.href }
     );
   }
-  if (isNcCloud(current)) return current;
-  let target = null;
-  try { target = fallbackUrl ? new URL(fallbackUrl) : null; } catch { /* ignore */ }
+  if (isNcCloud(current) || current?.pathname === PORTAL_PATH) return activeUrl(current);
   let navTarget = null;
-  if (isNcCloud(target)) {
+  if (isNcCloud(target) || target?.pathname === PORTAL_PATH) {
     navTarget = target;
   } else if (target && /^https?:$/.test(target.protocol) && !isLoginOrSsoUrl(target) && (target.pathname === '/' || target.pathname === '')) {
     // Allow root-origin run_begin URLs (e.g. https://erp.example.test/) for 高级版 runs.
@@ -255,7 +270,7 @@ export async function ensureNcCloudUrl(page, fallbackUrl, timeoutMs = 15000) {
         { code: 'NCC_SESSION_EXPIRED', currentUrl: after.href }
       );
     }
-    if (isNcCloud(after)) return after;
+    if (isNcCloud(after) || after?.pathname === PORTAL_PATH) return activeUrl(after);
   }
   throw new Error(`Open a YonBIP 高级版 NC Cloud page first (current: ${current?.href || 'unknown'})`);
 }
@@ -268,20 +283,21 @@ export async function ensureWorkbenchReady(page, fallbackUrl, timeoutMs = 15000)
     await page.goto(shell.href, { waitUntil: 'commit', timeout: timeoutMs });
   }
   const readyState = await waitFor(() => page.evaluate(() => {
-    const href = location.href || '';
+    const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+    const href = root.location.href || '';
     if (/(?:login\.microsoftonline\.com|\/uap\/rbac\/login\/|\/sso\/login\b)/i.test(href)) {
       return { sessionExpired: true, message: `Redirected to login (${href})` };
     }
-    const modalText = [...document.querySelectorAll('.nc-modal, .u-modal, .ant-modal, [role="dialog"]')]
+    const modalText = [...root.querySelectorAll('.nc-modal, .u-modal, .ant-modal, [role="dialog"]')]
       .filter(el => el && el.getClientRects && el.getClientRects().length > 0)
       .map(el => (el.innerText || '').replace(/\s+/g, ' ').trim())
       .join(' ');
-    const bodyText = (document.body?.innerText || '').slice(0, 1200);
+    const bodyText = (root.body?.innerText || '').slice(0, 1200);
     const expired = (modalText + ' ' + bodyText).match(/用户会话已失效[^。！\n]*|异常退出警告[^。！\n]*|请重新登录[^。！\n]*|The user has not logged in[^\n.]*|Redirecting to the login page[^\n.]*|Session expired[^\n.]*|用户未登录[^\n.]*/i);
     if (expired) {
       return { sessionExpired: true, message: expired[0].trim() };
     }
-    const nf = window['nc-lightapp-front'];
+    const nf = root.defaultView['nc-lightapp-front'];
     return typeof nf?.ajax === 'function';
   }), timeoutMs, 'NC Cloud workbench nc-lightapp-front.ajax is not ready; verify login state');
   if (readyState && typeof readyState === 'object' && readyState.sessionExpired) {
@@ -295,11 +311,14 @@ export async function ensureWorkbenchReady(page, fallbackUrl, timeoutMs = 15000)
 
 export async function evalAjax(page, { url, data = {}, method = 'POST', target = 'auto', sysAppcode, timeoutMs = 15000 }) {
   return page.evaluate(({ url, data, method, target, sysAppcode, timeoutMs }) => {
-    const href = location.href || '';
+    const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+    const href = root.location.href || '';
     if (/(?:login\.microsoftonline\.com|\/uap\/rbac\/login\/|\/sso\/login\b)/i.test(href)) {
       return { ok: false, targetUsed: null, success: false, reason: 'session_expired', code: 'NCC_SESSION_EXPIRED', error: `NC Cloud redirected to login (${href})` };
     }
-    const frameWin = document.querySelector('#mainiframe')?.contentWindow;
+    const frames = [...root.querySelectorAll('#mainiframe')].filter(f => f.getClientRects().length);
+    if (frames.length > 1 && target !== 'top') return { ok: false, reason: 'ambiguous_frame', error: 'Multiple active business frames' };
+    const frameWin = frames.length === 1 ? frames[0].contentWindow : null;
     const checkExpired = doc => {
       if (!doc) return null;
       const modals = [...doc.querySelectorAll('.nc-modal, .u-modal, .ant-modal, [role="dialog"]')]
@@ -310,11 +329,11 @@ export async function evalAjax(page, { url, data = {}, method = 'POST', target =
       const m = probe.match(/用户会话已失效[^。！\n]*|异常退出警告[^。！\n]*|请重新登录[^。！\n]*|The user has not logged in[^\n.]*|Redirecting to the login page[^\n.]*|Session expired[^\n.]*|用户未登录[^\n.]*/i);
       return m ? m[0].trim() : null;
     };
-    const expiredMsg = checkExpired(document) || checkExpired(frameWin?.document);
+    const expiredMsg = checkExpired(root) || checkExpired(frameWin?.document);
     if (expiredMsg) {
       return { ok: false, targetUsed: null, success: false, reason: 'session_expired', code: 'NCC_SESSION_EXPIRED', error: `NC Cloud session expired: ${expiredMsg}` };
     }
-    const topApi = window['nc-lightapp-front'];
+    const topApi = root.defaultView['nc-lightapp-front'];
     const frameApi = frameWin?.['nc-lightapp-front'];
     let api = null;
     let targetUsed = null;
@@ -389,7 +408,7 @@ export function flattenMenuItems(node, out = [], seen = new Set(), depth = 0) {
   const appcode = typeof node.appcode === 'string' && node.appcode.trim()
     ? node.appcode.trim()
     : (typeof node.funcode === 'string' && node.funcode.trim() ? node.funcode.trim() : '');
-  const name = String(node.name || node.menuname || node.title || '').trim();
+  const name = String(node.name || node.menuname || node.title || node.label || '').trim();
   const pagecode = String(node.pagecode || '').trim();
   if (appcode && name) {
     const key = `${appcode}|${pagecode}|${name}`;
@@ -534,6 +553,118 @@ export async function searchNode(page, input = {}) {
   };
 }
 
+// Use the installed workbench search rather than fabricating a route. In the
+// forwarded portal the menu supplies a third segment in the active node key.
+async function chooseMenu(page, menu, timeoutMs) {
+  const inputSelector = '.global-search-wrapper input.search-input, input.ant-select-search__field';
+  await page.click(inputSelector);
+  await page.fill(inputSelector, menu);
+  return waitFor(() => page.evaluate(({ menu, inputSelector }) => {
+    const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+    const visible = el => el.getClientRects().length && root.defaultView.getComputedStyle(el).visibility === 'visible';
+    const inputs = [...root.querySelectorAll(inputSelector)].filter(visible);
+    if (inputs.length !== 1 || inputs[0].value !== menu) return null;
+    const options = root.querySelectorAll('.global-search-wrapper .search-result .menu-item a.item-text, .ant-select-dropdown-menu-item');
+    const matches = [...options].filter(el => visible(el) && el.innerText.trim() === menu);
+    if (!matches.length) return null;
+    if (matches.length > 1) return { ok: false, reason: 'ambiguous_menu', count: matches.length };
+    const [link] = matches;
+    if (link.closest('[aria-disabled=true],.disabled,.ant-select-dropdown-menu-item-disabled')) {
+      return { ok: false, reason: 'menu_disabled' };
+    }
+    link.click();
+    return { ok: true };
+  }, { menu, inputSelector }), timeoutMs, 'No unique visible workbench menu matched the full name');
+}
+
+export async function openMenu(page, { menu, marker, runUrl, timeoutMs = 15000 }) {
+  const current = await ensureNcCloudUrl(page, runUrl, timeoutMs);
+  if (current.pathname !== WORKBENCH_PATH) return { ok: false, reason: 'workbench_required' };
+  const choice = await chooseMenu(page, menu, timeoutMs);
+  if (!choice.ok) return choice;
+  return waitFor(() => page.evaluate(({ menu, marker }) => {
+    const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+    const [frame, other] = [...root.querySelectorAll('#mainiframe')].filter(f => f.getClientRects().length);
+    const doc = frame?.contentDocument;
+    if (other || !doc?.body || doc.readyState === 'loading') return null;
+    const nodeKey = new URLSearchParams(root.location.hash.split('?')[1]).get('page');
+    const activeTab = root.querySelector('.tab-wrapper-actived .tab-text')?.innerText.trim();
+    const title = doc.querySelector('.bill-info-title, .title-search-detail h2, .header-title-search-area h2, h1, h2')?.innerText.trim();
+    if (!nodeKey || (activeTab && activeTab !== menu)) return null;
+    if (marker ? !doc.querySelector(marker)?.getClientRects().length : title !== menu) return null;
+    if (!activeTab && title !== menu) return null;
+    const frames = root === document ? ['#mainiframe'] : ['#forwardFrame', '#mainiframe'];
+    return { ok: true, nodeKey, menu, activeTab, title, frames, framePath: doc.location.pathname };
+  }, { menu, marker }), timeoutMs, 'Menu clicked; verify the active tab and business frame with ncc_inspect before continuing');
+}
+
+// One page-side reader for all three stages. The user may switch tabs
+// between rounds, so each stage checks the active route and visible frame.
+function listStage({ nodeKey, fields, stage }) {
+  const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+  const visible = el => el.getClientRects().length && el.ownerDocument.defaultView.getComputedStyle(el).visibility === 'visible';
+  const [frame, other] = [...root.querySelectorAll('#mainiframe')].filter(visible);
+  const doc = frame?.contentDocument;
+  const active = new URLSearchParams(root.location.hash.split('?')[1]).get('page');
+  if (other || !doc?.body || active !== nodeKey) return { ok: false, reason: 'wrong_node' };
+  const find = selector => [...doc.querySelectorAll(selector)].filter(visible);
+  const steps = [];
+  for (const [key, value] of Object.entries(fields)) {
+    const selector = '.search-item-wrap[name="' + CSS.escape(key) + '"] input[type=text]';
+    const [control, duplicate] = find(selector);
+    const type = control?.closest('.search-item-wrap').getAttribute('itemtype');
+    if (duplicate || !['input', 'residtxt'].includes(type) || control.disabled || control.readOnly) {
+      return { ok: false, reason: 'unavailable_text_filter', key };
+    }
+    if (stage === 'prepare') steps.push({ do: 'fill', selector, value });
+    else if (control.value !== value) return { ok: false, reason: 'filter_changed', key };
+  }
+  // The WUI toast wrapper has zero height even while its contents are
+  // visible. Only dismiss a completed list-query notification, never an
+  // unknown prompt. Wait for removal before submitting the next query.
+  const [notice, extra] = find('.toast-zijinyun-project .toast-modal');
+  const feedback = notice?.innerText.trim();
+  const match = feedback?.match(/查询成功[，,]\s*共\s*([\d,]+)\s*条/);
+  const total = match ? Number(match[1].replace(/,/g, '')) : /未查询[出到]符合条件的数据/.test(feedback) ? 0 : null;
+  if (stage === 'prepare') {
+    if (notice && !extra && total !== null) {
+      const close = notice.querySelector('.custom-btn-before-close .icon-guanbi');
+      if (close && visible(close)) close.click();
+    }
+    return { ok: true, steps, frames: root === document ? ['#mainiframe'] : ['#forwardFrame', '#mainiframe'] };
+  }
+  if (stage === 'submit') {
+    if (notice) return null;
+    const [button, duplicate] = find('.search-button .search-component-searchBtn');
+    if (!button || duplicate || button.disabled || button.closest('[aria-disabled=true],.disabled,[inert]')) return { ok: false, reason: 'query_unavailable' };
+    button.click();
+    return { ok: true };
+  }
+
+  // Results may be identical to the previous query. Require a fresh message
+  // and matching pagination/rows rather than accepting the old grid.
+  if (extra || !feedback) return null;
+  if (total === null) return { ok: false, reason: 'query_unconfirmed', feedback: feedback.slice(0, 180) };
+  const [footer, duplicate] = find('.wui-pagination');
+  const pager = footer?.innerText.match(/共\s*([\d,]+)\s*条/);
+  if (duplicate || !pager || Number(pager[1].replace(/,/g, '')) !== total) return null;
+  const visibleRows = find('table.table-next-body tbody tr:not(.empty-table)').length;
+  if (total ? !visibleRows : visibleRows || !find('tr.empty-table').length) return null;
+  return { ok: true, nodeKey, total, visibleRows, emptyState: total === 0 };
+}
+
+export async function queryList(page, { runUrl, nodeKey, fields, timeoutMs = 15000 }, ui) {
+  await ensureNcCloudUrl(page, runUrl, timeoutMs);
+  const stage = name => page.evaluate(listStage, { stage: name, nodeKey, fields });
+  const target = await stage('prepare');
+  if (!target.ok) return target;
+  const fill = await ui.runSteps({ runUrl, frames: target.frames, steps: target.steps });
+  if (!fill.ok) return fill;
+  const submit = await waitFor(() => stage('submit'), timeoutMs, 'Previous query message still visible; query not submitted');
+  if (!submit.ok) return submit;
+  return waitFor(() => stage('result'), timeoutMs, 'Query dispatched; check the filters and results with ncc_inspect');
+}
+
 export async function openNode(page, input = {}) {
   const timeoutMs = Number.isInteger(input.timeoutMs) && input.timeoutMs > 0 ? input.timeoutMs : 20000;
   const requireAjax = input.requireAjax !== false;
@@ -596,7 +727,12 @@ export async function openNode(page, input = {}) {
   const hash = `#/ifr?page=${nodeKey}`;
   const expectedPathPart = relPath.replace(/^(?:\.\.\/)+/, '').split('#')[0].split('?')[0];
 
-  await page.evaluate(({ nodeKey, relPath, appcode, pagecode, meta, hash }) => {
+  const forwarded = new URL(await page.url()).pathname === PORTAL_PATH;
+  if (forwarded) {
+    if (!meta.menu) return { ok: false, reason: 'openapp_incomplete', appcode, pagecode: resolvedPagecode };
+    const choice = await chooseMenu(page, meta.menu, timeoutMs);
+    if (!choice.ok) return choice;
+  } else await page.evaluate(({ nodeKey, relPath, appcode, pagecode, meta, hash }) => {
     const enc2 = s => encodeURIComponent(encodeURIComponent(String(s || '')));
     const value =
       'ifr=' + enc2(relPath) +
@@ -615,9 +751,12 @@ export async function openNode(page, input = {}) {
     if (location.hash !== hash) location.hash = hash;
   }, { nodeKey, relPath, appcode, pagecode: resolvedPagecode, meta, hash });
 
-  const frameState = await waitFor(() => page.evaluate(({ hash, expectedPathPart, marker, requireAjax }) => {
-    if (location.hash !== hash) return null;
-    const frame = document.querySelector('#mainiframe');
+  const frameState = await waitFor(() => page.evaluate(({ hash, expectedNode, expectedPathPart, marker, requireAjax, forwarded }) => {
+    const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+    const active = new URLSearchParams(root.location.hash.split('?')[1]).get('page');
+    if (forwarded ? active !== expectedNode && !active?.startsWith(expectedNode + '-') : root.location.hash !== hash) return null;
+    const [frame, other] = [...root.querySelectorAll('#mainiframe')].filter(f => f.getClientRects().length);
+    if (other) return null;
     const doc = frame?.contentDocument;
     if (!doc?.body || doc.readyState === 'loading') return null;
     const frameUrl = frame.contentWindow?.location?.href || frame.src || '';
@@ -625,20 +764,20 @@ export async function openNode(page, input = {}) {
     if (marker && !doc.querySelector(marker)) return null;
     const hasAjax = typeof frame.contentWindow?.['nc-lightapp-front']?.ajax === 'function';
     if (requireAjax && !hasAjax) return null;
-    return { frameUrl, hasAjax };
-  }, { hash, expectedPathPart, marker: input.marker || null, requireAjax }),
+    return { frameUrl, hasAjax, active, hash: root.location.hash };
+  }, { hash, expectedNode: nodeKey, expectedPathPart, marker: input.marker || null, requireAjax, forwarded }),
     timeoutMs, `NC Cloud node ${nodeKey} did not become ready within ${timeoutMs}ms`);
 
   return {
     ok: true,
-    nodeKey,
+    nodeKey: forwarded ? frameState.active : nodeKey,
     appcode,
     pagecode: resolvedPagecode,
     menu: meta.menu || '',
     module: meta.module || '',
     appid: meta.appid || '',
     pageurl: meta.pageurl || relPath,
-    hash,
+    hash: forwarded ? frameState.hash : hash,
     frameUrl: frameState.frameUrl,
     hasAjax: frameState.hasAjax
   };
@@ -705,23 +844,27 @@ export async function inspectPage(page, input = {}) {
     };
 
     const topUrl = location.href;
-    const hash = location.hash || '';
+    const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+    const frames = root === document ? [] : ['#forwardFrame'];
+    const hash = root.location.hash || '';
     const nodeMatch = hash.match(/[?&#]page=([^&#]+)/i);
     const nodeKey = nodeMatch ? decodeURIComponent(nodeMatch[1]) : '';
-    const hasTopAjax = typeof window['nc-lightapp-front']?.ajax === 'function';
+    const hasTopAjax = typeof root.defaultView['nc-lightapp-front']?.ajax === 'function';
+    const activeTab = clean(root.querySelector('.tab-wrapper-actived .tab-text')?.innerText);
 
-    const mainFrame = document.querySelector(frameSelector);
-    let doc = document;
-    let win = window;
+    const [mainFrame, other] = [...root.querySelectorAll(frameSelector)].filter(visible);
+    if (other) return { ok: false, reason: 'ambiguous_frame', nodeKey, activeTab };
+    if (nodeKey && !mainFrame?.contentDocument?.body) return { ok: false, reason: 'frame_not_ready', nodeKey, activeTab };
+    let doc = root;
     let frameUrl = '';
     let framePath = '';
     if (mainFrame?.contentDocument?.body) {
       doc = mainFrame.contentDocument;
-      win = mainFrame.contentWindow;
-      frameUrl = win?.location?.href || mainFrame.src || '';
-      framePath = win?.location?.pathname || '';
+      frames.push(frameSelector);
+      frameUrl = doc.location.href;
+      framePath = doc.location.pathname;
     }
-    const hasFrameAjax = win !== window && typeof win?.['nc-lightapp-front']?.ajax === 'function';
+    const hasFrameAjax = doc !== root && typeof doc.defaultView['nc-lightapp-front']?.ajax === 'function';
 
     const titleEl = doc.querySelector('.bill-info-title, .title-search-detail h2, .nc-bill-header-area .header-title-search-area, h1, h2');
     const title = clean(titleEl?.innerText || doc.title || '');
@@ -740,55 +883,73 @@ export async function inspectPage(page, input = {}) {
 
     const searchFields = [];
     const seenSearch = new Set();
-    const pushSearch = (label, value) => {
+    const pushSearch = (label, value, key, textFilter) => {
       const l = clean(label).slice(0, 40);
       const v = clean(value).slice(0, 80);
       if (!l && !v) return;
-      const k = l + '|' + v;
+      const k = [key, l, v].join('|');
       if (seenSearch.has(k) || searchFields.length >= 25) return;
       seenSearch.add(k);
-      searchFields.push({ label: l, value: v });
+      searchFields.push({ ...(key ? { key } : {}), label: l, value: v, ...(textFilter ? { textFilter } : {}) });
     };
-    const searchRoot = doc.querySelector('.nc-bill-search-area, .search-area, .NCC-search-area') || doc;
-    for (const item of searchRoot.querySelectorAll('.search-area-contant .refer-wrapper, .u-form-item, .form-item, .search-item, .refer-wrapper, .nc-search-item')) {
-      if (!visible(item)) continue;
+    const searchRoot = doc.querySelector('.nc-bill-search-area, .search-area, .NCC-search-area, .lightapp-component-search') || doc;
+    for (const item of searchRoot.querySelectorAll('.search-item-wrap, .u-form-item, .form-item, .search-item, .refer-wrapper, .nc-search-item')) {
+      if (!visible(item) || item.parentElement.closest('.search-item-wrap')) continue;
+      const key = item.getAttribute('name');
       const label = item.querySelector('label, .form-item-label, .item-label, .refer-placeholder')?.innerText
         || item.querySelector('input')?.getAttribute('placeholder')
-        || item.getAttribute('fieldid') || '';
+        || item.getAttribute('fieldid') || key || '';
       const inputEl = item.querySelector('input, textarea, select');
-      const tags = [...item.querySelectorAll('.u-tag, .refer-selected-item, .u-select-selection-selected-value, .refer-input')]
+      if (inputEl?.type === 'password') continue;
+      const tags = [...item.querySelectorAll('.u-tag, .refer-selected-item, .u-select-selection-selected-value, .refer-input, .refer .refer-name')]
         .filter(visible).map(el => clean(el.innerText)).filter(Boolean);
       const val = inputEl?.value || tags.join(', ') || '';
-      pushSearch(label, val);
+      const textFilter = !!key && item.matches('.search-item-wrap') &&
+        ['input', 'residtxt'].includes(item.getAttribute('itemtype')) &&
+        inputEl?.matches('input[type=text]') && visible(inputEl) && !inputEl.disabled && !inputEl.readOnly;
+      pushSearch(label, val, key, textFilter);
     }
 
     const bodyText = clean(doc.body?.innerText || '');
-    const pageTotal = parseTotal(bodyText);
+    const pageTotal = parseTotal([...doc.querySelectorAll('.wui-pagination')].find(visible)?.innerText) ?? parseTotal(bodyText);
     const tables = [];
     const consumedTables = new Set();
     const toCells = tr => [...tr.querySelectorAll('td, th')].map(td => clean(td.innerText));
 
-    // Pair split u-table containers (header table + body table rendered as siblings in NC Cloud).
-    for (const container of doc.querySelectorAll('.u-table-content, .u-table-scroll, .nc-table, .lightapp-component-simpleTable')) {
+    const dataRow = tr => visible(tr) && !tr.matches('.empty-table, .u-table-placeholder');
+    const readRow = (tr, headers, keyedHeaders) => {
+      // WUI virtualizes offscreen columns with one spacer cell. Its position
+      // is not a data column; colkey links only rendered cells to headers.
+      if (keyedHeaders?.size) {
+        const cells = [...tr.querySelectorAll('td[colkey]')];
+        const pairs = cells.map(cell => {
+          const key = cell.getAttribute('colkey');
+          return [keyedHeaders.get(key) || key, clean(cell.innerText)];
+        });
+        if (pairs.length && new Set(pairs.map(([label]) => label)).size === pairs.length) return Object.fromEntries(pairs);
+      }
+      const cells = toCells(tr);
+      // Keep column positions when a selection box is unlabelled or labels repeat.
+      if (!headers.length || cells.length !== headers.length || new Set(headers).size !== headers.length) return cells;
+      return Object.fromEntries(headers.map((h, i) => [h, cells[i]]));
+    };
+    // Both u-table and WUI table-next render the header and body in separate tables.
+    for (const container of doc.querySelectorAll('.base-table-next, .u-table-content, .u-table-scroll, .nc-table, .lightapp-component-simpleTable')) {
       if (!visible(container) || tables.length >= 5) continue;
       const headerTbl = container.querySelector('.u-table-header table');
-      const bodyTbl = container.querySelector('.u-table-body table');
+      const bodyTbl = container.querySelector('.u-table-body table, table.table-next-body');
       if (!headerTbl || !bodyTbl || headerTbl === bodyTbl || consumedTables.has(bodyTbl)) continue;
-      const headers = [...headerTbl.querySelectorAll('thead th, tr:first-child th')].map(th => clean(th.innerText)).filter(Boolean);
-      const bodyRows = [...bodyTbl.querySelectorAll('tbody tr')].filter(visible);
+      const columns = [...headerTbl.querySelectorAll('thead th, tr:first-child th')];
+      const headers = columns.map(th => clean(th.innerText) || th.getAttribute('colkey') || '');
+      const keyedHeaders = new Map(columns.map((th, i) => [th.getAttribute('colkey'), headers[i]]).filter(([key]) => key));
+      const bodyRows = [...bodyTbl.querySelectorAll('tbody tr')].filter(dataRow);
       const footerTbl = container.querySelector('.u-table-footer table');
       const footerRows = footerTbl ? [...footerTbl.querySelectorAll('tr')].filter(visible) : [];
       if (!headers.length && !bodyRows.length) continue;
       consumedTables.add(headerTbl);
       consumedTables.add(bodyTbl);
       if (footerTbl) consumedTables.add(footerTbl);
-      const sampleRows = bodyRows.slice(0, maxRows).map(tr => {
-        const cells = toCells(tr);
-        if (headers.length && cells.length === headers.length) {
-          return Object.fromEntries(headers.map((h, i) => [h, cells[i]]));
-        }
-        return cells;
-      });
+      const sampleRows = bodyRows.slice(0, maxRows).map(tr => readRow(tr, headers, keyedHeaders));
       const footerSummary = footerRows.length ? toCells(footerRows[0]) : null;
       tables.push({
         headers: headers.slice(0, 30),
@@ -800,17 +961,11 @@ export async function inspectPage(page, input = {}) {
 
     for (const table of doc.querySelectorAll('table')) {
       if (!visible(table) || consumedTables.has(table) || tables.length >= 5) continue;
-      const headers = [...table.querySelectorAll('thead th, tr:first-child th')].map(th => clean(th.innerText)).filter(Boolean);
-      const bodyRows = [...table.querySelectorAll('tbody tr')].filter(visible);
+      const headers = [...table.querySelectorAll('thead th, tr:first-child th')].map(th => clean(th.innerText));
+      const bodyRows = [...table.querySelectorAll('tbody tr')].filter(dataRow);
       const footerRows = [...table.querySelectorAll('tfoot tr')].filter(visible);
       if (!headers.length && !bodyRows.length) continue;
-      const sampleRows = bodyRows.slice(0, maxRows).map(tr => {
-        const cells = toCells(tr);
-        if (headers.length && cells.length === headers.length) {
-          return Object.fromEntries(headers.map((h, i) => [h, cells[i]]));
-        }
-        return cells;
-      });
+      const sampleRows = bodyRows.slice(0, maxRows).map(tr => readRow(tr, headers));
       const footerSummary = footerRows.length ? toCells(footerRows[0]) : null;
       tables.push({
         headers: headers.slice(0, 30),
@@ -821,8 +976,8 @@ export async function inspectPage(page, input = {}) {
     }
 
     const modals = [];
-    for (const scopeDoc of (doc === document ? [document] : [doc, document])) {
-      for (const modal of scopeDoc.querySelectorAll('.nc-modal, .u-modal, .ant-modal, [role="dialog"]')) {
+    for (const scopeDoc of (doc === root ? [root] : [doc, root])) {
+      for (const modal of scopeDoc.querySelectorAll('.nc-modal, .u-modal, .wui-modal, .ant-modal, [role="dialog"]')) {
         if (!visible(modal)) continue;
         const mTitle = clean(modal.querySelector('.u-modal-title, .ant-modal-title, .modal-title, h4, h3')?.innerText);
         const mBtns = [...modal.querySelectorAll('button')].filter(visible).map(b => clean(b.innerText)).filter(Boolean);
@@ -836,8 +991,8 @@ export async function inspectPage(page, input = {}) {
     }
 
     const toasts = [];
-    for (const scopeDoc of (doc === document ? [document] : [doc, document])) {
-      for (const el of scopeDoc.querySelectorAll('.toast, .nc-message, .u-message, .ant-message-notice, .ant-notification-notice')) {
+    for (const scopeDoc of (doc === root ? [root] : [doc, root])) {
+      for (const el of scopeDoc.querySelectorAll('.toast, .toast-zijinyun-project, .nc-message, .u-message, .wui-message, .ant-message-notice, .ant-notification-notice')) {
         if (!visible(el)) continue;
         const txt = clean(el.innerText);
         if (txt) toasts.push(txt.slice(0, 200));
@@ -854,9 +1009,11 @@ export async function inspectPage(page, input = {}) {
       topUrl,
       hash,
       nodeKey,
+      activeTab,
+      frames,
       frameUrl,
       framePath,
-      iframeCount: document.querySelectorAll('iframe').length,
+      iframeCount: root.querySelectorAll('iframe').length,
       hasTopAjax,
       hasFrameAjax,
       title,
@@ -1144,7 +1301,9 @@ export async function arapOpeningSummary(page, input = {}) {
   await ensureNcCloudUrl(page, input.runUrl, timeoutMs);
 
   const currentModuleOk = await page.evaluate(modulePath => {
-    const frame = document.querySelector('#mainiframe');
+    const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+    const [frame, other] = [...root.querySelectorAll('#mainiframe')].filter(f => f.getClientRects().length);
+    if (other) throw new Error('Multiple active business frames');
     const path = frame?.contentWindow?.location?.pathname || '';
     return path.startsWith(modulePath);
   }, spec.modulePath);
@@ -1166,7 +1325,9 @@ export async function arapOpeningSummary(page, input = {}) {
   const snapshot = await page.evaluate(({ modulePath, maxSampleRows }) => {
     const visible = el => Boolean(el && el.getClientRects && el.getClientRects().length > 0);
     const clean = t => String(t ?? '').replace(/\s+/g, ' ').trim();
-    const frame = document.querySelector('#mainiframe');
+    const root = document.querySelector('iframe#forwardFrame')?.contentDocument || document;
+    const [frame, other] = [...root.querySelectorAll('#mainiframe')].filter(f => f.getClientRects().length);
+    if (other) throw new Error('Multiple active business frames');
     const doc = frame?.contentDocument;
     if (!doc?.body || doc.readyState === 'loading') return { notReady: true };
     const actualPath = frame.contentWindow?.location?.pathname || '';
@@ -1180,9 +1341,9 @@ export async function arapOpeningSummary(page, input = {}) {
 
     const searchFields = [];
     const seenSearch = new Set();
-    const searchRoot = doc.querySelector('.nc-bill-search-area, .search-area, .NCC-search-area') || doc;
-    for (const item of searchRoot.querySelectorAll('.search-area-contant .refer-wrapper, .u-form-item, .form-item, .search-item, .refer-wrapper, .nc-search-item')) {
-      if (!visible(item)) continue;
+    const searchRoot = doc.querySelector('.nc-bill-search-area, .search-area, .NCC-search-area, .lightapp-component-search') || doc;
+    for (const item of searchRoot.querySelectorAll('.search-item-wrap, .u-form-item, .form-item, .search-item, .refer-wrapper, .nc-search-item')) {
+      if (!visible(item) || item.parentElement.closest('.search-item-wrap')) continue;
       const label = clean(item.querySelector('label, .form-item-label, .item-label, .refer-placeholder')?.innerText
         || item.querySelector('input')?.getAttribute('placeholder')
         || item.getAttribute('fieldid') || '');
@@ -1203,13 +1364,13 @@ export async function arapOpeningSummary(page, input = {}) {
     let dataSource = 'dom';
 
     // 1. Prefer split u-table pairing (.u-table-header + .u-table-body) used by NC Cloud grids.
-    for (const container of doc.querySelectorAll('.u-table-content, .u-table-scroll, .nc-table, .lightapp-component-simpleTable')) {
+    for (const container of doc.querySelectorAll('.base-table-next, .u-table-content, .u-table-scroll, .nc-table, .lightapp-component-simpleTable')) {
       if (!visible(container)) continue;
       const hTbl = container.querySelector('.u-table-header table');
-      const bTbl = container.querySelector('.u-table-body table');
+      const bTbl = container.querySelector('.u-table-body table, table.table-next-body');
       if (!hTbl || !bTbl || hTbl === bTbl) continue;
       const h = [...hTbl.querySelectorAll('thead th, tr:first-child th')].map(th => clean(th.innerText));
-      const bRows = [...bTbl.querySelectorAll('tbody tr')].filter(visible);
+      const bRows = [...bTbl.querySelectorAll('tbody tr:not(.empty-table)')].filter(visible);
       if (h.length || bRows.length) {
         headers = h;
         for (const tr of bRows) {
@@ -1229,7 +1390,7 @@ export async function arapOpeningSummary(page, input = {}) {
     }
 
     // 2. Fallback to standard single <table>.
-    if (!rows.length) {
+    if (!rows.length && dataSource !== 'split_table') {
       const candidateTables = [...doc.querySelectorAll('table')].filter(visible);
       candidateTables.sort((a, b) => {
         const aBody = a.querySelectorAll('tbody tr').length;
@@ -1240,7 +1401,7 @@ export async function arapOpeningSummary(page, input = {}) {
       const table = candidateTables[0] || null;
       if (table) {
         if (!headers.length) headers = [...table.querySelectorAll('thead th, tr:first-child th')].map(th => clean(th.innerText));
-        const allBodyRows = [...table.querySelectorAll('tbody tr')].filter(visible);
+        const allBodyRows = [...table.querySelectorAll('tbody tr:not(.empty-table)')].filter(visible);
         for (const tr of allBodyRows) {
           const cells = [...tr.querySelectorAll('td')].map(td => clean(td.innerText));
           if (!cells.length) continue;

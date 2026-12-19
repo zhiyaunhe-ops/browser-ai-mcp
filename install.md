@@ -35,6 +35,8 @@ node src/mcp.js --help
 
 本机 Eval 需要 Python 3.11+。MCP 自带 YonClaw Toolkit 的评估模块；安装此仓库后，其他 AI 可以用同一个本机数据目录读取交接、提交评估并追踪后续实测。已有独立 Toolkit 的用户可用 `BROWSER_AI_REVIEW_TOOLKIT` 指定外部 `runtime/review.py`，用 `BROWSER_AI_REVIEW_PYTHON` 指定解释器。
 
+产品版本识别使用 MCP 随附的规则，外部评审程序不改变执行目录。高级版业务查询的独立应用与 Windows 依赖见[高级版绑定说明](ncc-fastpath.md)。
+
 评估 AI 可从 `eval_packet.sessionSearch` 取得当前机器的候选日志目录；详见[在本机找回对应会话](references/browser-eval.md#在本机找回对应会话)。
 
 升级时用新版 Browser MCP 打开一次原数据目录。它为已有评估提供 `browser_review_attempts_v1` 和 `browser_review_evidence_v1` 两个只读日志视图，供 Toolkit 读取原评估、验收条件和证据引用。
@@ -73,6 +75,24 @@ console.log(JSON.stringify({ mcpServers: { 'browser-ai': server } }, null, 2))
 在客户端的 MCP 设置中添加名为 `browser-ai` 的 **stdio** 服务。使用 JSON 的客户端将输出中的 `browser-ai` 条目合并到已有的 `mcpServers` 下，使用表单或其他配置格式的客户端分别填入 `command`、`args` 和 `env`。
 
 保存后，重启客户端管理的 MCP 服务，让客户端持有 Node 进程。使用默认数据目录即可，通常无需另外配置启动目录。
+
+### 核对用友版本分流
+
+所有执行客户端都用 `browser-ai`。同一连接可交替处理两版任务，目录和脚本按 run 隔离。要让不同客户端共用默认站点，可在 MCP 数据目录（默认 `~/.browser-ai`）建立 `edition-sites.json`，只填站点，不放账号、密钥或会话：
+
+```json
+{
+  "flagship": "https://global.yonyoucloud.com",
+  "advanced": "https://erp.example.test"
+}
+```
+
+用实际地址替换示例。显式 `url` 优先，其次使用客户端自身的站点绑定，最后使用共享站点。站点配置不授予登录身份。用以下两条登记检查分流，不会打开浏览器：
+
+- `run_begin({goal:"只查字段读取入口"})` 取客户端 `baseUrl` 或 `flagship`，回执为 `超级版和旗舰版`，字段目录分组是 `fields`。
+- `run_begin({goal:"只查应付单接口定义",domain_tag:"高级版"})` 取绑定环境的 `ASP_BIP_UAT_URL` 或 `advanced`，接口目录分组是 `ncc_openapi`。
+
+没有站点配置时直接传实际 `url`。普通网页用 `browser_run.web`。只在启动端已配置菜单快照时提供 `employeeRoute`；页面仍须核实当前身份和权限。
 
 默认的 `browser-ai` 提供通用执行、发现与验收工具。确定产品版本后，`product_tools` 按当前 run 和业务动作返回可用操作及参数，客户端可在同一入口调用。完整工作台集成使用 `--tools all`。评审会话单独启用同一入口的 `--tools review`，服务名使用 `browser-ai-review`，数据目录与执行端一致。操作见[已交接运行的评审指南](skills/mcp-evaluation/references/browser-ai-review.md)。
 

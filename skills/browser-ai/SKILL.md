@@ -1,32 +1,28 @@
 ---
 name: browser-ai
-description: 启动 MCP 时先按 domain_tag 锁定用友产品版本，再走对应版本的 product_tools 快车道或可复用流程，执行页面任务并回读验收结果。
+description: 用友旗舰版、高级版（NC Cloud）业务 MCP：查 OpenAPI 定义、查询和修改单据、筛选网页、核对配置。新任务先用 browser-ai 的 run_begin。
 ---
 
 # Browser AI
 
-## 第一步：启动 MCP 时先选 `domain_tag`（禁止放到最后）
+## 先按站点选择版本
 
-调用 `run_begin` 时，**先把 `domain_tag` 选好放在最前面**。单次任务默认只服务一个版本（除非明确是跨版本对比）；确定 `domain_tag` 后，`product_tools` 和 `script_find` 会直接锁定该版本的快车道：
+已绑定用友站点时，`run_begin` 只传 `{"goal":"任务目标"}` 即用旗舰版。明确要高级版时加 `domain_tag:"高级版"`。用户给了网址就原样传 `url`，由站点分流，不猜地址。一个 run 只用一个版本，比较两版分别登记。
 
-| 场景 | `domain_tag` 填写值 | 自动识别规则 | 快车道加载方式 |
-| --- | --- | --- | --- |
-| **旗舰版 / 超级版（默认主力）** | `超级版和旗舰版` | 网址主机含 `yonyoucloud`（不含 `/nccloud`）自动归入 | 确认版本后注入旗舰版 `product_tools`（`config_sync`、`fields`、`metadata`、`designer`、`page`、`rule`、`cli`）与旗舰版流程/记忆 |
-| **高级版 / NC Cloud** | `高级版` | IP 主机或 `/nccloud` 路径自动归入 | 确认版本后按需弹出高级版 `product_tools` 与高级版流程/记忆（详见[高级版快车道](../../ncc-fastpath.md)） |
-| **YonBuilder 离线开发** | `YonBuilder` | 显式传入 | 确认版本后注入 YonBuilder 工具目录 |
+`yonyoucloud.com`、`yonyoucloud.cn` 及其子域归旗舰版，IP、`/nccloud` 和高级版门户归高级版。未识别的普通网页直接用 `browser_run.web`；使用产品目录时再传已确认的 `domain_tag`。 旗舰版和超级版共用 `超级版和旗舰版`，YonBuilder 单独填 `YonBuilder`。不要把项目名和环境名拼进版本。
 
-项目名和环境名（如 UAT、生产、组织编码）不要拼入 `domain_tag`。未识别且未显式传入 `domain_tag` 时，`product_tools` 保持关闭并要求先确认版本，不注入另一版本的工具契约、流程简报和历史经验。
+## 查本版工具和业务流程
 
-## 第二步：按 `editionRoute` 走本版本快车道与业务流程
-
-1. **先看 `run_begin` 返回的 `editionRoute` 和 `scriptCache.matches`。** 优先调用 `editionRoute.productToolActions` 对应的 `product_tools` 快车道或已命中流程，不要一上来手写裸 DOM 点按和截图试错。
+1. **先看 `editionRoute`。** 用本次 `runId` 调 `product_tools`。只看分组传 `{runId,action}`；已知操作传 `{runId,operation,args}`，参数全放进 `args`。查数和网页筛选省略 `criteria`。有 `start` 或 `nextCall` 时按回执替换占位值；筛选后另读当前条件、总条数和行样本，用回读 `executionId` 标明证据。 正式验收才传 `criteria`，例如 `[{"id":"rows","path":"total","equals":3}]`。回读符合要求且返回了 `finishExample` 时，可用其中的观察引用交接。
 2. **旗舰版 / 超级版：** 批量配置优先用 [配置快车道](../../config-sync.md)（`product_tools(action:"config_sync")`），其余按动作选 `fields`、`metadata`、`designer`、`page`、`rule` 或 `cli`。
-3. **高级版（NC Cloud）：** 选定 `domain_tag: "高级版"` 后，按 `run_begin.editionRoute` 弹出的高级版分组调用 `product_tools`，需要详细契约时再读 [高级版快车道](../../ncc-fastpath.md)。
+3. **高级版：** 查询和已获授权的修改按本次 OpenAPI 目录办理。只查接口用业务对象名定位动作，再按 `apiId` 查定义；只看主键和必填项传 `requiredOnly:true`，定义已齐就答复。网页筛选走工作台，按当前页 `filterExample` 传 `nodeKey` 与 `fields`，不能用业务接口代替页面回读。详见[高级版操作](../../ncc-fastpath.md)。
 4. **用业务域、对象和动作匹配流程。** 把三者写进 `goal`，例如「供应商管理：查看供应商-集团的导入入口」或「费用管理：核对报销单表头金额」。任务中途换域或换动作，在同一 run 用 `script_find`，将本步业务意图填入 `intent`。只查目录时传 `criteria: []`；实际执行业务时登记独立验收条件。
 
 只问入口时引用目录的操作名、必填参数和示例，不调用具体操作。只查已有验收时，用已有 runId 调用 `run_get(view:"status")` 取回观察与最终引用；不传 view 仍返回完整历史。查询设计资料可用 designer 组的 `yonbuilder_design_knowledge`，引用命中项的版本和文档 ID。离线目录不能证明当前页面已注册哪些动作。
 
 ## 页面操作与验收
+
+普通网页用 `browser_run.web`，顶层页面只传 `steps`，同源内嵌页加从外到内的 `frames`。填写和点击用 `execute` 与唯一 `requestId`，观察用 `waitFor`。失败先看 `result.failedAt` 和 `trace`。
 
 从工作台查单时，在同一 run 传 `browser_run({runId,purpose:"execute",mdf:{menu:"菜单名",billCode:"单号",headerLabels:["页面标签"]}})`。只查显示用空 criteria。绑定的普通员工可加 `mdf.employee:{name,department,title}` 核对姓名、部门和工作台标题。YonCode 省略 requestId 和 waitMs 时自动等候查单结果，收到 queryReceipt 后按字段和缺口答复，无须另行 run_finish。脚本写入仍须唯一 requestId 和独立回读。
 

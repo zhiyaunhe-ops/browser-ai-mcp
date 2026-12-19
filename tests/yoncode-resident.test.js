@@ -40,6 +40,13 @@ test('independent stdio clients share the host but not protocol state', {
     const names = await tools(c);
     assert.ok(names.includes('browser_run') && !names.includes('eval_pending'));
     assert.equal(names.includes('asp_ui_template_update_field'), c === b);
+    const call = async (name, args) => (await c.callTool({ name, arguments: args })).structuredContent.data;
+    const flagship = await call('run_begin', { goal: '只查工作台入口', url: 'https://global.yonyoucloud.com/' });
+    const advanced = await call('run_begin', { goal: '只查接口目录', url: 'https://erp.example.test/nccloud/' });
+    const declared = await call('product_tools', { runId: flagship.runId, action: 'workbench' });
+    assert.ok(declared.operations.some(op => op.operation === 'asp_workbench_query_templates'));
+    assert.deepEqual((await call('product_tools', { runId: advanced.runId, action: 'workbench' })).operations, []);
+    assert.ok(advanced.editionRoute.productToolActions.includes('ncc_openapi'));
   }
   await reviewer.close();
   const begin = c => c.callTool({ name: 'run_begin', arguments: {

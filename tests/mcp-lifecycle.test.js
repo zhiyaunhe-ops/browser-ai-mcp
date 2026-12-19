@@ -278,7 +278,7 @@ test('MCP exposes tools and completes a verified memory workflow with idempotent
   assert.deepEqual(listed.tools.map(item => item.name).sort(), [
     'asp_ui_template_update_field', 'asp_ui_template_verify_batch', 'asp_workbench_open_node', 'asp_workbench_query_general_applications', 'asp_workbench_query_templates', 'browser_run', 'eval_packet', 'eval_pending', 'eval_session_context', 'eval_submit', 'evidence_query', 'memory_get', 'memory_search', 'product_tools', 'recipe_draft', 'review_apply', 'review_history', 'review_improve', 'review_improvements', 'review_observe', 'run_begin', 'run_finish', 'run_get', 'run_step', 'run_summary', 'script_find', 'workflow_bill_predict',
     'yonbuilder_app_get', 'yonbuilder_app_list', 'yonbuilder_bizobj_list', 'yonbuilder_cli', 'yonbuilder_current_page', 'yonbuilder_design_knowledge', 'yonbuilder_designer_action',
-    'yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set', 'yonbuilder_interaction_rule', 'yonbuilder_open', 'yonbuilder_page_list', 'yonbuilder_workflow',
+    'yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set', 'yonbuilder_interaction_rule', 'yonbuilder_interaction_rule_get', 'yonbuilder_open', 'yonbuilder_page_list', 'yonbuilder_workflow',
   ]);
 
   for (const argv of [
@@ -1071,16 +1071,19 @@ test('Toolkit central eval actions read and submit a Browser handoff offline', a
   const provider = path.resolve(__dirname, '../scripts/review-provider.js');
   const db = path.join(dataDir, 'tasks.sqlite');
   const central = (action, args) => {
-    const proc = spawnSync('python3', [app, '--db', db, 'call', action], {
+    const proc = spawnSync(process.platform === 'win32' ? 'python' : 'python3', [app, '--db', db, 'call', action], {
       input: JSON.stringify(args), encoding: 'utf8', env: { ...process.env, BROWSER_AI_DATA_DIR: dataDir,
         YONCLAW_BROWSER_REVIEW_PROVIDER: provider, YONCLAW_BROWSER_NODE: process.execPath },
     });
     assert.equal(proc.status, 0, proc.stderr);
     return JSON.parse(proc.stdout).data;
   };
+  const advanced = await call('run_begin', { requestId: 'advanced-live', url: 'https://erp.example.test/nccloud/',
+    goal: 'ASP 费控业务查询', domain_tag: '高级版' });
   const run = await call('run_begin', { requestId: 'central-start', url: 'https://example.test/', goal: 'Inspect fixture', criteria: [], domain_tag: '超级版和旗舰版' });
   await call('run_finish', { runId: run.runId, requestId: 'central-finish', outcome: 'unknown', note: 'No readback.' });
   assert.ok(central('eval_pending', { domain_tag: '超级版和旗舰版' }).runs.some(item => item.runId === run.runId));
+  assert.ok((await call('product_tools', { runId: advanced.runId })).actions.includes('ncc_openapi'));
   assert.equal(central('eval_pending', { domain_tag: '其他版本' }).runs.some(item => item.runId === run.runId), false);
   const packet = central('eval_packet', { runId: run.runId });
   assert.equal(packet.reviewKey, 'central-finish');

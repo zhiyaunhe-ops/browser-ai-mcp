@@ -6,10 +6,13 @@ const { spawnSync } = require('node:child_process');
 const { existsSync } = require('node:fs');
 const path = require('node:path');
 
-const toolkitEntry = () => clientEnv().BROWSER_AI_REVIEW_TOOLKIT || path.join(__dirname, '..', 'vendor', 'review', 'review.py');
+const bundled = path.join(__dirname, '..', 'vendor', 'review', 'review.py');
 
 function callReviewToolkit(command, input, args = []) {
-  const entry = toolkitEntry();
+  // Edition routing is part of this MCP's execution contract. Older external
+  // evaluators do not understand NC Cloud URLs, tools or previous_tag.
+  const editionLookup = command === 'resolve-domain' || command === 'resolve-domains';
+  const entry = editionLookup ? bundled : clientEnv().BROWSER_AI_REVIEW_TOOLKIT || bundled;
   const python = clientEnv().BROWSER_AI_REVIEW_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const failure = (code, message) => Object.assign(new Error(message), { code });
   const result = spawnSync(python, ['-B', '-X', 'utf8', entry, command, ...args], {
@@ -38,7 +41,7 @@ function callReviewToolkit(command, input, args = []) {
 }
 
 function resolveDomainTag(input) {
-  if (input.domain_tag === undefined && !input.business_tool && !existsSync(toolkitEntry())) return undefined;
+  if (input.domain_tag === undefined && !input.business_tool && !existsSync(bundled)) return undefined;
   try {
     return callReviewToolkit('resolve-domain', input).domain_tag ?? undefined;
   } catch (error) {
@@ -48,7 +51,7 @@ function resolveDomainTag(input) {
 }
 
 function resolveDomainTags(items) {
-  if (!items.length || !existsSync(toolkitEntry())) return [];
+  if (!items.length || !existsSync(bundled)) return [];
   try {
     return callReviewToolkit('resolve-domains', { items }).domain_tags;
   } catch (error) {

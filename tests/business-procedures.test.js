@@ -23,7 +23,10 @@ function pageWith(globals) {
 }
 
 test('business intent finds the right read-only package in its supported edition', () => {
-  for (const [goal, id] of [['核对费用草稿字段', draftId], ['对照单据中英文标签', labelsId]]) {
+  const flagship = new Set(cache.forEdition('旗舰版').map(p => p.id));
+  assert.deepEqual(cache.forEdition('高级版').filter(p => flagship.has(p.id)).map(p => p.id), []);
+  for (const [goal, id] of [['核对费用草稿字段', draftId], ['对照单据中英文标签', labelsId],
+    ['核对审批流转记录', 'approval-history-nodes'], ['核对报销单表头总金额', 'bill-detail-header-amount']]) {
     const matches = cache.match({ edition: '旗舰版', goal });
     assert.deepEqual(matches.map(p => p.id), [id]);
     assert.equal(matches[0].purpose, 'observe');
