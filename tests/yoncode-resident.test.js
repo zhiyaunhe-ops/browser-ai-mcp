@@ -2,17 +2,46 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { existsSync, mkdtempSync, rmSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 const { createService } = require('../src/service');
+const { retirePrevious } = require('../src/yoncode-resident');
 
-test('independent stdio clients share the host but not protocol state', {
-  skip: process.platform !== 'win32', timeout: 30000
-}, async t => {
+test('only busy predecessors are rechecked after the last client disconnects', async () => {
+  const probes = [], retries = [];
+  let busy = true;
+  const hosts = retirePrevious(async version => {
+    probes.push(version);
+    if (version === 'v45') return { draining: !busy };
+    if (version === 'v40') return { draining: true };
+    throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+  }, later => retries.push(later));
+  hosts.scan('execution');
+  hosts.scan('dsh');
+  assert.equal(probes.includes(true), false);
+  hosts.scan('yoncode');
+  hosts.scan('yoncode');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(probes.length, new Set(probes).size);
+  assert.equal(probes.includes(true), true);
+  assert.equal(hosts.remaining, 1);
+  assert.equal(retries.length, 1);
+  busy = false;
+  await retries.shift()();
+  assert.equal(probes.at(-1), 'v45');
+  assert.equal(hosts.remaining, 0);
+  assert.equal(retries.length, 0);
+});
+
+const binary = join(__dirname, '../native/target/release/browser-ai-stdio.exe');
+for (const native of [false, true]) test(
+  (native ? 'native' : 'Node') + ' stdio clients share the host but not protocol state', {
+    skip: process.platform !== 'win32' || (native && !existsSync(binary)), timeout: 30000
+  }, async t => {
   const directory = mkdtempSync(join(tmpdir(), 'browser-resident-'));
   const env = { ...process.env, BROWSER_AI_DATA_DIR: directory, BROWSER_AI_PROCEDURES_DIR: '' };
   const control = action => JSON.parse(execFileSync(process.execPath,
@@ -25,14 +54,20 @@ test('independent stdio clients share the host but not protocol state', {
   async function client(args = ['execution', '--yoncode'], config = {}) {
     const c = new Client({ name: 'test', version: '1' });
     clients.push(c);
-    await c.connect(new StdioClientTransport({ command: process.execPath,
-      args: [require.resolve('../src/mcp'), '--tools', ...args], env: { ...env, ...config } }));
+    const prefix = native ? [process.execPath, require.resolve('../src/stdio-setup')] : [require.resolve('../src/mcp')];
+    await c.connect(new StdioClientTransport({ command: native ? binary : process.execPath,
+      args: [...prefix, '--tools', ...args], env: { ...env, ...config } }));
     return c;
   }
   const reviewer = await client(['review']);
   const [a,b,dsh] = await Promise.all([client(), client(['execution']), client(['execution', '--dsh'])]);
   const first = control('--status');
   assert.equal(first.sessions, 4);
+  assert.throws(() => control('--stop-idle'),
+    error => error.status === 2 && JSON.parse(error.stdout).draining === false);
+  // More than one pipe buffer in each direction; no framing by the forwarder.
+  await a.request({ method: 'ping', params: { _meta: { payload: '测试'.repeat(32768) } } },
+    require('zod').z.object({}), { timeout: 5000 });
   const tools = async c => (await c.listTools()).tools.map(t => t.name);
   const review = await tools(reviewer);
   assert.ok(review.includes('eval_pending') && !review.includes('browser_run'));

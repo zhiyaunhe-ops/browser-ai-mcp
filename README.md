@@ -27,6 +27,10 @@
 
 用户页、固定空间、检测到未保存编辑的页面和结果不明的操作不自动轮换。找不到可回收页时，用 `await task.tabs()` 查看可复用的页。YonCode 已用完的空间通过 `run_finish({runId, outcome, keepPages: []})` 明确交还，最多保留 30 秒供接续；新 run 需要额度时优先回收最早交还的空闲空间。省略 keepPages 时保留原会话结束后的回收策略。
 
+可用物理内存低于 3 GiB 时，共享服务依次启动新空间，已有空间和原生 API 仍可并行使用。用原 executionId 查询排队中的轮次。此时显式交还的空间会提前检查，只有全部页面都属于代理且没有检测到编辑或忙碌状态才会关闭。
+
+Windows 下运行 `node src/yoncode-resident.js --status`，用 `sessions` 查看当前连接数，`spaceStarts` 查看等待或正在启动的空间，`retiringHosts` 查看尚未退出的旧后台。新后台每分钟只复查仍忙的旧后台，待连接、在途操作和回收任务全部结束再通知它退出。默认使用 Node 连接；[Rust 连接器](native/README.md)可单独试用。
+
 ## 开发
 
 本仓库统一在 `main` 维护。默认启动使用版本目录；YonCode 使用 `node src/mcp.js --tools execution --yoncode`，无需切换分支。角色绑定的工作台续登、查询回执和空间交接按宿主启用。独立配置继续支持显式 CLI 会话和指定目标租户。

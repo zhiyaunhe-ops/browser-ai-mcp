@@ -42,6 +42,7 @@ function makeStore() {
   const records = [];
   return {
     directory: join(tmpdir(), 'script-cache-service-fixture'),
+    legacyDomainContexts() { return []; },
     records,
     get(kind, id) { return data.get(`${kind}:${id}`); },
     put(kind, id, value) { data.set(`${kind}:${id}`, value); return value; },
@@ -64,11 +65,10 @@ function makeStore() {
 }
 
 function makeService(cache) {
-  const service = Object.create(BrowserService.prototype);
+  const service = new BrowserService({ store: makeStore(), scriptCache: cache });
   let nextId = 0;
   let calls = 0;
   const runs = [];
-  service.store = makeStore();
   service.memory = { pageRules: () => [], search: () => ({ domainRules: [], matches: [] }) };
   service.ego = {
     run: async options => {
@@ -82,11 +82,6 @@ function makeService(cache) {
   service.id = () => `test-${++nextId}`;
   service.waitMs = 100;
   service.ownerId = 'owner1';
-  service.pageRuns = new Map();
-  service.pending = new Map();
-  service.closed = false;
-  service.scriptCache = cache;
-  service.scriptBriefings = new Map();
   return { service, calls: () => calls, runs: () => runs };
 }
 

@@ -118,27 +118,43 @@ function managedTabs(tabs) {
     .sort((a,b) => Number(a.label.slice(1)) - Number(b.label.slice(1)));
 }
 
+async function idlePage(page) {
+  return page.evaluate(() => {
+    function clean(doc) {
+      if (!doc || doc.readyState !== 'complete' ||
+          doc.querySelector('[contenteditable]:not([contenteditable="false"]),[aria-busy="true"],dialog[open]')) return false;
+      return [...doc.querySelectorAll('input,textarea,option,iframe')].every(el => {
+        if (el.tagName === 'IFRAME') return clean(el.contentDocument);
+        if (el.tagName === 'OPTION') return el.selected === el.defaultSelected ||
+          (!el.parentElement.multiple && el.index === 0 && !el.parentElement.querySelector('[selected]'));
+        if (['checkbox','radio'].includes(el.type)) return el.checked === el.defaultChecked;
+        return el.value === el.defaultValue;
+      });
+    }
+    return clean(document);
+  });
+}
+
+// Finishing a whole space cannot skip a single edited or user-owned tab.
+export async function canReleaseSpace(task) {
+  try {
+    const tabs = await task.tabs();
+    const managed = managedTabs(tabs);
+    if (managed.length !== tabs.length) return false;
+    for (const tab of managed) if (!await idlePage(task.page(tab.label))) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function oldestIdle(task, tabs, c, keep) {
   if (!c.canRotate || !await c.canRotate()) return;
   for (const tab of managedTabs(tabs)) {
     if (tab.label === keep) continue;
     const page = task.page(tab.label);
     try {
-      const idle = await page.evaluate(() => {
-        function clean(doc) {
-          if (!doc || doc.readyState !== 'complete' ||
-              doc.querySelector('[contenteditable]:not([contenteditable="false"]),[aria-busy="true"],dialog[open]')) return false;
-          return [...doc.querySelectorAll('input,textarea,option,iframe')].every(el => {
-            if (el.tagName === 'IFRAME') return clean(el.contentDocument);
-            if (el.tagName === 'OPTION') return el.selected === el.defaultSelected ||
-              (!el.parentElement.multiple && el.index === 0 && !el.parentElement.querySelector('[selected]'));
-            if (['checkbox','radio'].includes(el.type)) return el.checked === el.defaultChecked;
-            return el.value === el.defaultValue;
-          });
-        }
-        return clean(document);
-      });
-      if (idle && (!c.network || await c.network.canRetire(tab.label))) return page;
+      if (await idlePage(page) && (!c.network || await c.network.canRetire(tab.label))) return page;
     } catch { /* Navigating or inaccessible pages are not eviction candidates. */ }
   }
 }

@@ -27,7 +27,7 @@ function fixture(t) {
     dataDir, scheduled, closedSpaces, advance: ms => { now += ms; }, now: () => now,
     open(yoncodeCleanup = true) {
       const service = createService({
-        dataDir, yoncodeCleanup, clock: () => now, waitMs: 100,
+        dataDir, yoncodeCleanup, clock: () => now, waitMs: 100, lowMemory: () => false,
         startCleanupWorker: (_, runId) => { scheduled.push(runId); return process.pid; },
         egoAdapter: {
           run: async ({pageAllowance}) => ({ state: 'succeeded', spaceId: 41, result: { ready: true }, executionStopped: true,
@@ -55,6 +55,76 @@ async function start(service) {
   return { runId, requestId: 'finish', outcome: 'succeeded',
     verification: [{ criterionId: 'ready', observationId: read.observationId }] };
 }
+
+test('pressure shortens only a safe, explicit hand-back and releases session-only references', async t => {
+  for (const keepPages of [undefined, ['p1'], []]) {
+    const f = fixture(t), service = f.open();
+    service.lowMemory = () => true;
+    const args = await start(service);
+    await service.finish({ ...args, keepPages });
+    const run = service.run(args.runId);
+    assert.equal(service.scriptBriefings.has(args.runId), false);
+    assert.equal(service.yoncodeRuns.has(args.runId), false);
+    const released = keepPages?.length === 0;
+    assert.equal(run.cleanup.dueAt, released ? f.now() : null);
+    assert.equal(!!run.cleanup.checkIdlePages, released);
+    await service.flushDeferredCleanup(args.runId);
+    assert.equal(f.closedSpaces.length, released ? 1 : 0);
+    assert.ok(service.executions(args.runId)[0].observationId);
+  }
+});
+
+test('pressure never retires a mixed, edited or unreadable space', async () => {
+  const { canReleaseSpace } = await import('../scripts/ego-memo.mjs');
+  const tabs = [{ label: 'p1', openedBy: 'agent' }];
+  const task = { tabs: async () => tabs, page: label => ({ evaluate: async () => label === 'p1' }) };
+  assert.equal(await canReleaseSpace(task), true);
+  tabs.push({ label: 'p2', openedBy: 'agent' });
+  assert.equal(await canReleaseSpace(task), false);
+  tabs[1].openedBy = 'unknown';
+  assert.equal(await canReleaseSpace(task), false);
+  tabs.pop();
+  task.page = () => { throw new Error('inaccessible'); };
+  assert.equal(await canReleaseSpace(task), false);
+});
+
+test('only cold starts wait under memory pressure; duplicate requests and disconnected waiters never dispatch twice', async t => {
+  const host = fixture(t).open(false);
+  const launches = [];
+  host.ego.run = () => new Promise(resolve => launches.push(resolve));
+  const session = () => createService({ sharedHost: host, waitMs: 0 });
+  const a = session(), b = session(), c = session(), d = session();
+  const begin = (service, key) => service.begin({ requestId: key, goal: 'inspect', url: 'https://example.test/' }).runId;
+  const read = (service, runId, requestId = 'read') => service.browserRun({ runId, requestId, purpose: 'observe', code: 'return 1' });
+  const first = begin(a, 'a'), second = begin(b, 'b'), third = begin(c, 'c'), fourth = begin(d, 'd');
+  const one = await read(a, first);
+  const two = await read(b, second);
+  assert.equal(launches.length, 2);
+  c.lowMemory = d.lowMemory = () => true;
+  const three = await read(c, third);
+  assert.equal(three.state, 'queued');
+  assert.equal((await read(c, third)).executionId, three.executionId);
+  const four = await read(d, fourth);
+  d.close();
+  assert.equal(launches.length, 2);
+  const finish = async (n, view) => {
+    launches[n]({ state: 'succeeded', spaceId: n + 10, executionStopped: true, pageUsage: { agentPages: 1 } });
+    await host.pending.get(view.executionId);
+  };
+  await finish(0, one);
+  a.lowMemory = () => true;
+  const warm = await read(a, first, 'another');
+  assert.equal(warm.state, 'running');
+  await finish(2, warm);
+  await finish(1, two);
+  assert.equal(launches.length, 4);
+  await finish(3, three);
+  await host.pending.get(four.executionId);
+  assert.equal(host.executions(fourth)[0].error.code, 'DISPATCH_NOT_STARTED');
+  assert.equal(host.spaceStarts.size, 0);
+  assert.equal(launches.length, 4);
+  a.close(); b.close(); c.close();
+});
 
 test('one agent shares two pages across runs; another agent and a continuation retain their own rights', async t => {
   const f = fixture(t);
@@ -103,6 +173,26 @@ test('OpenAPI reads and writes at capacity do not borrow or reclaim an Ego page'
   assert.equal(service.run(runId).reservedPages, undefined);
   assert.equal(service.pageRuns.size, 2);
   assert.equal(f.closedSpaces.length, 0);
+});
+
+test('an edited space remains charged until a checked cleanup can finish', async t => {
+  const f = fixture(t), service = f.open();
+  service.lowMemory = () => true;
+  const args = { ...await start(service), keepPages: [] };
+  const checks = [];
+  service.ego.finish = async cleanup => {
+    checks.push(cleanup.checkIdlePages);
+    return checks.length === 1
+      ? { state: 'failed', executionStopped: true, finishDispatched: false,
+          error: { code: 'EGO_TASK_SPACE_NOT_IDLE', mayHaveLateEffects: false } }
+      : { state: 'succeeded', executionStopped: true, finishDispatched: true };
+  };
+  await service.finish(args);
+  await service.flushDeferredCleanup(args.runId);
+  assert.equal(service.pageAllowance({ name: 'other' }), 1);
+  await service.finish({ ...args, requestId: 'checked-again', retryCleanup: true });
+  assert.deepEqual(checks, [true, true]);
+  assert.equal(service.pageAllowance({ name: 'other' }), 2);
 });
 
 test('a third run can reclaim an explicitly surrendered space but not a retained one', async t => {

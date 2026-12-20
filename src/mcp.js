@@ -3,12 +3,9 @@
 
 // Share only the installed stdio profiles. Explicit data directories, the
 // combined development toolset and non-Windows installations remain standalone.
-const residentRoles = new Map([
-  ['--tools execution --yoncode', 'yoncode'], ['--tools execution --dsh', 'dsh'],
-  ['--tools execution', 'execution'], ['--tools review', 'review']
-]);
-const residentRole = residentRoles.get(process.argv.slice(2).join(' '));
-if (require.main === module && process.platform === 'win32' && residentRole) {
+const residentRole = require.main === module && process.platform === 'win32' &&
+  require('./yoncode-resident').residentRoles.get(process.argv.slice(2).join(' '));
+if (residentRole) {
   require('./yoncode-resident').bridge(residentRole).catch(error => {
     console.error('Browser AI resident connection failed:', error.message);
     process.exitCode = 1;
@@ -419,14 +416,14 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
     ifChangedSince: text.optional().describe('Only for view:summary. Return notModified when the visible summary is unchanged.')
   }, args => service.get(args));
   register('run_finish', 'Close a run with its outcome and criterion-to-observation references. Success requires matching independent readbacks after the last write. For unknown, partialHandoff records the primary reason, remaining work and observed steps. Returns a bounded acknowledgement with state, feedback, acceptance and a run_get locator; read the complete evidence with run_get instead of replaying finish.' +
-    (yoncode ? ' In YonCode, the Ego space is retained for 30 seconds after the session ends.' : ''), {
+    (yoncode ? ' In YonCode, omit keepPages for the normal handoff window. An explicit [] can release idle pages sooner.' : ''), {
     runId: idempotent.runId, requestId: text.optional().describe('同一执行轮次的相同交接自动去重。显式重试清理时须指定新键。'),
     outcome: z.enum(['succeeded', 'failed', 'unknown', 'cancelled']),
     partialHandoff: partialHandoff.optional(),
     verification: z.array(z.object({ criterionId: text, observationId: text })).default([]),
     decision: z.enum(['confirmed', 'corrected', 'learned', 'no-change']).optional(),
     usedMemoryIds: z.array(text).default([]), updates: z.array(z.record(z.unknown())).max(10).default([]),
-    note: text.optional(), keepPages: z.array(text).optional().describe('每个代理保留 2 页，满额时自动轮换空闲 AI 页。YonCode 显式传 [] 交还已结束的空间，30 秒后或需要腾页时回收。'), retryCleanup: z.boolean().optional()
+    note: text.optional(), keepPages: z.array(text).optional().describe('每个代理保留 2 页。YonCode 传 [] 交还空闲空间，最多保留 30 秒；页面满额或可用内存不足 3 GiB 时可提前回收。'), retryCleanup: z.boolean().optional()
   }, (args, extra) => {
     if (args.requestId === undefined) {
       if (args.retryCleanup) throw Object.assign(new Error('Cleanup retry requires a new requestId.'), { code: 'INVALID_ARGUMENT' });

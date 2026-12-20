@@ -25,6 +25,7 @@ const { callReviewToolkit, resolveDomainTag, resolveDomainTags } = require('./re
 const problem = (code, message, details = {}) => Object.assign(new Error(message), { code, ...details });
 const EGO_PAGE_LABEL = /^[A-Za-z][A-Za-z0-9_-]*$/;
 const PAGE_LIMIT = 2;
+const LOW_MEMORY_BYTES = 3 * 1024 ** 3;
 const isEgoPageLabel = value => typeof value === 'string' && EGO_PAGE_LABEL.test(value);
 const edition = domain_tag => domain_tag ? { domain_tag } : {};
 function aspProject(sourceUrl, requestId) {
@@ -167,6 +168,10 @@ class BrowserService {
     this.ownerId = crypto.randomUUID();
     this.pageRuns = new Map(); // Per MCP connection, never the shared resident process.
     this.pending = host?.pending || new Map();
+    // Sessions share a browser, not a page budget. Only cold starts compete
+    // under pressure; existing spaces, API calls and cleanup can still proceed.
+    this.spaceStarts = host?.spaceStarts || new Set();
+    this.lowMemory = host?.lowMemory || options.lowMemory || (() => os.freemem() < LOW_MEMORY_BYTES);
     this.closed = false;
     this.yoncodeCleanup = options.yoncodeCleanup === true;
     this.startCleanupWorker = host?.startCleanupWorker || options.startCleanupWorker || startCleanupWorker;
@@ -821,14 +826,22 @@ class BrowserService {
   }
 
   launchExecution(execution, native) {
-    const claimed = this.store.transaction(() => {
-      const current = this.store.get('execution', execution.executionId);
-      if (current.state !== 'queued' || current.ownerId !== this.ownerId) return false;
-      current.state = 'running'; this.store.put('execution', current.executionId, current);
-      return true;
-    });
-    if (!claimed) return;
+    const opening = !nativeRound(execution) && execution.spaceId == null;
     const pending = (async () => {
+      if (opening && this.spaceStarts.size && this.lowMemory()) {
+        // Snapshot predecessors before registering this promise. The durable
+        // state remains queued and run_get can still observe the original ID.
+        await Promise.allSettled(this.spaceStarts);
+        if (this.closed) return;
+        if (this.clientGone || this.disconnected) return this.failUnclaimed(execution);
+      }
+      const claimed = this.store.transaction(() => {
+        const current = this.store.get('execution', execution.executionId);
+        if (current.state !== 'queued' || current.ownerId !== this.ownerId) return false;
+        current.state = 'running'; this.store.put('execution', current.executionId, current);
+        return true;
+      });
+      if (!claimed) return;
       let result;
       const started = performance.now();
       const settle = value => {
@@ -870,7 +883,11 @@ class BrowserService {
       } catch (error) { result = { state: 'outcome_unknown', executionStopped: false,
         error: { code: error.code || 'EGO_ADAPTER_FAILED', message: error.message } }; }
       settle(result);
-    })().finally(() => this.pending.delete(execution.executionId));
+    })().finally(() => {
+      this.pending.delete(execution.executionId);
+      if (opening) this.spaceStarts.delete(pending);
+    });
+    if (opening) this.spaceStarts.add(pending);
     this.pending.set(execution.executionId, pending);
     pending.catch(error => process.stderr.write(`Execution persistence failed: ${error.message}\n`));
   }
@@ -1158,7 +1175,8 @@ class BrowserService {
         run.cleanup = { executionId, runId: run.runId, spaceId: run.spaceId, name: run.name,
           state: 'pending', keep: args.keepPages || [], directory: path.join(this.store.directory, 'executions', executionId),
           requestedAt: this.now(), executionStopped: false, attempts: [...(attempts || []), previous],
-          ...(previous.dueAt != null ? { dueAt: previous.dueAt } : {}) };
+          ...(previous.dueAt != null ? { dueAt: previous.dueAt } : {}),
+          ...(previous.checkIdlePages ? { checkIdlePages: true } : {}) };
         run.state = 'finishing';
         this.store.put('run', run.runId, run);
         this.saveRequest(request, { runId: run.runId });
@@ -1238,12 +1256,15 @@ class BrowserService {
         const defer = this.yoncodeCleanup;
         const releaseIdle = args.keepPages?.length === 0 && run.state !== 'awaiting_user' &&
           !executions.some(e => e.state === 'outcome_unknown' && !e.resolution);
+        const releaseNow = defer && releaseIdle && run.spaceOwnerId === this.ownerId &&
+          run.reservedPages == null && this.lowMemory();
         run.state = defer ? (args.outcome === 'succeeded' ? 'completed' : args.outcome) : 'finishing';
         const executionId = this.id();
         run.cleanup = { executionId, runId: run.runId, spaceId: run.spaceId, name: run.name,
           state: defer ? 'deferred' : 'pending', keep: args.keepPages || [],
           ...(defer ? { hostId: this.ownerId, hostPid: process.pid, releaseIdle,
-            dueAt: startContinuationWindow || releaseIdle ? this.now() + CLEANUP_GRACE_MS : null } : {}),
+            ...(releaseNow ? { dueAt: this.now(), checkIdlePages: true } :
+              { dueAt: startContinuationWindow || releaseIdle ? this.now() + CLEANUP_GRACE_MS : null }) } : {}),
           directory: path.join(this.store.directory, 'executions', executionId),
           requestedAt: this.now(), executionStopped: false };
       }
@@ -1253,6 +1274,10 @@ class BrowserService {
       this.record(run, null, 'incident', { type: 'run-feedback', ...run.feedback });
       return run;
     });
+    if (run.outcome !== 'unknown') {
+      this.scriptBriefings.delete(run.runId);
+      this.yoncodeRuns.delete(run.runId);
+    }
     if (run.cleanup.state === 'deferred') this.scheduleSpaceCleanup(run);
     if (run.cleanup.state === 'pending') this.launchCleanup(run);
     await this.wait(this.pending.get(this.run(run.runId).cleanup.executionId));
@@ -1262,7 +1287,8 @@ class BrowserService {
   scheduleSpaceCleanup(run) {
     if (!this.yoncodeCleanup || run.cleanup.hostId !== this.ownerId ||
         this.deferredSpaces.has(run.runId)) return;
-    this.deferredSpaces.add(run.runId);
+    // A timed handoff does not need a second database visit on disconnect.
+    if (run.cleanup.dueAt == null) this.deferredSpaces.add(run.runId);
     this.ensureSpaceCleanupWorker(run.runId);
     if (this.disconnected) this.noteYoncodeDisconnect(run.runId);
   }
@@ -1355,6 +1381,7 @@ class BrowserService {
       if (pressure) {
         if (!cleanup.releaseIdle || cleanup.keep.length || current.spaceOwnerId !== this.ownerId ||
             cleanup.hostId !== this.ownerId || current.reservedPages != null) return;
+        cleanup.checkIdlePages = true;
       } else if (cleanup.dueAt > this.now()) return;
       current.cleanup.state = 'pending';
       this.store.put('run', runId, current);

@@ -14,6 +14,11 @@ const { setTimeout: delay } = require('node:timers/promises');
 const directory = path.resolve(process.env.BROWSER_AI_DATA_DIR || path.join(os.homedir(), '.browser-ai'));
 const privateDir = path.join(directory, 'yoncode-ipc');
 const keyFile = path.join(privateDir, 'ipc.key');
+const VERSION = 46;
+const residentRoles = new Map([
+  ['--tools execution --yoncode', 'yoncode'], ['--tools execution --dsh', 'dsh'],
+  ['--tools execution', 'execution'], ['--tools review', 'review']
+]);
 
 function installKey() {
   if (fs.existsSync(keyFile)) return;
@@ -41,7 +46,7 @@ function channel(previous = false) {
     for (const part of parts) h.update(part);
     return h.digest();
   };
-  const pipeTag = previous === true ? 'yoncode' : 'browser-ai-' + (previous || 'v45');
+  const pipeTag = previous === true ? 'yoncode' : 'browser-ai-' + (previous || 'v' + VERSION);
   const pipe = '\\\\.\\pipe\\browser-ai-' + mac(pipeTag, directory).toString('hex').slice(0, 32);
   const ego = process.env.BROWSER_AI_EGO_BIN;
   return { pipe, mac, scope: mac('scope', __dirname, ego ? path.resolve(ego).toLowerCase() : 'ego-browser') };
@@ -104,6 +109,39 @@ function handshakeTimeout(socket) {
   socket.on('error', () => socket.destroy());
 }
 
+// Probe each predecessor once per host, not once per connection. Only a
+// predecessor reporting ongoing work needs another authenticated idle check.
+function retirePrevious(check, retry) {
+  const watching = new Set();
+  let scanned = false, legacy = false;
+  async function visit(version) {
+    watching.add(version);
+    try {
+      const state = await check(version);
+      if (!state.draining) {
+        retry(() => visit(version));
+        return;
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') console.error('Previous Browser AI host retirement:', error.message);
+    }
+    watching.delete(version);
+  }
+  return {
+    scan(role) {
+      if (!scanned) {
+        scanned = true;
+        for (let n = VERSION - 1; n >= 2; n--) visit('v' + n);
+      }
+      if (!legacy && role === 'yoncode') {
+        legacy = true;
+        visit(true);
+      }
+    },
+    get remaining() { return watching.size; }
+  };
+}
+
 async function serve() {
   const { pipe, mac, scope } = channel();
   const { createService } = require('./service');
@@ -116,7 +154,14 @@ async function serve() {
   const byRole = {};
   const cleanups = new Set();
   const sessions = new Set();
-  let host, ready, draining = false, connections = 0, cleanupErrors = 0;
+  const previous = retirePrevious(async version => {
+    const socket = await open(2, 'yoncode', version);
+    socket.setTimeout(5000, () => socket.destroy());
+    let reply = '';
+    for await (const chunk of socket) reply += chunk;
+    return JSON.parse(reply);
+  }, callback => setTimeout(callback, 60000).unref());
+  let host, ready, draining = false, connections = 0, handshakes = 0, cleanupErrors = 0;
   function schedule(_, runId) {
     if (!cleanups.has(runId)) {
       cleanups.add(runId);
@@ -130,7 +175,8 @@ async function serve() {
     return process.pid;
   }
   function status() {
-    return { pid: process.pid, connections, sessions: sessions.size, pending: host.pending.size,
+    return { pid: process.pid, version: VERSION, connections, sessions: sessions.size, pending: host.pending.size,
+      retiringHosts: previous.remaining, spaceStarts: host.spaceStarts.size,
       egoChildren: host.ego.children.size, spacesAwaitingCleanup: cleanups.size, cleanupErrors,
       byRole, uptimeSeconds: Math.floor(process.uptime()) };
   }
@@ -160,15 +206,17 @@ async function serve() {
     socket.write(mac('server', nonce, header, context, registration));
     if (mode !== 0) {
       const state = status();
-      if (mode === 2 && !state.sessions && !state.pending && !state.egoChildren && !state.spacesAwaitingCleanup) {
+      if (mode === 2 && handshakes === 1 && !state.sessions && !state.pending &&
+          !state.egoChildren && !state.spacesAwaitingCleanup) {
         draining = true;
         listener.close(() => host.close());
       }
       return socket.end(JSON.stringify({ ...state, draining }));
     }
     socket.setTimeout(0);
+    previous.scan(client.role);
     const proceduresDir = client.env.BROWSER_AI_PROCEDURES_DIR;
-    if (!caches.has(proceduresDir)) caches.set(proceduresDir, new ScriptCache({ proceduresDir }));
+    if (proceduresDir !== undefined && !caches.has(proceduresDir)) caches.set(proceduresDir, new ScriptCache({ proceduresDir }));
     const service = createService({ sharedHost: host, clientContext: client, yoncodeCleanup: client.yoncode,
       scriptCache: caches.get(proceduresDir), waitMs: 4000 });
     const server = withClient(client, () => createMcpServer(service, client.role === 'review' ? 'review' : 'execution'));
@@ -179,6 +227,9 @@ async function serve() {
     service.onIdleDisconnect = () => {
       service.close();
       sessions.delete(service);
+      if (proceduresDir !== undefined && ![...sessions].some(s => s.scriptCache === service.scriptCache)) {
+        caches.delete(proceduresDir);
+      }
     };
     socket.once('close', () => {
       server.close().catch(() => {});
@@ -187,7 +238,10 @@ async function serve() {
     });
     await server.connect(transport);
   }
-  const listener = net.createServer(socket => accept(socket).catch(() => socket.destroy()));
+  const listener = net.createServer(socket => {
+    handshakes++;
+    accept(socket).catch(() => socket.destroy()).finally(() => { handshakes--; });
+  });
   listener.listen(pipe);
   try { await once(listener, 'listening'); }
   catch (error) {
@@ -203,17 +257,30 @@ async function connect(pipe) {
   return socket;
 }
 
-async function open(mode = 0, role = 'yoncode', previous = false) {
-  if (!mode) installKey();
-  const { pipe, mac, scope } = channel(previous);
+async function authenticate(input, output, { mac, scope }, mode, role) {
+  const nonce = await read(input, 32);
+  const registration = mode ? Buffer.alloc(0) : seal(mac, nonce, role);
+  const header = Buffer.concat([Buffer.from([mode]), randomBytes(32), Buffer.alloc(2)]);
+  header.writeUInt16LE(registration.length, 33);
+  const context = mode === 0 ? scope : Buffer.alloc(0);
+  output.write(Buffer.concat([header, mac('client', nonce, header, context, registration), registration]));
+  if (!timingSafeEqual(await read(input, 32), mac('server', nonce, header, context, registration))) {
+    throw new Error('Browser AI service identity mismatch');
+  }
+}
+
+async function open(mode = 0, role = 'yoncode', previous = false, start = mode === 0) {
+  if (start) installKey();
+  const target = channel(previous);
+  const { pipe } = target;
   let socket;
   try { socket = await connect(pipe); }
   catch (error) {
-    if (mode || error.code !== 'ENOENT') throw error;
+    if (!start || error.code !== 'ENOENT') throw error;
     // Do not retain a launching agent's task-specific credentials or routing.
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
       /^(BROWSER_AI_EGO_BIN|BROWSER_AI_DATA_DIR|APPDATA|LOCALAPPDATA|USERPROFILE|SystemRoot|windir|SystemDrive|ProgramFiles.*|CommonProgramFiles.*|HOMEDRIVE|HOMEPATH|TEMP|TMP|Path|PATHEXT|ComSpec|USERNAME|USERDOMAIN|COMPUTERNAME|PROCESSOR_ARCHITECTURE|NUMBER_OF_PROCESSORS|LANG|PYTHONUTF8)$/i.test(key)));
-    const child = spawn(process.execPath, [__filename, '--serve'], {
+    const child = spawn(process.execPath, ['--optimize-for-size', __filename, '--serve'], {
       cwd: __dirname, env, windowsHide: true, stdio: 'ignore', detached: true
     });
     await once(child, 'spawn');
@@ -227,15 +294,7 @@ async function open(mode = 0, role = 'yoncode', previous = false) {
   }
   handshakeTimeout(socket);
   try {
-    const nonce = await read(socket, 32);
-    const registration = mode ? Buffer.alloc(0) : seal(mac, nonce, role);
-    const header = Buffer.concat([Buffer.from([mode]), randomBytes(32), Buffer.alloc(2)]);
-    header.writeUInt16LE(registration.length, 33);
-    const context = mode === 0 ? scope : Buffer.alloc(0);
-    socket.write(Buffer.concat([header, mac('client', nonce, header, context, registration), registration]));
-    if (!timingSafeEqual(await read(socket, 32), mac('server', nonce, header, context, registration))) {
-      throw new Error('Browser AI service identity mismatch');
-    }
+    await authenticate(socket, socket, target, mode, role);
     socket.setTimeout(0);
     return socket;
   } catch (error) {
@@ -244,16 +303,20 @@ async function open(mode = 0, role = 'yoncode', previous = false) {
   }
 }
 
+// The optional native forwarder keeps the data pipe after this short-lived
+// setup process exits. It sees only the same sealed frames as the host.
+async function setup(role) {
+  if (!role || process.platform !== 'win32') throw new Error('Unknown Windows stdio profile');
+  const probe = await open(1, role, false, true);
+  probe.resume();
+  const target = channel();
+  process.stdout.write(target.pipe + '\n');
+  await authenticate(process.stdin, process.stdout, target, 0, role);
+  process.stdin.pause();
+}
+
 async function bridge(role) {
   const socket = await open(0, role);
-  // Old hosts keep their live connections. Ask each to retire only when idle.
-  const previous = ['v44', 'v43', 'v42', 'v41', 'v40', 'v39', 'v38', 'v37', 'v36', 'v35', 'v34', 'v33', 'v32', 'v31', 'v30', 'v29', 'v28', 'v27', 'v26', 'v25', 'v24', 'v23', 'v22', 'v21', 'v20', 'v19', 'v18', 'v17', 'v16', 'v15', 'v14', 'v13', 'v12', 'v11', 'v10', 'v9', 'v8', 'v7', 'v6', 'v5', 'v4', 'v3', 'v2'];
-  if (role === 'yoncode') previous.push(true);
-  for (const old of previous) {
-    open(2, role, old).then(control => control.resume()).catch(error => {
-      if (error.code !== 'ENOENT') console.error('Previous Browser AI host retirement:', error.message);
-    });
-  }
   // Reconnection is only for a new stdio lifetime. Never resend an uncertain call.
   socket.on('close', () => {
     process.stdin.unpipe(socket);
@@ -264,7 +327,7 @@ async function bridge(role) {
   process.stdin.pipe(socket).pipe(process.stdout);
 }
 
-module.exports = { bridge, open };
+module.exports = { bridge, open, residentRoles, retirePrevious, setup };
 if (require.main === module) {
   (async () => {
     if (process.argv[2] === '--serve') return serve();
