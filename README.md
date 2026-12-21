@@ -37,7 +37,7 @@ Windows 下运行 `node src/yoncode-resident.js --status`，用 `sessions` 查�
 
 1. 首次使用或授权变化时执行 `flagship_api_sync`。按租户和用户合并 API Document 分类及 API Call 中启用应用的授权，保留只出现在授权页的接口。接口按 ID 去重，同一接口可有多个应用。当前支持单页应用列表，每应用最多 2,000 条授权；返回不完整时报错，不替换上次目录。
 2. 用 `flagship_api_catalog` 搜索，例如 `{"keyword":"/staff/list","granted":true}`。按 `application` 筛选应用；用 `offset`、`limit` 翻页。授权记录不等于已发布或可执行。
-3. `flagship_api_describe` 传 `apiId` 读取当前版本参数。用 `flagship_api_query` 查询已发布的常见 POST 列表和详情接口，例如 `{"apiId":"<目录返回的 ID>","data":{"pageIndex":1,"pageSize":500},"select":["name","email"],"limit":500}`。多个应用可用时指定 `application`。通过 API Call 调试页发送请求，沿用页面的认证；不提供任意 URL 或写入。
+3. `flagship_api_describe` 传 `apiId` 读取当前版本参数。用 `flagship_api_query` 查询已发布的常见 POST 列表和详情接口，例如 `{"apiId":"<目录返回的 ID>","data":{"pageIndex":1,"pageSize":500},"select":["name","email"],"limit":500}`。多个应用可用时指定 `application`。MCP 直接向应用网关发送 POST，不经调试页。首次使用或令牌到期时，通过原身份的 API Call 授权详情在页面内签名；应用密钥不离开页面。令牌仅在常驻进程内按租户、用户和应用复用。首次调用某接口或目录刷新后还会核对实时定义。401 清除失效令牌，不自动重放；403 请核对应用授权。
 4. `rowsAt` 从响应 data 起算，默认识别 recordList。服务端翻页参数放在 data；`nextOffset` 表示本页仍有未展示行。部分记录缺字段时补 null 并统计 missingCounts。若回执仍在运行，用原 executionId 调 run_get，切勿重发。
 
 ## 开发

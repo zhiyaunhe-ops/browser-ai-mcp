@@ -19,7 +19,7 @@ const defaultGroups = {
 };
 
 const guidance = {
-  flagship_openapi: 'Use a dedicated verified role run. Sync once per identity; catalog lists grants, describe reads live definitions. Query uses API Call for published POST reads only.',
+  flagship_openapi: 'Use a dedicated verified role run. Sync once per identity; catalog lists grants, describe reads live definitions. Query uses the direct gateway for published POST reads only.',
   config_sync: 'snapshot reads template fields. Preview exact changes before apply. Use a unique requestId per batch. Never replay an uncertain write. UDFs use the profile-bound designer.',
 };
 

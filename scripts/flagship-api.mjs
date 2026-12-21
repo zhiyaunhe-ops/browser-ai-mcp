@@ -2,7 +2,6 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mergeCatalog } from '../src/flagship-openapi.js';
-import { project } from '../src/query-projection.js';
 
 async function until(page, probe, label, arg, timeout = 16000) {
   const end = Date.now() + timeout;
@@ -145,73 +144,54 @@ async function definition(page, apiId) {
 }
 
 
-async function debug(page, { apiId, data }, grant, method) {
-  await until(page, path => {
-    const n = [...document.querySelectorAll('input')].find(x => x.offsetWidth && /API name|API名称/i.test(x.placeholder));
-    if (!n) return false;
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(n, path);
-    n.dispatchEvent(new Event('input', { bubbles: true }));
-    n.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true }));
-    return true;
-  }, 'API filter', grant.path);
-  await until(page, name => {
-    const buttons = [...document.querySelectorAll('button')].filter(n => n.offsetWidth &&
-      /^(Debug|调试)$/.test(n.innerText) &&
-      n.closest('.fixedDataTableRowLayout_body')?.innerText.split('\n')[0] === name);
-    if (buttons.length !== 1) return false;
-    buttons[0].click();
-    return true;
-  }, 'unique API row', grant.name);
-  await until(page, ({ apiId, method, data, path }) => {
-    const button = [...document.querySelectorAll('button')].find(n => n.offsetWidth &&
-      /^(API Debugging|API调试)$/.test(n.innerText));
-    if (!button || ![...document.querySelectorAll('input')].some(n => n.offsetWidth && n.value.length > 100)) return false;
-    const proto = XMLHttpRequest.prototype;
-    const { open, send } = proto;
-    const requests = new WeakSet();
-    proto.open = function(verb, url, ...rest) {
-      const target = new URL(url, location.href);
-      if (target.origin === location.origin && target.pathname === '/iuap-ipaas-base/ucgManage/baseapi/api/test') {
-        requests.add(this);
-      }
-      return open.call(this, verb, url, ...rest);
-    };
-    proto.send = function(body) {
-      if (!requests.has(this)) return send.call(this, body);
-      Object.assign(proto, { open, send });
-      const req = JSON.parse(body);
-      if (req.apiId !== apiId || req.requestType !== method ||
-          new URL(req.apiUrl, location.href).pathname !== path) {
-        window.__apiReceipt = { error: 'Debug target mismatch' };
-        this.abort();
-        return;
-      }
-      req.body = JSON.stringify(data);
-      this.addEventListener('load', () => {
-        const r = JSON.parse(this.responseText);
-        if (!r.success) { window.__apiReceipt = { error: 'Portal error ' + r.code }; return; }
-        const response = r.data.response;
-        const result = typeof response === 'string' ? JSON.parse(response) : response;
-        window.__apiReceipt = String(result.code) === '200'
-          ? { data: result.data, responseMs: r.data.responseTime }
-          : { error: 'OpenAPI error ' + result.code };
-      });
-      return send.call(this, JSON.stringify(req));
-    };
-    button.click();
-    return true;
-  }, 'API Debugging', { apiId, method, data, path: grant.path });
-  const receipt = await until(page, () => {
-    const receipt = window.__apiReceipt;
-    delete window.__apiReceipt;
-    return receipt;
-  }, 'API result', null, 45000);
-  if (receipt.error) throw Error(receipt.error);
-  return receipt;
+// Sign only the official selfAppAuth challenge. Never return a key, secret or
+// reusable session to the caller or write one to an execution artifact.
+export async function prepare(page, { binding, application, apiId, path, publicKey }) {
+  const names = await apps(page, binding);
+  if (names.filter(n => n === application).length !== 1) throw Error('Enabled application not unique');
+  const def = await definition(page, apiId);
+  if (def.path !== path || !def.published || def.method !== 'POST') throw Error('Expected a published POST query');
+  if (!publicKey) return { verified: true };
+  await page.evaluate(name => {
+    const link = [...document.querySelectorAll('a[title]')].find(a => a.offsetWidth && a.innerText === name);
+    link.click();
+  }, application);
+  return until(page, async ({ application, publicKey }) => {
+    const labels = [...document.querySelectorAll('label')].filter(n => n.offsetWidth);
+    const field = pattern => labels.find(n => pattern.test(n.innerText))?.parentElement.parentElement
+      .querySelector('.wui-form-item-control');
+    const name = field(/^(Authorization Name|授权名称)$/);
+    const secret = field(/^AppSecret$/);
+    const appKey = field(/^AppKey$/)?.innerText.trim();
+    if (!name || !secret || !appKey) return false;
+    if (name.innerText.trim() !== application) throw Error('Application mismatch');
+    const toggle = secret.querySelector('i.auth-key-icon');
+    const masked = () => secret.innerText.includes('*');
+    if (!toggle || !masked()) throw Error('Expected masked application binding');
+    const enc = new TextEncoder();
+    const subtle = crypto.subtle;
+    const recipient = await subtle.importKey('spki', Uint8Array.from(atob(publicKey), c => c.charCodeAt(0)),
+      { name: 'RSA-OAEP', hash: 'SHA-256' }, false, ['encrypt']);
+    try {
+      toggle.click();
+      for (let i = 0; i < 30 && masked(); i++) await new Promise(r => setTimeout(r, 100));
+      if (masked() || !secret.innerText.trim()) throw Error('Application signing unavailable');
+      const key = await subtle.importKey('raw', enc.encode(secret.innerText.trim()),
+        { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+      const timestamp = String(Date.now());
+      const bytes = await subtle.sign('HMAC', key, enc.encode('appKey' + appKey + 'timestamp' + timestamp));
+      const signature = btoa(String.fromCharCode(...new Uint8Array(bytes)));
+      const encrypted = await subtle.encrypt('RSA-OAEP', recipient, enc.encode(JSON.stringify({ appKey, timestamp, signature })));
+      return { proof: btoa(String.fromCharCode(...new Uint8Array(encrypted))) };
+    } finally {
+      if (!masked()) secret.querySelector('i.auth-key-icon').click();
+      [...document.querySelectorAll('button')].find(n => n.offsetWidth && /^(Close|关闭)$/.test(n.innerText))?.click();
+    }
+  }, 'application signing', { application, publicKey });
 }
 
 export async function perform(page, input) {
-  const { binding, action, apiId, file, application } = input;
+  const { binding, action, apiId, file } = input;
   if (action === 'sync') return sync(page, input);
   const catalog = JSON.parse(await fs.readFile(file, 'utf8'));
   const item = catalog.items.find(row => row.apiId === apiId);
@@ -220,20 +200,5 @@ export async function perform(page, input) {
     await workbench(page, binding);
     return definition(page, apiId);
   }
-  const grants = item.grants.filter(g => g.published && !g.discarded && (!application || application === g.application));
-  if (grants.length !== 1) throw Error('Select one published application grant');
-  const grant = grants[0];
-  if (!/\/(list|page_list|query|pageQuery|batchQueryDetail|queryList|batchQuery|detail|page|listPage)$/i.test(grant.path))
-    throw Error('Only known read operations can run');
-  await apps(page, binding);
-  const def = await definition(page, apiId);
-  if (def.path !== grant.path || !def.published || def.method !== 'POST') throw Error('Expected a published POST query');
-  await authorize(page, grant.application, false);
-  const { data, responseMs } = await debug(page, input, grant, def.method);
-  const rowsAt = input.rowsAt ?? (Array.isArray(data?.recordList) ? 'recordList' : undefined);
-  const pagination = {};
-  for (const key of ['pageIndex', 'pageSize', 'recordCount', 'pageCount']) {
-    if (data?.[key] != null) pagination[key] = data[key];
-  }
-  return { apiId, responseMs, pagination, ...project(data, { ...input, rowsAt }) };
+  throw Error('Unknown portal operation');
 }

@@ -5,6 +5,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { randomUUID } = require('node:crypto');
 const { z } = require('zod');
+const gateway = require('./flagship-gateway');
 const { clientEnv } = require('./client-context');
 const { browserBinding } = require('./uat-browser-session');
 
@@ -54,6 +55,12 @@ function register(operations, service) {
           encodeURIComponent(binding.tenantId) + '_' + encodeURIComponent(binding.userId) + '.json');
         if (action !== 'sync' && !fs.existsSync(file)) throw Error('Run flagship_api_sync for this tenant and identity first.');
         if (action === 'catalog') return find(JSON.parse(fs.readFileSync(file, 'utf8')), args);
+        if (action === 'query') {
+          const catalog = JSON.parse(fs.readFileSync(file, 'utf8'));
+          const grant = gateway.resolveGrant(catalog, args);
+          return gateway.query(service, { runId, binding, moduleUrl, profileId: run.profileId,
+            revision: catalog.summary.asOf }, args, grant);
+        }
         const code = 'const api = await import(' + JSON.stringify(moduleUrl) +
           '); return api.perform(page, input);';
         return service.browserRun({ runId, businessTool, profileId: run.profileId,
@@ -66,7 +73,7 @@ function register(operations, service) {
   add('catalog', 'Search synced documentation and actual grants by name, group, path or ID.',
     { keyword: optional, application: optional, granted: z.boolean().optional(), apiId: optional, ...range });
   add('describe', 'Read the current API definition and nested parameters.', { apiId: text });
-  add('query', 'Read a published list/query API via API Call. Server paging goes in data. Use rowsAt relative to data.',
+  add('query', 'Read a published list/query API directly through the application gateway. Server paging goes in data. Use rowsAt relative to data.',
     { apiId: text, application: optional, data: z.record(z.unknown()), rowsAt: optional,
       select: z.array(text).min(1).max(50).optional(), groupBy: optional, ...range });
 }
