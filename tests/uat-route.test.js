@@ -99,6 +99,35 @@ test('directory distinguishes visible CAS from unknown identities and retains th
   assert.deepEqual(await discoverProfiles({ ...input, includeStatus: true }), { assignments, signedOut: ['cas'] });
 });
 
+test('a stale confirmed login can renew after fresh sign-out, not a challenge or unknown result', async () => {
+  const settings = { ...JSON.parse(env.BROWSER_AI_CLI_LOGIN_BINDING), file: 'test.env', passwordKey: 'PASS' };
+  let prior = { runId: 'old' }, submissions = 0;
+  const step = { state: 'succeeded', executionStopped: true, result: { state: 'renewed' }, finishedAt: Date.now() };
+  const service = {
+    store: { transaction: fn => fn(), get: kind => kind === 'uatRenewal' ? prior : undefined,
+      put(kind, key, value) { if (kind === 'uatRenewal') prior = value; return value; } },
+    executions: () => [step], begin: () => ({ runId: 'new' }), finish: async () => {},
+    browserRun: async request => {
+      if (request.purpose === 'execute') submissions++;
+      return { state: 'succeeded', result: submissions
+        ? { signedOut: [], assignments: [{ profileId: 'Profile 2', accountProfileId: 'Profile 2' }] }
+        : { signedOut: ['Profile 2'], assignments: [] } };
+    }
+  };
+  await withClient({ env: { ...env, BROWSER_AI_CLI_LOGIN_BINDING: JSON.stringify(settings) } }, async () => {
+    const lookup = () => resolveRole(service, { browserRole: 'employee', url });
+    await assert.rejects(lookup(), { code: 'UAT_LOGIN_PENDING' });
+    step.finishedAt -= ttl + 1000;
+    for (const state of ['failed', 'outcome_unknown']) {
+      step.state = state;
+      await assert.rejects(lookup(), { code: 'UAT_LOGIN_PENDING' });
+    }
+    step.state = 'succeeded';
+    assert.equal((await lookup()).profileId, 'Profile 2');
+    assert.equal(submissions, 1);
+  });
+});
+
 test('employee renewal is shared, rechecked independently and never replayed on a challenge', async () => {
   const settings = JSON.parse(env.BROWSER_AI_CLI_LOGIN_BINDING);
   settings.file = 'test.env';
@@ -110,6 +139,7 @@ test('employee renewal is shared, rechecked independently and never replayed on 
       put: (kind, k, v) => { entries.set(kind + k, v); return v; } },
     begin: () => ({ runId: String(++count) }),
     finish: async () => {},
+    executions: () => [{ state: "failed" }],
     browserRun: async request => {
       if (request.purpose === 'observe') {
         return { state: 'succeeded', result: verified
