@@ -5,7 +5,7 @@ const { z } = require('zod');
 const { specialties, specialistBrief } = require('./business-routing');
 
 const defaultGroups = {
-  flagship_openapi: ['flagship_api_sync', 'flagship_api_catalog', 'flagship_api_describe', 'flagship_api_query'],
+  flagship_openapi: ['flagship_api_sync', 'flagship_api_index', 'flagship_api_execute', 'flagship_api_catalog', 'flagship_api_describe', 'flagship_api_query'],
   config_sync: ['snapshot', 'preview', 'apply'],
   metadata: ['yonbuilder_app_list', 'yonbuilder_app_get', 'yonbuilder_bizobj_list', 'yonbuilder_page_list'],
   fields: ['yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set'],
@@ -19,7 +19,7 @@ const defaultGroups = {
 };
 
 const guidance = {
-  flagship_openapi: 'Use a dedicated verified role run. Sync once per identity; catalog lists grants, describe reads live definitions. Query uses the direct gateway for published POST reads only.',
+  flagship_openapi: 'Use a dedicated verified role run. Sync once per identity; catalog lists grants, describe reads live definitions. Index all grants after sync. Use query for reads, execute with requestId for authorized mutations. Check unclassified contracts before executing.',
   config_sync: 'snapshot reads template fields. Preview exact changes before apply. Use a unique requestId per batch. Never replay an uncertain write. UDFs use the profile-bound designer.',
 };
 

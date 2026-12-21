@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { contract } from '../src/flagship-contract.js';
 import { mergeCatalog } from '../src/flagship-openapi.js';
 
 async function until(page, probe, label, arg, timeout = 16000) {
@@ -129,34 +130,58 @@ async function sync(page, { binding, file }) {
   return summary;
 }
 
-async function definition(page, apiId) {
-  return page.evaluate(async id => {
+async function definitions(page, ids, full = false) {
+  return page.evaluate(async ({ ids, full }) => Promise.all(ids.map(async id => {
     const url = '/iuap-ipaas-base/openPortal/api/getByVersion/' + encodeURIComponent(id) +
       '/running?forTest=true&type=originalIsv&isAjax=1';
     const { code, data } = await (await fetch(url)).json();
-    if (String(code) !== '200' || data?.id !== id) throw Error('Definition unavailable: ' + code);
-    const fields = list => (list || []).map(p => ({ name: p.name, type: p.paramType,
+    if (String(code) !== '200' || data?.id !== id) throw Error('Definition unavailable: ' + id + ' / ' + code);
+    const def = { apiId: id, name: data.name, method: data.httpRequestType, path: data.completeProxyUrl,
+      contentType: data.contentType, apiType: data.apiType, published: data.publishStatus };
+    if (!full) return def;
+    const fields = list => (list || []).map(p => ({ name: p.name, type: p.paramType, array: p.array,
       required: p.required, ...(p.children?.length ? { children: fields(p.children) } : {}) }));
-    return { apiId: id, name: data.name, method: data.httpRequestType, path: data.completeProxyUrl,
-      published: data.publishStatus, request: fields(data.paramDTOS), query: fields(data.queryParamDTOS),
+    return { ...def, request: fields(data.paramDTOS), query: fields(data.queryParamDTOS),
       response: fields(data.paramReturnDTOS) };
-  }, apiId);
+  })), { ids, full });
 }
 
+async function indexContracts(page, catalog, file) {
+  const rows = catalog.items.filter(row => row.grants.length);
+  const counts = { query: 0, write: 0, unclassified: 0, unpublished: 0 };
+  for (let i = 0; i < rows.length; i += 6) {
+    const batch = rows.slice(i, i + 6);
+    const defs = await definitions(page, batch.map(row => row.apiId));
+    for (const [index, row] of batch.entries()) {
+      const def = contract(defs[index]);
+      if (row.grants.some(g => g.path !== def.path || g.published !== def.published))
+        throw Error('Stale grant; refresh the catalog: ' + row.apiId);
+      row.contract = def;
+      counts[def.published ? def.kind : 'unpublished']++;
+    }
+  }
+  const current = JSON.parse(await fs.readFile(file, 'utf8'));
+  if (current.summary.asOf !== catalog.summary.asOf) throw Error('Catalog changed during indexing');
+  catalog.summary.index = { at: new Date().toISOString(), total: rows.length, ...counts };
+  const temp = file + '.' + randomUUID();
+  await fs.writeFile(temp, JSON.stringify(catalog));
+  await fs.rename(temp, file);
+  return catalog.summary.index;
+}
 
 // Sign only the official selfAppAuth challenge. Never return a key, secret or
 // reusable session to the caller or write one to an execution artifact.
 export async function prepare(page, { binding, application, apiId, path, publicKey }) {
   const names = await apps(page, binding);
   if (names.filter(n => n === application).length !== 1) throw Error('Enabled application not unique');
-  const def = await definition(page, apiId);
-  if (def.path !== path || !def.published || def.method !== 'POST') throw Error('Expected a published POST query');
-  if (!publicKey) return { verified: true };
+  const [def] = await definitions(page, [apiId]);
+  if (def.path !== path || !def.published) throw Error('Publication or path changed');
+  if (!publicKey) return { definition: def };
   await page.evaluate(name => {
     const link = [...document.querySelectorAll('a[title]')].find(a => a.offsetWidth && a.innerText === name);
     link.click();
   }, application);
-  return until(page, async ({ application, publicKey }) => {
+  const signed = await until(page, async ({ application, publicKey }) => {
     const labels = [...document.querySelectorAll('label')].filter(n => n.offsetWidth);
     const field = pattern => labels.find(n => pattern.test(n.innerText))?.parentElement.parentElement
       .querySelector('.wui-form-item-control');
@@ -188,17 +213,23 @@ export async function prepare(page, { binding, application, apiId, path, publicK
       [...document.querySelectorAll('button')].find(n => n.offsetWidth && /^(Close|关闭)$/.test(n.innerText))?.click();
     }
   }, 'application signing', { application, publicKey });
+  return { ...signed, definition: def };
 }
 
 export async function perform(page, input) {
   const { binding, action, apiId, file } = input;
   if (action === 'sync') return sync(page, input);
   const catalog = JSON.parse(await fs.readFile(file, 'utf8'));
+  if (action === 'index') {
+    await workbench(page, binding);
+    return indexContracts(page, catalog, file);
+  }
   const item = catalog.items.find(row => row.apiId === apiId);
   if (!item) throw Error('API not in catalog');
   if (action === 'describe') {
     await workbench(page, binding);
-    return definition(page, apiId);
+    const [def] = await definitions(page, [apiId], true);
+    return { ...def, ...contract(def) };
   }
   throw Error('Unknown portal operation');
 }
