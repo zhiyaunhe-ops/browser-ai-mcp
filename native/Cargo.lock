@@ -7,6 +7,7 @@ name = "browser-ai-stdio"
 version = "0.1.0"
 dependencies = [
  "tokio",
+ "windows-sys",
 ]
 
 [[package]]

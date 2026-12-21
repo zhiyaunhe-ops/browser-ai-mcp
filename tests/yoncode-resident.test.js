@@ -37,10 +37,10 @@ test('only busy predecessors are rechecked after the last client disconnects', a
   assert.equal(retries.length, 0);
 });
 
-const binary = join(__dirname, '../native/target/release/browser-ai-stdio.exe');
-for (const native of [false, true]) test(
-  (native ? 'native' : 'Node') + ' stdio clients share the host but not protocol state', {
-    skip: process.platform !== 'win32' || (native && !existsSync(binary)), timeout: 30000
+const binary = process.env.BROWSER_AI_TEST_STDIO || join(__dirname, '../native/target/release/browser-ai-stdio.exe');
+for (const mode of ['Node', 'native', 'mixed']) test(
+  mode + ' stdio clients share the host but not protocol state', {
+    skip: process.platform !== 'win32' || (mode !== 'Node' && !process.env.BROWSER_AI_TEST_STDIO && !existsSync(binary)), timeout: 30000
   }, async t => {
   const directory = mkdtempSync(join(tmpdir(), 'browser-resident-'));
   const env = { ...process.env, BROWSER_AI_DATA_DIR: directory, BROWSER_AI_PROCEDURES_DIR: '' };
@@ -54,6 +54,8 @@ for (const native of [false, true]) test(
   async function client(args = ['execution', '--yoncode'], config = {}) {
     const c = new Client({ name: 'test', version: '1' });
     clients.push(c);
+    // In mixed mode a Node reviewer starts the host before native clients join.
+    const native = mode === 'native' || (mode === 'mixed' && args[0] !== 'review');
     const prefix = native ? [process.execPath, require.resolve('../src/stdio-setup')] : [require.resolve('../src/mcp')];
     await c.connect(new StdioClientTransport({ command: native ? binary : process.execPath,
       args: [...prefix, '--tools', ...args], env: { ...env, ...config } }));
