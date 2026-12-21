@@ -173,6 +173,7 @@ class BrowserService {
     // Sessions share a browser, not a page budget. Only cold starts compete
     // under pressure; existing spaces, API calls and cleanup can still proceed.
     this.spaceStarts = host?.spaceStarts || new Set();
+    this.pageStats = host?.pageStats || { checks: 0, collections: 0, unavailable: 0, measuredPairs: 0, heapDeltaBytes: 0 };
     this.lowMemory = host?.lowMemory || options.lowMemory || (() => os.freemem() < LOW_MEMORY_BYTES);
     this.reclaimPressure = host?.reclaimPressure || options.reclaimPressure || (() => os.freemem() < RECLAIM_BYTES);
     this.closed = false;
@@ -737,7 +738,10 @@ class BrowserService {
       const executionId = this.id();
       if (run.feedback) run.feedback.sequence ??= run.sequence;
       const pageRules = args.memo === false ? [] : this.memory.pageRules(new URL(run.url), run.domain_tag);
-      if (!native) run.spaceOwnerId = this.ownerId;
+      if (!native) {
+        if (run.spaceOwnerId !== this.ownerId) delete run.pageResources;
+        run.spaceOwnerId = this.ownerId;
+      }
       delete run.returnedQuery;
       if (!native && this.yoncodeCleanup) this.yoncodeRuns.add(run.runId);
       const requestedProfileId = normalizeProfileId(args.profileId);
@@ -889,7 +893,14 @@ class BrowserService {
       }
       try {
         const pinned = this.run(execution.runId);
-        result = await this.ego.run({ ...execution, runUrl: pinned.url, accountProfileId: pinned.accountProfileId }, settle);
+        const resources = {
+          prior: pinned.pageResources,
+          pressure: this.reclaimPressure(),
+          canCollect: execution.purpose === 'observe' && !execution.protectPages &&
+            !execution.resumeAfterUserAction && !pinned.lastWriteSequence && !pinned.continuedFromRunId &&
+            !this.clientGone && !this.disconnected && this.pending.size === 0
+        };
+        result = await this.ego.run({ ...execution, resources, runUrl: pinned.url, accountProfileId: pinned.accountProfileId }, settle);
       } catch (error) { result = { state: 'outcome_unknown', executionStopped: false,
         error: { code: error.code || 'EGO_ADAPTER_FAILED', message: error.message } }; }
       settle(result);
@@ -943,6 +954,18 @@ class BrowserService {
         type: 'page-preparation', ...execution.pagePreparation });
       if (result.spaceId != null) { execution.spaceId = result.spaceId; run.spaceId = result.spaceId; }
       if (!nativeRound(execution) && result.executionStopped && run.sequence === execution.sequence) {
+        // Do not carry idle time across a failure, an unknown outcome or tab rotation.
+        run.pageResources = result.state === 'succeeded' ? result.pageUsage?.pages : undefined;
+        if (result.pageUsage?.resourcesUnavailable) this.pageStats.unavailable++;
+        for (const sample of run.pageResources || []) {
+          if (sample.heapBytes != null) this.pageStats.checks++;
+          if (sample.unavailable) this.pageStats.unavailable++;
+          if (sample.collected) this.pageStats.collections++;
+          if (sample.collected && sample.afterBytes != null) {
+            this.pageStats.measuredPairs++;
+            this.pageStats.heapDeltaBytes += sample.heapBytes - sample.afterBytes;
+          }
+        }
         if (result.pageUsage) {
           execution.pageUsage = result.pageUsage;
           run.agentPages = result.pageUsage.agentPages;

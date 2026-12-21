@@ -29,6 +29,12 @@
 
 可用物理内存低于 3 GiB 时，共享服务依次启动新空间，已有空间和原生 API 仍可并行使用。用原 executionId 查询排队中的轮次。此时显式交还的空间会提前检查，只有全部页面都属于代理且没有检测到编辑或忙碌状态才会关闭。
 
+### Ego Lite 资源管理
+
+页面空闲至少 30 秒后，Agent 回到同一页完成只读操作，才可能检查 JavaScript 堆。只检查本轮实际使用的当前页，不逐页唤醒后台标签。固定、混有用户页、已有写入、等待人工、检测到编辑或未完成请求时跳过。堆占用达到 128 MiB（可用物理内存低于 6 GiB 时为 64 MiB）才请求垃圾回收，每页两次检查至少间隔 120 秒。此操作不冻结、重载或关闭页面。原有的交还和页数上限规则另行生效。
+
+用 `run_get` 的 `view: "status"` 查看对应执行的 `pageUsage.pages`。按 run 和标签记录最后使用时间；有实测值时才返回 `heapBytes` 和 `afterBytes`。下方状态命令的 `pageResources` 汇总本版本后台的检查和回收次数，`heapDeltaBytes` 只统计前后均成功测量的 JS 堆差值。安装 [Windows 内存采样器](native/README.md) 后，`egoMemory` 显示整机 Ego 进程的即时私有工作集和提交量；渲染进程可能为多页共用，不能把进程内存当作某一页的占用。
+
 Windows 下运行 `node src/yoncode-resident.js --status`，用 `sessions` 查看当前连接数，`spaceStarts` 查看等待或正在启动的空间，`retiringHosts` 查看尚未退出的旧后台。新后台每分钟只复查仍忙的旧后台，待连接、在途操作和回收任务全部结束再通知它退出。默认使用 Node 连接；[Rust 连接器](native/README.md)可单独试用。
 
 ## 旗舰版 OpenAPI
