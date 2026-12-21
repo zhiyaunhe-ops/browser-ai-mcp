@@ -4,7 +4,20 @@
 
 在独立的 browser-ai `run_begin` 任务中运行。旗舰版使用原配置角色，先在工作台核对用户和租户；高级版使用 `domain_tag:"高级版"`，先用 `ncc_session_check` 确认已绑定的 UAT 用户与账套。不要在用户正在编辑的页面进入。高级版使用默认 Browser AI 数据目录内与该站点对应的两份应用目录，查询应用只允许 query 类型。
 
-## 预演
+## 通过 browser-ai MCP 开放单个接口
+
+在上述 run 中直接调 `product_tools`，不传地址、身份、绑定文件或脚本：
+
+```json
+{"runId":"<当前 run>","operation":"openapi_release","args":{"application":"<旗舰版授权名称或高级版应用编码>","apiId":"<唯一登记 ID>"}}
+```
+
+1. 默认预演。运行中用同一 executionId 调 run_get。若已关联，跳过；若需授权，核对返回的目标及用户授权范围。
+2. 返回 grant 后，在同一 run 沿用 application、apiId，添加 `mode:"apply"`、`planExecutionId`（预演 executionId）和唯一 `requestId`。MCP 从预演记录取路径及确认范围，不接受手填 confirm。
+3. 返回 publisher_required 时，先在原身份有权访问的发布列表用 `mode:"plan-publish"`、expectedPath、publisherPath 预演。只有返回 publish 才用该预演的 planExecutionId、独立 requestId 和 `mode:"publish"`。授权预演不能用于发布。核实已发布后重新预演应用授权。
+4. 保存后用 `mode:"verify"` 独立检查关联，按下文刷新目录。结果不明先回查原执行，不换请求键重试。此功能依赖工作台，不能在限定纯 API 的 run 使用。
+
+## 直接调用脚本预演
 
 将下方代码放到 `browser_run.code`，模块路径用实际安装目录的 file URL。参数放在 `args`。使用原 runId 和 profileId，预演及回读使用 observe，timeoutMs 设为 120000。
 
