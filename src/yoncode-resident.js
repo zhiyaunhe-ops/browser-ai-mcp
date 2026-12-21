@@ -14,7 +14,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const directory = path.resolve(process.env.BROWSER_AI_DATA_DIR || path.join(os.homedir(), '.browser-ai'));
 const privateDir = path.join(directory, 'yoncode-ipc');
 const keyFile = path.join(privateDir, 'ipc.key');
-const VERSION = 60;
+const VERSION = 61;
 const residentRoles = new Map([
   ['--tools execution --yoncode', 'yoncode'], ['--tools execution --dsh', 'dsh'],
   ['--tools execution', 'execution'], ['--tools review', 'review']
@@ -178,7 +178,7 @@ async function serve() {
     return { pid: process.pid, version: VERSION, connections, sessions: sessions.size, pending: host.pending.size,
       retiringHosts: previous.remaining, spaceStarts: host.spaceStarts.size,
       egoChildren: host.ego.children.size, spacesAwaitingCleanup: cleanups.size, cleanupErrors,
-      byRole, uptimeSeconds: Math.floor(process.uptime()) };
+      pageResources: host.pageStats, byRole, uptimeSeconds: Math.floor(process.uptime()) };
   }
   async function accept(socket) {
     handshakeTimeout(socket);
@@ -327,6 +327,20 @@ async function bridge(role) {
   process.stdin.pipe(socket).pipe(process.stdout);
 }
 
+// Only the operator's status command samples Windows processes. No sampler
+// is spawned on the MCP path, in the resident loop or during a browser call.
+function egoMemory() {
+  if (process.platform !== 'win32' || !process.env.LOCALAPPDATA) return;
+  const binary = path.join(process.env.LOCALAPPDATA, 'Programs/Yoncode/BrowserAI/resources-v1/ego-memory.exe');
+  if (!fs.existsSync(binary)) return { status: 'not_installed' };
+  try {
+    const sample = execFileSync(binary, [], { windowsHide: true, timeout: 3000, encoding: 'utf8' });
+    return JSON.parse(sample);
+  } catch {
+    return { status: 'unavailable' };
+  }
+}
+
 module.exports = { bridge, open, residentRoles, retirePrevious, setup };
 if (require.main === module) {
   (async () => {
@@ -336,7 +350,10 @@ if (require.main === module) {
     const socket = await open(mode);
     let data = '';
     for await (const chunk of socket) data += chunk;
-    console.log(data);
+    if (mode === 1) {
+      const status = JSON.parse(data);
+      console.log(JSON.stringify({ ...status, availableBytes: os.freemem(), egoMemory: egoMemory() }));
+    } else console.log(data);
     if (mode === 2 && !JSON.parse(data).draining) process.exitCode = 2;
   })().catch(error => { console.error(error.message); process.exit(1); });
 }

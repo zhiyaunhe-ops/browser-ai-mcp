@@ -54,13 +54,14 @@ function instrument(page, c, label, selected = true) {
   if (!page) return page;
   registry.pages.set(page, { c, label: label || page.label || 'unknown' });
   const binding = () => registry.pages.get(page);
-  const track = () => {
+  const track = (used = true) => {
     const { c, label } = binding();
     const read = page.events?.[ORIGINAL] || page.events;
+    if (used) c.touched.add(label);
     if (c.network) c.network.track(page, label, () => read.call(page));
   };
   if (c.network) {
-    if (selected) track();
+    if (selected) track(false);
     wrap(page, 'events', async function (original, args) {
       track();
       const events = await original.apply(this, args);
@@ -188,6 +189,16 @@ export async function pageUsage(task, allowance, settle = false) {
     const next = managedTabs(tabs).at(-1);
     if (next) usage.defaultPage = next.label;
   }
+  if (settle && c?.resources && !usage.overLimit && !usage.closed) {
+    const resources = new URL('./ego-resources.mjs', import.meta.url);
+    resources.search = new URL(import.meta.url).search;
+    try {
+      const { managePages } = await import(resources.href);
+      usage.pages = await managePages(task, tabs, c, idlePage);
+    } catch {
+      usage.resourcesUnavailable = true;
+    }
+  }
   return usage;
 }
 
@@ -238,6 +249,9 @@ export async function install(page, opts = {}) {
   if (!page) return { skipped: 'no page' };
   const c = collector(); latest = c;
   c.network = opts.network;
+  c.selected = opts.pageLabel;
+  c.touched = new Set();
+  c.resources = opts.resources;
   c.memo = opts.memo;
   c.pageAllowance = opts.pageAllowance;
   c.canRotate = opts.canRotate;

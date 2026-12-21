@@ -27,6 +27,21 @@ node --test tests/yoncode-resident.test.js
 
 用两个客户端连接同一后台，先关闭启动后台的客户端。它应立即释放标准输入、输出和错误管道，另一个客户端仍能列出工具。若第一个客户端一直等到后台退出，检查它实际启动的是否为重新构建的连接器，而不是旧安装目录中的程序。
 
+## Windows 内存采样器
+
+从仓库根目录构建并安装独立的只读工具：
+
+~~~powershell
+cargo build --locked --release --manifest-path native/Cargo.toml --bin ego-memory
+if ($LASTEXITCODE) { throw 'Build failed' }
+$dir = Join-Path $env:LOCALAPPDATA 'Programs/Yoncode/BrowserAI/resources-v1'
+New-Item -ItemType Directory -Force $dir | Out-Null
+Copy-Item native/target/release/ego-memory.exe $dir
+node src/yoncode-resident.js --status
+~~~
+
+状态命令只在查询时运行采样器，不常驻。没有运行中的共享服务时，也可直接运行 `ego-memory.exe`。它只读取 Windows 进程计数器，列出占用最大的五个 Ego 进程。数值单位为字节；`unavailable` 非零代表有进程无法测量，合计只覆盖 `sampled` 个进程。无需改动 Ego Lite 安装或配置。
+
 ## Related documents
 
 - [安装 Browser AI](../install.md)
