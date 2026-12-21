@@ -23,6 +23,10 @@ node --test tests/yoncode-resident.test.js
 
 如果 Windows 降低了新程序的完整性级别，或与现有后台混用时报 `EPERM`，继续使用普通的 `node src/mcp.js` 注册。不要修改管道权限。非 Windows、显式 `--data-dir` 和 `--tools all` 沿用原入口。
 
+## 验证客户端能独立退出
+
+用两个客户端连接同一后台，先关闭启动后台的客户端。它应立即释放标准输入、输出和错误管道，另一个客户端仍能列出工具。若第一个客户端一直等到后台退出，检查它实际启动的是否为重新构建的连接器，而不是旧安装目录中的程序。
+
 ## Related documents
 
 - [安装 Browser AI](../install.md)
