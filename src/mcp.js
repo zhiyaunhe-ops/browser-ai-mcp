@@ -423,7 +423,7 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
     verification: z.array(z.object({ criterionId: text, observationId: text })).default([]),
     decision: z.enum(['confirmed', 'corrected', 'learned', 'no-change']).optional(),
     usedMemoryIds: z.array(text).default([]), updates: z.array(z.record(z.unknown())).max(10).default([]),
-    note: text.optional(), keepPages: z.array(text).optional().describe('每个代理保留 2 页。YonCode 传 [] 交还空闲空间，最多保留 30 秒；页面满额或可用内存不足 3 GiB 时可提前回收。'), retryCleanup: z.boolean().optional()
+    note: text.optional(), keepPages: z.array(text).optional().describe('每个代理保留 2 页。YonCode 传 [] 交还空闲空间，最多保留 30 秒；可用内存不足 6 GiB 时交还 5 秒后检查回收，低于 3 GiB 或页数满额时可立即检查。'), retryCleanup: z.boolean().optional()
   }, (args, extra) => {
     if (args.requestId === undefined) {
       if (args.retryCleanup) throw Object.assign(new Error('Cleanup retry requires a new requestId.'), { code: 'INVALID_ARGUMENT' });

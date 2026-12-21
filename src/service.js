@@ -26,6 +26,8 @@ const problem = (code, message, details = {}) => Object.assign(new Error(message
 const EGO_PAGE_LABEL = /^[A-Za-z][A-Za-z0-9_-]*$/;
 const PAGE_LIMIT = 2;
 const LOW_MEMORY_BYTES = 3 * 1024 ** 3;
+const RECLAIM_BYTES = 6 * 1024 ** 3;
+const SHORT_GRACE_MS = 5000;
 const isEgoPageLabel = value => typeof value === 'string' && EGO_PAGE_LABEL.test(value);
 const edition = domain_tag => domain_tag ? { domain_tag } : {};
 function aspProject(sourceUrl, requestId) {
@@ -172,6 +174,7 @@ class BrowserService {
     // under pressure; existing spaces, API calls and cleanup can still proceed.
     this.spaceStarts = host?.spaceStarts || new Set();
     this.lowMemory = host?.lowMemory || options.lowMemory || (() => os.freemem() < LOW_MEMORY_BYTES);
+    this.reclaimPressure = host?.reclaimPressure || options.reclaimPressure || (() => os.freemem() < RECLAIM_BYTES);
     this.closed = false;
     this.yoncodeCleanup = options.yoncodeCleanup === true;
     this.startCleanupWorker = host?.startCleanupWorker || options.startCleanupWorker || startCleanupWorker;
@@ -793,9 +796,16 @@ class BrowserService {
       const idle = [...this.pageRuns.values()].map(id => this.run(id))
         .filter(peer => peer.cleanup.state === 'deferred' && peer.cleanup.releaseIdle)
         .sort((a,b) => a.createdAt - b.createdAt);
-      if (!idle.length) throw error;
-      await this.flushDeferredCleanup(idle[0].runId, { pressure: true });
-      execution = prepare();
+      for (const peer of idle) {
+        await this.flushDeferredCleanup(peer.runId, { pressure: true });
+        // A protected tab can refuse early cleanup. Try the next surrendered
+        // space, never an active one or a request already dispatched.
+        try { execution = prepare(); break; }
+        catch (retry) {
+          if (retry.code !== 'EGO_PAGE_LIMIT' || retry.executionStarted !== false) throw retry;
+        }
+      }
+      if (!execution) throw error;
     }
     if (execution.executionStarted === false) return execution;
     if (execution.state === 'queued' && execution.ownerId === this.ownerId && !this.pending.has(execution.executionId)) {
@@ -1373,6 +1383,15 @@ class BrowserService {
     });
   }
 
+  // The resident's cleanup loop runs on the shared host, not the original
+  // MCP client. Only shorten a hand-back issued by its actual space owner.
+  canShortenGrace(run) {
+    const c = run.cleanup;
+    return c.releaseIdle && !c.keep.length && c.hostId === run.spaceOwnerId &&
+      c.hostPid === process.pid && run.reservedPages == null &&
+      (this.lowMemory() || (this.now() - c.requestedAt >= SHORT_GRACE_MS && this.reclaimPressure()));
+  }
+
   async flushDeferredCleanup(runId, { pressure = false } = {}) {
     const run = this.store.transaction(() => {
       const current = this.run(runId);
@@ -1382,7 +1401,11 @@ class BrowserService {
         if (!cleanup.releaseIdle || cleanup.keep.length || current.spaceOwnerId !== this.ownerId ||
             cleanup.hostId !== this.ownerId || current.reservedPages != null) return;
         cleanup.checkIdlePages = true;
-      } else if (cleanup.dueAt > this.now()) return;
+      } else if (cleanup.dueAt > this.now()) {
+        if (!this.canShortenGrace(current)) return;
+        cleanup.checkIdlePages = true;
+        cleanup.dueAt = this.now();
+      }
       current.cleanup.state = 'pending';
       this.store.put('run', runId, current);
       return current;
