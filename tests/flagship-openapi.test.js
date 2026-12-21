@@ -26,6 +26,7 @@ test('keep sparse rows across the flagship recordList envelope', () => {
   assert.equal(page.rows[0]['contact.value'], null);
 });
 
+const { contract, buildRequest } = require('../src/flagship-contract');
 const { resolveGrant, query } = require('../src/flagship-gateway');
 
 test('gateway requires a single published read route from the selected application', () => {
@@ -36,10 +37,37 @@ test('gateway requires a single published read route from the selected applicati
   assert.equal(resolve('two').application, 'two');
   item.grants[0].published = false;
   assert.equal(resolve().application, 'two');
-  for (const path of ['/yonbip/order/save', '/yonbip/../list', 'https://example.com/list']) {
-    item.grants[1].path = path;
-    assert.throws(() => resolve(), /read operations/);
+});
+
+test('metadata, not verb or suffix, selects the execution boundary', () => {
+  const api = { published: true, method: 'GET', path: '/test/opaque' };
+  assert.equal(contract({ ...api, name: 'Employee List Query' }).kind, 'query');
+  for (const name of ['Delete address', 'Issue tax invoices for settlement list', 'Withdrawal of settlement list']) {
+    assert.equal(contract({ ...api, name, path: '/test/list' }).operation, 'flagship_api_execute');
   }
+  assert.equal(contract({ ...api, apiType: 5, name: 'Query_copy' }).kind, 'write');
+  assert.equal(contract({ ...api, name: 'Batch Preservation', apiType: 2 }).kind, 'write');
+  assert.equal(contract({ ...api, published: false }).operation, null);
+  assert.equal(contract(api).operation, 'flagship_api_execute');
+  for (const path of ['/foo/../list', 'https://example.com/list', '//example.org']) {
+    assert.throws(() => contract({ ...api, path }));
+  }
+});
+
+test('encode path, repeated GET parameters, form and file fields without credential overrides', () => {
+  const api = { method: 'GET', path: '/service/{id}' };
+  const args = { pathParams: { id: 'a b' }, data: { name: ['one', 'two'] } };
+  const { url, init } = buildRequest(api, args);
+  assert.equal(url.pathname, '/iuap-api-gateway/service/a%20b');
+  assert.deepEqual(url.searchParams.getAll('name'), args.data.name);
+  assert.equal(init.body, undefined);
+  assert.throws(() => buildRequest(api, { ...args, data: { access_token: 'x' } }));
+  assert.throws(() => buildRequest(api, { ...args, pathParams: { id: '..' } }));
+  const post = { ...api, method: 'POST', contentType: 'application/x-www-form-urlencoded' };
+  assert.equal(buildRequest(post, args).init.body.toString(), 'name=one&name=two');
+  const files = [{ field: 'upload', type: 'text/plain', name: 'file.txt', base64: 'YQ==' }];
+  const form = buildRequest({ ...post, contentType: 'multipart/form-data' }, { ...args, files });
+  assert.equal(form.init.body.get('upload').size, 1);
 });
 
 test('gateway signs once per application, sends native POST reads and drops rejected sessions', async t => {
@@ -47,7 +75,7 @@ test('gateway signs once per application, sends native POST reads and drops reje
   let signed = 0, requests = 0;
   t.mock.method(global, 'fetch', async url => {
     assert.equal(new URL(url).pathname, '/iuap-api-auth/open-auth/selfAppAuth/base/v1/getAccessToken');
-    return { ok: true, json: async () => ({ code: '00000', data: { access_token: 'fixture' } }) };
+    return { ok: true, text: async () => JSON.stringify({ code: '00000', data: { access_token: 'fixture' } }) };
   });
   const service = { async browserRun(round, { read }) {
     if (read) {
@@ -57,7 +85,7 @@ test('gateway signs once per application, sends native POST reads and drops reje
     signed++;
     const key = Buffer.from(round.args.publicKey, 'base64');
     const proof = publicEncrypt({ key, format: 'der', type: 'spki', oaepHash: 'sha256' }, Buffer.from('{}'));
-    return { state: 'succeeded', result: { proof: proof.toString('base64') } };
+    return { state: 'succeeded', result: { definition: { path: round.args.path, published: true, method: 'POST', name: 'Order query' }, proof: proof.toString('base64') } };
   } };
   const context = { binding: { tenantId: 'test', userId: 'one' }, revision: '1' };
   const args = { apiId: 'orders', data: { pageIndex: 2 }, select: ['id'] };
@@ -77,4 +105,43 @@ test('gateway signs once per application, sends native POST reads and drops reje
   assert.equal(signed, 2);
   grant.application = 'other';
   assert.equal((await run()).reusedToken, false);
+});
+
+test('a GET mutation is never dispatched as a read; execute uses native write identity and separates body', async t => {
+  const { publicEncrypt } = require('node:crypto');
+  t.mock.method(global, 'fetch', async () => ({ ok: true,
+    text: async () => JSON.stringify({ code: '200', data: { access_token: 'fixture' } }) }));
+  const context = { runId: 'test', binding: { tenantId: 'fixture', userId: 'two' }, revision: '2' };
+  const args = { apiId: 'disable', data: { id: '123' } };
+  const grant = { application: 'items', path: '/test/{org}/list' };
+  let calls = 0;
+  const service = { async browserRun(round, options) {
+    if (round.businessTool === 'flagship_gateway_prepare') {
+      const key = Buffer.from(round.args.publicKey || '', 'base64');
+      const proof = key.length ? publicEncrypt({ key, format: 'der', type: 'spki', oaepHash: 'sha256' },
+        Buffer.from('{}')).toString('base64') : undefined;
+      return { state: 'succeeded', result: { proof, definition: {
+        path: grant.path, method: 'GET', name: 'Disable item', published: true
+      } } };
+    }
+    assert.equal(round.purpose, 'execute');
+    assert.equal(round.requestId, 'write-key');
+    assert.equal(round.args.data, undefined);
+    assert.equal(options.body.data, args.data);
+    return options.write();
+  } };
+  const invoke = () => query(service, context, args, grant, async (url, init) => {
+    calls++;
+    assert.equal(init.method, 'GET');
+    assert.equal(url.pathname, '/iuap-api-gateway/test/X/list');
+    assert.equal(url.searchParams.get('id'), '123');
+    return { code: '200', data: { successCount: 1 } };
+  });
+  await assert.rejects(invoke(), /Use flagship_api_execute/);
+  context.write = true;
+  await assert.rejects(invoke(), /requestId/);
+  args.requestId = 'write-key';
+  args.pathParams = { org: 'X' };
+  assert.equal((await invoke()).data.successCount, 1);
+  assert.equal(calls, 1);
 });

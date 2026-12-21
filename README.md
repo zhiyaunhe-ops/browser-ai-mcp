@@ -35,10 +35,15 @@ Windows 下运行 `node src/yoncode-resident.js --status`，用 `sessions` 查�
 
 在已绑定的 UAT 用独立的 `browserRole` 开新 run，再用 `product_tools`，操作参数放在 `args`。控制台查询会重新打开该 run 的工作台，勿与未保存的编辑共用页面。
 
-1. 首次使用或授权变化时执行 `flagship_api_sync`。按租户和用户合并 API Document 分类及 API Call 中启用应用的授权，保留只出现在授权页的接口。接口按 ID 去重，同一接口可有多个应用。当前支持单页应用列表，每应用最多 2,000 条授权；返回不完整时报错，不替换上次目录。
-2. 用 `flagship_api_catalog` 搜索，例如 `{"keyword":"/staff/list","granted":true}`。按 `application` 筛选应用；用 `offset`、`limit` 翻页。授权记录不等于已发布或可执行。
-3. `flagship_api_describe` 传 `apiId` 读取当前版本参数。用 `flagship_api_query` 查询已发布的常见 POST 列表和详情接口，例如 `{"apiId":"<目录返回的 ID>","data":{"pageIndex":1,"pageSize":500},"select":["name","email"],"limit":500}`。多个应用可用时指定 `application`。MCP 直接向应用网关发送 POST，不经调试页。首次使用或令牌到期时，通过原身份的 API Call 授权详情在页面内签名；应用密钥不离开页面。令牌仅在常驻进程内按租户、用户和应用复用。首次调用某接口或目录刷新后还会核对实时定义。401 清除失效令牌，不自动重放；403 请核对应用授权。
-4. `rowsAt` 从响应 data 起算，默认识别 recordList。服务端翻页参数放在 data；`nextOffset` 表示本页仍有未展示行。部分记录缺字段时补 null 并统计 missingCounts。若回执仍在运行，用原 executionId 调 run_get，切勿重发。
+1. 授权变化后先执行 `flagship_api_sync`，再执行 `flagship_api_index`。前者按租户和用户合并 API Document 和启用应用的授权（单页应用列表，每应用最多 2,000 条）；后者批量读取所有授权 ID 的运行定义，完整核对后才更新索引。等索引结束再开业务查询。
+2. 用 `flagship_api_catalog` 搜索，例如 `{"keyword":"Employee List Query","granted":true,"published":true}`。可按 application、method、kind 筛选，用 offset、limit 翻页。传 apiId 给 `flagship_api_describe` 看实时定义。多个应用授权同一接口时指定 application。未发布接口不能执行。
+3. 读写分流参考平台 apiType 和接口名称，属于推断。GET 也能修改数据。按 contract.operation 选择入口。kind 为 unclassified 时，先核对业务用途和授权；执行走写入通道，不能视为只读。
+4. `flagship_api_query` 示例：`{"apiId":"<目录中的查询 ID>","data":{"pageIndex":1,"pageSize":500},"select":["name","email"],"limit":500}`。rowsAt 相对响应 data，默认识别 recordList。nextOffset 表示当前页还有未展示行。部分行缺字段时补 null，统计 missingCounts。
+5. `flagship_api_execute` 传 apiId、非空业务参数和本站唯一 requestId，破坏性操作先确认。检查批量明细及异步任务，再用独立查询核对目标。执行中或结果不明时，先用原 executionId 调 run_get，不得换键重发。
+
+业务请求直连应用网关。data 用于 GET 参数或 POST 的 JSON、表单字段；queryParams 追加查询参数，pathParams 按声明替换路径占位符。multipart 文件放在 files 数组，每项含 field、name、type、base64。长整数 ID 请传字符串。
+
+首次使用或令牌过期时，原身份在 API Call 授权详情页签名，令牌按租户、用户和应用在进程内复用。首次访问、索引更新及每次写入前核对接口定义。401 清除令牌，403 核对授权。
 
 ## 开发
 
