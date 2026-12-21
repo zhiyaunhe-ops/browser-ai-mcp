@@ -114,3 +114,4 @@ return await bip.openBill(input.code, { headerFields: ["vouchdate", "nsummny"] }
 - [多账号与工作台验收](references/browser-workflows.md)
 - [YonCode 运行评估示例](references/mcp-evaluation.md)
 - [YonCode 原有技能入口](yoncode/skills/iuap-yonbuilder-browser/SKILL.md)
+- [双版本 OpenAPI 单接口发布与授权](scripts/openapi-release.md)

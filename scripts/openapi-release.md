@@ -33,3 +33,8 @@ return release(page, input);
 - `verify_required`、超时或中断：先查原 executionId，不重发。检查原页面是否有待确认弹窗。发布后重新打开发布列表并用 plan-publish 核对 already_published；授权后在独立工作台用 `mode:"verify"` 检查 already_granted。核对实际状态再更新本地目录。
 
 旗舰版用 flagship_api_sync、flagship_api_index 刷新。高级版按 ncc-fastpath.md 的应用关联回读流程更新；本脚本不把页面点击或本地登记当成网关授权。
+
+## Related documents
+
+- [Browser AI MCP 使用指南](../README.md)
+- [高级版应用关联与目录回读](../ncc-fastpath.md)
