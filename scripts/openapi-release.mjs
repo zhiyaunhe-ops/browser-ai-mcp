@@ -279,3 +279,23 @@ export async function release(page, input) {
   if (t.mode.endsWith('publish')) return publish(page, t);
   return t.edition === 'advanced' ? advanced(page, t) : flagship(page, t);
 }
+
+// The MCP supplies the run's verified binding. Never accept a site or login
+// from product_tools arguments.
+export async function runBound(page, input) {
+  if (input.edition === 'advanced') {
+    const { checkUat } = await import('./ncc-session.mjs');
+    const status = await checkUat(page, { runUrl: input.origin, file: input.file });
+    if (!status.ok) throw Error('Advanced workbench not verified: ' + status.state + '. Use ncc_session.');
+  } else {
+    if (new URL(await page.url()).origin === 'null') await page.goto(input.origin + '/');
+    await until(page, () => typeof window.diworkContext === 'function', 'flagship workbench');
+  }
+  const result = await release(page, input);
+  if (result.action === 'verify_required') {
+    result.next = input.mode === 'publish'
+      ? 'Reopen the publisher list, confirm the result and plan the application grant.'
+      : 'Check the save result, then use mode:verify in a fresh workbench. Refresh the application catalog after confirmation.';
+  }
+  return result;
+}
