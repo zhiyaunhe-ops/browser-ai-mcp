@@ -43,13 +43,15 @@ test('the YonCode stdio entry discovers operations without duplicating their sig
     const inlineMismatch = await call('run_begin', { goal: '只查工具入口', url: 'https://erp.example.test/nccloud/',
       catalog: 'fields' });
     assert.equal(inlineMismatch.lookupResult, undefined);
-    assert.ok(inlineMismatch.editionRoute.productToolActions.every(action => action.startsWith('ncc_')));
+    const advancedActions = ['api_release', 'ncc_config', 'ncc_core', 'ncc_master', 'ncc_openapi', 'ncc_opening'];
+    assert.deepEqual(inlineMismatch.editionRoute.productToolActions.toSorted(), advancedActions);
+    assert.deepEqual(inlineMismatch.editionRoute.operations.api_release, ['openapi_release']);
     const [advanced, fields, wrong] = await Promise.all([
       call('product_tools', { runId: other.runId, specialist: 'workflow' }),
       call('product_tools', defaultRun.catalogLookup.arguments),
       call('product_tools', { runId: other.runId, action: 'fields' })
     ]);
-    assert.ok(advanced.actions.every(action => action.startsWith('ncc_')));
+    assert.deepEqual(advanced.actions.toSorted(), advancedActions);
     assert.doesNotMatch(JSON.stringify(advanced), /yonbuilder_|config_sync/);
     assert.deepEqual(wrong.operations, []);
     assert.equal(fields.operations[0].operation, 'yonbuilder_field_get');
