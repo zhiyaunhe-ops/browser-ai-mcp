@@ -62,13 +62,23 @@ function saveDirectory(host, key, value) {
   });
 }
 
-async function renew(service, scope, key) {
+// A completed login can outlive its cookie when the independent probe failed.
+// Only a later signed-out directory can start a new incident.
+function expiredRenewal(service, runId, checkedAt) {
+  const rounds = service.executions(runId);
+  const [step] = rounds;
+  return rounds.length === 1 && step.state === 'succeeded' && step.executionStopped === true &&
+    ['renewed', 'reused'].includes(step.result?.state) && Number.isFinite(step.finishedAt) &&
+    checkedAt - step.finishedAt >= ttl;
+}
+
+async function renew(service, scope, key, checkedAt) {
   const host = service.store;
   const id = key + scope.accountProfileId;
   const requestId = 'uat-account-' + randomUUID();
   const runId = host.transaction(() => {
     const previous = host.get('uatRenewal', id);
-    if (previous?.runId) throw Object.assign(new Error(
+    if (previous?.runId && !expiredRenewal(service, previous.runId, checkedAt)) throw Object.assign(new Error(
       'Account renewal already attempted. Inspect the original run; do not resubmit or prompt again.'),
       { code: 'UAT_LOGIN_PENDING', runId: previous.runId });
     const run = service.begin({ requestId, goal: 'Restore the dedicated UAT ' + scope.accountLogin.userKey + ' workbench', url: site + '/', criteria: [] });
@@ -116,7 +126,7 @@ async function resolveRole(service, args) {
   if (scope.accountLogin && directory.signedOut.includes(scope.accountProfileId) &&
       !directory.assignments.some(a => a.accountProfileId === scope.accountProfileId)) {
     const id = key + scope.accountProfileId;
-    if (!active.has(id)) active.set(id, renew(service, scope, key).finally(() => active.delete(id)));
+    if (!active.has(id)) active.set(id, renew(service, scope, key, directory.at).finally(() => active.delete(id)));
     directory = await active.get(id);
   }
   const matches = directory.assignments.filter(a => a.accountProfileId === scope.accountProfileId);
