@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation"] }
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt", "time"] }
 
 [profile.release]
