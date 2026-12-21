@@ -110,11 +110,17 @@ function project(data, { rowsAt, select, groupBy, offset = 0, limit = 10 }) {
         columns: row && typeof row === 'object' ? Object.keys(row).slice(0, 80) : [] }]];
     }));
   }
+  const missing = new Map();
   let remaining = 12000;
   for (const row of list.slice(offset, offset + limit)) {
     const item = select ? Object.fromEntries(select.map(key => [key, at(row, key)])) : row;
-    if (select && select.some(key => item[key] === undefined)) {
-      throw fail('NCC_API_FIELD_NOT_FOUND', '所选字段不存在。用 limit:0 查看首行字段和子表结构。');
+    const absent = select ? Object.keys(item).filter(key => item[key] === undefined) : [];
+    for (const key of absent) {
+      // Validate against the upstream response, not just the requested slice.
+      if (!missing.has(key) && !list.some(record => at(record, key) !== undefined)) {
+        throw fail('NCC_API_FIELD_NOT_FOUND', `本次响应中没有字段 ${key}。用 limit:0 查看首行字段和子表结构。`);
+      }
+      item[key] = null;
     }
     remaining -= JSON.stringify(item).length + 1;
     if (remaining < 0) {
@@ -122,7 +128,9 @@ function project(data, { rowsAt, select, groupBy, offset = 0, limit = 10 }) {
       break;
     }
     result.rows.push(item);
+    for (const key of absent) missing.set(key, (missing.get(key) || 0) + 1);
   }
+  if (missing.size) result.missingCounts = Object.fromEntries(missing);
   if (limit && offset + result.rows.length < list.length) result.nextOffset = offset + result.rows.length;
   return result;
 }
@@ -279,7 +287,7 @@ function registerOpenApi(operations, service, send) {
     method: ({ runId, ...args }) => findApis(load(runId), args)
   });
   operations.set('ncc_api_query', {
-    description: '直接查业务数据。传 ncc_api_catalog 的 apiId 或 ncc_api_find 的只读 code，以及请求体 data。limit:0 只看本次响应的行数和结构；rowsAt 指定嵌套列表，select 选字段（点路径），offset/limit 只裁剪本次响应，服务端分页放 data。新读用新 requestId。',
+    description: '直接查业务数据。传 ncc_api_catalog 的 apiId 或 ncc_api_find 的只读 code，以及请求体 data。limit:0 只看本次响应的行数和结构；rowsAt 指定嵌套列表，select 支持点路径，部分缺失补 null 并按返回行统计 missingCounts，offset/limit 只裁剪本次响应，服务端分页放 data。新读用新 requestId。',
     schema: z.object({ ...view, code: text.optional(), apiId: text.optional(), data, useBoundAccount: useAccount,
       rowsAt: key.optional(), groupBy: key.optional().describe('按单值字段汇总本次响应，只返回 value、count。') }).strict(),
     method(args) {

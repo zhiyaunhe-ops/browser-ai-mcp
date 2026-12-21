@@ -137,6 +137,25 @@ test('nested arrays, optional grouping and unknown fields preserve the response 
   await assert.rejects(query({ select: ['absent'] }), { code: 'NCC_API_FIELD_NOT_FOUND' });
 });
 
+test('sparse selection validates across the response but counts only emitted missing paths', async () => {
+  const items = [{}, { detail: { qty: null } }, { detail: { qty: 0 }, active: false }];
+  const query = args => queryApi(catalog, apis[0],
+    { rowsAt: 'items', select: ['detail.qty', 'active'], ...args },
+    async () => ({ ok: true, data: { items } }));
+  const first = await query({ limit: 2 });
+  assert.deepEqual(first.rows, [{ 'detail.qty': null, active: null }, { 'detail.qty': null, active: null }]);
+  assert.deepEqual(first.missingCounts, { 'detail.qty': 1, active: 2 });
+  const last = await query({ offset: first.nextOffset });
+  assert.deepEqual(last.rows, [{ 'detail.qty': 0, active: false }]);
+  assert.equal(last.missingCounts, undefined);
+  await assert.rejects(query({ select: ['active', 'detail.typo'] }), { code: 'NCC_API_FIELD_NOT_FOUND' });
+  await assert.rejects(query({ groupBy: 'active' }), { code: 'NCC_API_FIELD_NOT_FOUND' });
+  items.unshift({ active: 'x'.repeat(11960), detail: { qty: 1 } });
+  const capped = await query({});
+  assert.equal(capped.nextOffset, 1);
+  assert.equal(capped.missingCounts, undefined);
+});
+
 function withActions(t, send) {
   const base = fixture(t, send);
   const group = ['20 财务', '2008 应付', '200802 应付单'];
