@@ -86,6 +86,7 @@ const bills = await product_tools({ runId, operation: "ncc_api_bills", args: {
 - 应付、付款、应收、收款分别用 `ap`、`pay`、`ar`、`rec`。传财务组织编码，起止日期都包含。小数及超过 JavaScript 安全范围的整数按字符串保留。
 - 核对集团供应商用 `ncc_api_partners`，传 `{kind:"supplier", organization:"集团编码", pageIndex:0}`。客户用 `kind:"customer"`。默认只查启用档案，省略组织会包含其他组织。与页面核对前先统一条件。
 - 其他查询用 `ncc_api_query` 传 `apiId` 和 `data`。已有的只读调用仍可用 `ncc_api_find` 按 `keyword`、`module` 或精确 `code` 定位，再用只读 `code` 代替 `apiId`。例：`{code:"00222010", data:{}, select:["code","name"]}` 查财务组织。
+- `select` 的字段在本次上游响应中只要有一行存在，缺少该路径的行就补 `null`。`missingCounts` 只统计实际返回行中缺少的路径，原有的 `null` 不计入；没有缺失时省略。非空查询结果中整列不存在仍报 `NCC_API_FIELD_NOT_FOUND`，请核对字段名或服务端分页。`groupBy` 仍要求每行都有分组字段。
 - `limit:0` 只读行数和结构；`select` 支持点路径，`rowsAt` 指向响应内的列表，`groupBy` 按单值字段统计本次响应。`count` 是本次响应行数，`offset` / `limit` 和 `nextOffset` 只控制本次返回的切片。另有服务端分页时看 `pagination`，逐页使用新请求。若 `paginationIgnored:true`，平台分页总数与返回行不符，不可报成零条。
 - 目录只表明授权范围。实际查询在 `state:"succeeded"`、`result.ok:true` 时产生 `observationId`。同一请求键返回既有结果；复查需新键或省略。多次核对同一路径（如不同单据的 `count`）用 `run_step` 分别引用各自的观察，已交接结果看 `run_get(view:"status")` 的 `readbacks`。遇到拒绝先核对原应用权限，不自动改用其他身份。
 
