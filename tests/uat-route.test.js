@@ -99,6 +99,40 @@ test('directory distinguishes visible CAS from unknown identities and retains th
   assert.deepEqual(await discoverProfiles({ ...input, includeStatus: true }), { assignments, signedOut: ['cas'] });
 });
 
+test('only an abandoned pre-dispatch reservation can be replaced on fresh CAS evidence', async () => {
+  const settings = { ...JSON.parse(env.BROWSER_AI_CLI_LOGIN_BINDING), file: 'test.env', passwordKey: 'PASS' };
+  const old = { state: 'active', sequence: 0, spaceId: null, createdAt: Date.now() };
+  const records = { run: old, uatRenewal: { runId: 'empty' } };
+  let attempts = 0;
+  const service = {
+    store: { transaction: fn => fn(), get: kind => records[kind],
+      put(kind, key, value) { records[kind] = value; return value; } },
+    executions: () => [], begin: () => ({ runId: 'new' }),
+    finish: async request => assert.deepEqual(request.keepPages, []),
+    browserRun: async request => {
+      if (request.purpose === 'execute') {
+        assert.equal(records.run.state, 'cancelled');
+        attempts++;
+      }
+      return { state: 'succeeded', result: attempts
+        ? { signedOut: [], assignments: [{ profileId: 'Profile 2', accountProfileId: 'Profile 2' }] }
+        : { signedOut: ['Profile 2'], assignments: [] } };
+    }
+  };
+  await withClient({ env: { ...env, BROWSER_AI_CLI_LOGIN_BINDING: JSON.stringify(settings) } }, async () => {
+    const lookup = () => resolveRole(service, { browserRole: 'employee', url });
+    await assert.rejects(lookup(), { code: 'UAT_LOGIN_PENDING' });
+    old.createdAt -= 61000;
+    old.sequence = 1;
+    await assert.rejects(lookup(), { code: 'UAT_LOGIN_PENDING' });
+    old.sequence = 0;
+    records.uatDirectory.at = 0;
+    const results = await Promise.all([lookup(), lookup()]);
+    assert.deepEqual(results.map(r => r.profileId), ['Profile 2', 'Profile 2']);
+    assert.equal(attempts, 1);
+  });
+});
+
 test('a stale confirmed login can renew after fresh sign-out, not a challenge or unknown result', async () => {
   const settings = { ...JSON.parse(env.BROWSER_AI_CLI_LOGIN_BINDING), file: 'test.env', passwordKey: 'PASS' };
   let prior = { runId: 'old' }, submissions = 0;

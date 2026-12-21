@@ -50,7 +50,7 @@ async function discover(service, scope) {
   const step = await completeRound(service, { runId, requestId, purpose: 'observe', memo: false, code, timeoutMs: 90000,
     args: { tenantId: scope.tenantId, accounts: scope.accounts, requestId, includeStatus: true } });
   if (step.state !== 'succeeded') fail('UAT_DISCOVERY_FAILED', step.error?.message || step.state);
-  await service.finish({ runId, requestId: requestId + '-close', outcome: 'cancelled', note: 'Directory read only.' });
+  await service.finish({ runId, requestId: requestId + '-close', outcome: 'cancelled', keepPages: [], note: 'Directory read only.' });
   return { at: Date.now(), ...step.result, runId, executionId: step.executionId };
 }
 
@@ -62,10 +62,18 @@ function saveDirectory(host, key, value) {
   });
 }
 
-// A completed login can outlive its cookie when the independent probe failed.
-// Only a later signed-out directory can start a new incident.
-function expiredRenewal(service, runId, checkedAt) {
+// Called inside the reservation transaction after a fresh signed-out probe.
+function replaceableRenewal(service, runId, checkedAt) {
   const rounds = service.executions(runId);
+  if (!rounds.length) {
+    const run = service.store.get('run', runId);
+    if (run?.state !== 'active' || run.sequence !== 0 || run.spaceId !== null ||
+        !(checkedAt - run.createdAt >= 60000)) return false;
+    // Fence a delayed owner before granting a new reservation. browserRun
+    // checks the run state in the same transaction that queues an execution.
+    service.store.put('run', runId, { ...run, state: 'cancelled', updatedAt: Date.now() });
+    return true;
+  }
   const [step] = rounds;
   return rounds.length === 1 && step.state === 'succeeded' && step.executionStopped === true &&
     ['renewed', 'reused'].includes(step.result?.state) && Number.isFinite(step.finishedAt) &&
@@ -78,7 +86,7 @@ async function renew(service, scope, key, checkedAt) {
   const requestId = 'uat-account-' + randomUUID();
   const runId = host.transaction(() => {
     const previous = host.get('uatRenewal', id);
-    if (previous?.runId && !expiredRenewal(service, previous.runId, checkedAt)) throw Object.assign(new Error(
+    if (previous?.runId && !replaceableRenewal(service, previous.runId, checkedAt)) throw Object.assign(new Error(
       'Account renewal already attempted. Inspect the original run; do not resubmit or prompt again.'),
       { code: 'UAT_LOGIN_PENDING', runId: previous.runId });
     const run = service.begin({ requestId, goal: 'Restore the dedicated UAT ' + scope.accountLogin.userKey + ' workbench', url: site + '/', criteria: [] });
@@ -91,7 +99,7 @@ async function renew(service, scope, key, checkedAt) {
     timeoutMs: 60000, args: scope.accountLogin, code });
   if (step.state !== 'succeeded') throw Object.assign(new Error(step.error?.message || step.state),
     { code: step.error?.code || 'BROWSER_LOGIN_UNCONFIRMED', runId });
-  await service.finish({ runId, requestId: requestId + '-close', outcome: 'cancelled', note: 'Session only; no business action.' });
+  await service.finish({ runId, requestId: requestId + '-close', outcome: 'cancelled', keepPages: [], note: 'Session only; no business action.' });
   // A successful callback alone does not establish that a new space can use the cookie.
   const checked = saveDirectory(host, key, await discover(service, scope));
   if (!checked.assignments.some(a => a.accountProfileId === scope.accountProfileId)) {
