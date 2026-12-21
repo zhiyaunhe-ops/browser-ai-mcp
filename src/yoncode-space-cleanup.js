@@ -39,6 +39,12 @@ async function cleanupAfterHost(service, runId) {
     }
     if (cleanup.state !== 'deferred') return;
     const remaining = cleanup.dueAt == null ? POLL_MS : cleanup.dueAt - service.now();
+    if (remaining > 0 && cleanup.dueAt != null && service.canShortenGrace(run)) {
+      await service.flushDeferredCleanup(runId);
+      // The transaction rechecks both memory and ownership. A transient
+      // pressure spike must not lose the original deadline.
+      if (service.run(runId).cleanup.state !== 'deferred') return;
+    }
     if (remaining <= 0) {
       await service.flushDeferredCleanup(runId);
       return;
