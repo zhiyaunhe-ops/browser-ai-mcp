@@ -144,4 +144,18 @@ test('a GET mutation is never dispatched as a read; execute uses native write id
   args.pathParams = { org: 'X' };
   assert.equal((await invoke()).data.successCount, 1);
   assert.equal(calls, 1);
+  for (const [message, expected] of [
+    ['Invalid field: name 123456789', 'Invalid field: name [redacted]'],
+    ['access_token=private', undefined]
+  ]) {
+    t.mock.method(global, 'fetch', async () => new Response(JSON.stringify({
+      code: 'FIELD_01', message, data: { private: true }
+    }), { status: 400 }));
+    await assert.rejects(query(service, context, args, grant), error => {
+      assert.deepEqual(error.gateway, { code: 'FIELD_01', httpStatus: '400',
+        ...(expected && { message: expected }) });
+      assert.equal(error.rejected, undefined);
+      return true;
+    });
+  }
 });

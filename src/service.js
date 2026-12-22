@@ -878,6 +878,7 @@ class BrowserService {
           const unknown = writer && !error.rejected;
           result = { state: unknown ? 'outcome_unknown' : 'failed', executionStopped: true,
             error: { code: error.code || (writer ? 'WRITE_INTERRUPTED' : 'READ_FAILED'),
+              ...(error.gateway && { gateway: error.gateway }),
               message: unknown ? 'Write outcome unknown. Query the original record; do not replay.' : error.message } };
         }
         try { saveRoundResult(execution, result); }
