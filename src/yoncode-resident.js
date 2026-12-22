@@ -14,7 +14,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const directory = path.resolve(process.env.BROWSER_AI_DATA_DIR || path.join(os.homedir(), '.browser-ai'));
 const privateDir = path.join(directory, 'yoncode-ipc');
 const keyFile = path.join(privateDir, 'ipc.key');
-const VERSION = 64;
+const VERSION = 68;
 const residentRoles = new Map([
   ['--tools execution --yoncode', 'yoncode'], ['--tools execution --dsh', 'dsh'],
   ['--tools execution', 'execution'], ['--tools review', 'review']

@@ -50,6 +50,13 @@ async function measured(c, label, method, stage, invoke) {
     throw error;
   } finally { if (event) event.durationMs = Date.now() - start; }
 }
+const shotUrl = new URL('./ego-background-shot.mjs', import.meta.url);
+shotUrl.search = new URL(import.meta.url).search;
+async function screenshot(page, options) {
+  const { backgroundShot } = await import(shotUrl.href);
+  return backgroundShot(registry.pages.get(page).c.task, page, options);
+}
+
 function instrument(page, c, label, selected = true) {
   if (!page) return page;
   registry.pages.set(page, { c, label: label || page.label || 'unknown' });
@@ -74,15 +81,28 @@ function instrument(page, c, label, selected = true) {
     click: 'action', dblclick: 'action', hover: 'action', dragAndDrop: 'action', fill: 'action',
     selectOption: 'action', focus: 'action', press: 'action', setInputFiles: 'action', goto: 'action', reload: 'action' };
   for (const key of ['url', 'title', 'cdp', 'fetch', 'waitForSelector', 'waitForLoadState']) {
-    if (c.network) wrap(page, key, function (original, args) { track(); return original.apply(this, args); });
+    if (key === 'cdp') {
+      wrap(page, key, async function (original, args) {
+        track();
+        if (args[0] === 'Page.captureScreenshot' && binding().c.task) {
+          const { withPageSession } = await import(shotUrl.href);
+          return withPageSession(binding().c.task, page, send => send(args[0], args[1] ?? {}));
+        }
+        return original.apply(this, args);
+      });
+    } else if (c.network) wrap(page, key, function (original, args) { track(); return original.apply(this, args); });
   }
   for (const [key, stage] of Object.entries(stages)) wrap(page, key, async function (original, args) {
     const { c, label } = binding();
     track();
-    if (c.memo === false) return original.apply(this, args);
+    if (c.memo === false) {
+      if (key === 'screenshot' && c.task) return screenshot(page, args[0]);
+      return original.apply(this, args);
+    }
     c.lastPage = page;
     return measured(c, label, `page.${key}`, stage, async () => {
       assertCall(`page.${key}`, args);
+      if (key === 'screenshot' && c.task) return screenshot(page, args[0]);
       if (key === 'evaluate') c.stats.evaluated++;
       if (key === 'click') {
         c.stats.semantic++;
@@ -248,6 +268,7 @@ async function describeAt(page, x, y) {
 export async function install(page, opts = {}) {
   if (!page) return { skipped: 'no page' };
   const c = collector(); latest = c;
+  c.task = opts.task;
   c.network = opts.network;
   c.selected = opts.pageLabel;
   c.touched = new Set();

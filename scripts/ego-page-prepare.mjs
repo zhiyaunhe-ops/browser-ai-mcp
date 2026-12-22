@@ -72,3 +72,35 @@ export async function preparePage(page, target) {
   }
   return verifyNavigation(page, origin, { action: 'navigated', previousOrigin });
 }
+
+// A minimized Windows host can expose its icon-sized layout to a desktop tab.
+// Use the restored bounds for this target only, never restore the OS window.
+export async function withDesktopViewport(page, run, reportCleanup, task) {
+  if (process.platform !== 'win32' || !page.targetId || !page.cdp) return run();
+  const { bounds } = await (task ?? page).cdp('Browser.getWindowForTarget', { targetId: page.targetId });
+  if (bounds.windowState !== 'minimized') return run();
+  if (task) {
+    const info = await page.info();
+    if (info.dialog || info.w > 360 || info.h > 200) return run();
+  }
+  const layout = async () => (await page.cdp('Page.getLayoutMetrics')).cssLayoutViewport;
+  const { clientWidth, clientHeight } = await layout();
+  if (clientWidth > 360 || clientHeight > 200) return run();
+  const { width, height } = bounds;
+  if (width < 800 || height < 600) throw preparationFailure('no_desktop_bounds');
+  await page.cdp('Emulation.setDeviceMetricsOverride', { width, height, mobile: false, deviceScaleFactor: 0 });
+  try {
+    const restored = await layout();
+    if (restored.clientWidth < 800 || restored.clientHeight < 600) {
+      throw preparationFailure('viewport_not_restored');
+    }
+    return await run();
+  } finally {
+    // A completed business action must not be replayed if its tab closed.
+    try {
+      await page.cdp('Emulation.clearDeviceMetricsOverride');
+    } catch (error) {
+      reportCleanup({ state: 'failed', reason: 'viewport_cleanup', errorCode: failureCode(error, 'CDP_ERROR') });
+    }
+  }
+}
