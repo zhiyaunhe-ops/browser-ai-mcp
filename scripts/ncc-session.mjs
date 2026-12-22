@@ -77,7 +77,10 @@ function portalState({ origin, tenant, username, password, discover }) {
     if (!info?.userCode || !info.datasource || !info.groupId) return 'loading';
     // A restored data source may carry a YYYYMMDD suffix after its login label.
     const source = String(info.datasource);
-    if (discover) return { user: String(info.userCode), userId: String(info.userCode), tenant: source };
+    if (discover) {
+      if (visible(user) && !user.innerText.includes(info.userCode)) return 'loading';
+      return { user: String(info.userCode), userId: String(info.userCode), tenant: source };
+    }
     const suffix = source.slice(tenant.length);
     if (source.slice(0, tenant.length).toUpperCase() !== tenant.toUpperCase() ||
         (suffix && !/^(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/.test(suffix))) return 'wrong_tenant';

@@ -162,6 +162,8 @@ test('workbench observations are reusable without changing default profiles', as
   root.querySelector = key => key === '.user-name' ? null : { ...visible, ownerDocument:root };
   const advanced = await identify(fakePage(root), {url:origin,profileId,flagship:false});
   assert.equal(advanced.user,'reader');
+  root.querySelector = () => ({ ...visible, ownerDocument:root, innerText:'switching' });
+  assert.equal(await identify(fakePage(root), {url:origin,profileId,flagship:false}), undefined);
   saveProfile(service.store,flag);
   saveProfile(service.store,{...flag,user:'updated',observedAt:flag.observedAt+1});
   saveProfile(service.store,advanced);
