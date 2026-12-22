@@ -24,7 +24,7 @@ async function bindingFor({ file, runUrl }) {
   return { site, tenant, username, password };
 }
 
-function portalState({ origin, tenant, username, password }) {
+function portalState({ origin, tenant, username, password, discover }) {
   const visible = el => !!el?.getClientRects().length && el.ownerDocument.defaultView.getComputedStyle(el).visibility === 'visible';
   if (location.origin !== origin) return 'wrong_site';
   const frame = document.querySelector('iframe#forwardFrame');
@@ -33,6 +33,7 @@ function portalState({ origin, tenant, username, password }) {
   if (doc.location.origin !== origin) return 'wrong_site';
   const login = '/nccloud/resources/uap/rbac/login/main/index.html';
   if (doc.location.pathname === login) {
+    if (discover) return 'login';
     if (frame && location.pathname !== login.replace('/nccloud/', '/yonbip/')) return 'wrong_site';
     const text = doc.body.innerText;
     if ([...doc.querySelectorAll('#factorrangImg,#randCode')].some(visible) ||
@@ -76,6 +77,7 @@ function portalState({ origin, tenant, username, password }) {
     if (!info?.userCode || !info.datasource || !info.groupId) return 'loading';
     // A restored data source may carry a YYYYMMDD suffix after its login label.
     const source = String(info.datasource);
+    if (discover) return { user: String(info.userCode), userId: String(info.userCode), tenant: source };
     const suffix = source.slice(tenant.length);
     if (source.slice(0, tenant.length).toUpperCase() !== tenant.toUpperCase() ||
         (suffix && !/^(19|20)\d{2}(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])$/.test(suffix))) return 'wrong_tenant';
@@ -116,3 +118,5 @@ async function session(page, input, signIn) {
 
 export const openUat = (page, input) => session(page, input, true);
 export const checkUat = (page, input) => session(page, input, false);
+
+export { portalState };

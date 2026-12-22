@@ -9,6 +9,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { CLEANUP_GRACE_MS, startCleanupWorker, hostAlive } = require('./yoncode-space-cleanup');
 const { bindImprovement } = require('./review/improvements');
 const { Store } = require('./storage');
+const { saveProfile, profilesFor } = require('./observed-profiles');
 const { Memory, matchesScope } = require('./memory');
 const { EgoAdapter, normalizeProfileId, saveRoundResult } = require('./ego');
 const { supportsYonbuilder } = require('./yonbuilder-specialties');
@@ -515,7 +516,11 @@ class BrowserService {
       this.store.put('run', runId, run);
       this.saveRequest(request, { runId });
       this.record(run, null, 'incident', { type: 'run-begin', goal: run.goal });
-      return this.scriptResponse(run, { ...run, memo: MEMO_SHORT }, this.prepareScripts(run, args));
+      const reply = this.scriptResponse(run, { ...run, memo: MEMO_SHORT }, this.prepareScripts(run, args));
+      if (/已保存档案|已发现档案|saved profiles/i.test(args.goal)) {
+        reply.savedProfiles = profilesFor(this.store, url.origin, !isAdvancedEdition(domainTag));
+      }
+      return reply;
     });
     if (response.continuedFromRunId && response.spaceOwnerId === this.ownerId && response.cleanup.state === 'not_requested') {
       this.pageRuns.set(response.name, response.runId);
@@ -929,6 +934,7 @@ class BrowserService {
         isDeepStrictEqual(execution.observationTrace ?? null, result.observationTrace ?? null) &&
         isDeepStrictEqual(execution.networkCapture ?? null, networkCapture)) return;
       const run = this.run(execution.runId);
+      if (result.observedProfile) saveProfile(this.store, result.observedProfile);
       // Restore step discovery only for the current, unhanded round. A
       // definitive execution result still does not certify business success.
       if (execution.state === 'outcome_unknown' && result.state !== 'outcome_unknown' &&
