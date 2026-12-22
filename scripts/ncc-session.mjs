@@ -64,12 +64,14 @@ function portalState({ origin, tenant, username, password }) {
   if (doc.location.pathname === '/nccloud/resources/workbench/public/common/main/index.html') {
     const app = doc.defaultView['nc-lightapp-front'];
     const user = doc.querySelector('.user-name');
-    // With a business tab active the workbench replaces the account header
-    // with the tab strip. The same session context still owns both layouts.
+    // The home layout can show only the active workbench. Its label is
+    // a readiness signal, never the signed-in identity.
     const tab = doc.querySelector('.tab-wrapper-actived .tab-text');
-    if ((!visible(user) && !visible(tab)) || !visible(doc.querySelector('.global-search-wrapper .search-input'))) return 'loading';
     const dialogs = [...doc.querySelectorAll('.u-modal, .wui-modal, .nc-modal, [role=dialog]')].filter(visible);
     if (dialogs.some(el => /会话已失效|请重新登录|用户未登录|session expired/i.test(el.innerText))) return 'expired';
+    if (!visible(user) && !visible(tab) &&
+        !visible(doc.querySelector('.nc-workbench-all-bench .bench-item.active .bench-name'))) return 'loading';
+    if (!visible(doc.querySelector('.global-search-wrapper .search-input'))) return 'loading';
     const info = app?.getBusinessInfo?.();
     if (!info?.userCode || !info.datasource || !info.groupId) return 'loading';
     // A restored data source may carry a YYYYMMDD suffix after its login label.
@@ -109,7 +111,7 @@ async function session(page, input, signIn) {
     }
     await delay(200);
   } while (Date.now() < deadline);
-  return { ok: false, state: 'unconfirmed', submitted, next: 'ncc_session_check' };
+  return { ok: false, state: 'unconfirmed', submitted, ...(signIn ? { next: 'ncc_session_check' } : {}) };
 }
 
 export const openUat = (page, input) => session(page, input, true);

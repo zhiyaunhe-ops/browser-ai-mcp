@@ -41,6 +41,13 @@ test('Advanced session checks the bound origin, active identity and source witho
   const page = fakePage(root);
   const success = await checkUat(page, input);
   assert.deepEqual(success, { ok: true, state: 'verified', submitted: false });
+  const home = new Set(['.nc-workbench-all-bench .bench-item.active .bench-name', '.global-search-wrapper .search-input']);
+  root.querySelector = key => home.has(key) ? { ...visible, ownerDocument: root, innerText: 'Operations' } : null;
+  assert.deepEqual(await openUat(page, { ...input, timeoutMs: 0 }), success);
+  session.groupId = '';
+  assert.deepEqual(await checkUat(page, { ...input, timeoutMs: 0 }),
+    { ok: false, state: 'unconfirmed', submitted: false });
+  session.groupId = 'group';
   session.datasource = 'demo-other';
   assert.equal((await openUat(page, input)).state, 'wrong_tenant');
   session.datasource = 'demo';
