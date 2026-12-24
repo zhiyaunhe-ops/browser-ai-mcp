@@ -170,6 +170,7 @@ test('main-mode designer catalog and specialist routing use the active run witho
     assert.equal(directory.example, `product_tools(${JSON.stringify(lookup.catalogLookup.arguments)})`);
     assert.ok(directory.catalogAnswer.includes(directory.example));
     assert.match(directory.next, /已找到所需操作时，直接答复/);
+    assert.match(directory.next, /无需 run_finish 或 run_get/);
     assert.equal(lookup.lookupResult, undefined);
     const direct = await call('run_begin', { requestId: 'direct-' + action, goal, catalog: action,
       url: 'https://edition.example.test/app', domain_tag: '超级版和旗舰版' });

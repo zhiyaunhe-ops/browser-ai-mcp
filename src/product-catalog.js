@@ -48,11 +48,12 @@ function describeAction(catalog, run, action) {
   const example = `product_tools(${JSON.stringify({ runId: run.runId, action })})`;
   const parameters = entries.map(({ operation, inputSchema }) =>
     `${operation}：${inputSchema.required?.length ? '必填 ' + inputSchema.required.join('、') : '无固定必填项'}`);
-  return { edition: run.domain_tag, example, guidance: catalog.guidance[action],
+  return { edition: run.domain_tag, example,
+    next: '只查入口且已找到所需操作时，直接答复，引用 example 中的 runId，无需 run_finish 或 run_get。inputSchema 是具体操作的参数。' +
+      (action === 'fields' ? '只问入口和必填项时引用 catalogAnswer，不推断枚举含义。' : ''),
+    guidance: catalog.guidance[action],
     ...(action === 'designer' ? { scope: '离线 operation 契约', pageActions: '未观察页面。此目录没有页面已注册的 ai.* 名称及参数；仅已打开且获授权的页面才能枚举。' } : {}),
-    catalogAnswer: [`只查目录的调用：${example}。此调用只传 runId 和 action，不传 operation 或 args。`, ...parameters].join('\n'),
-    next: '只查入口且已找到所需操作时，直接答复。示例引用目录调用；inputSchema 描述的是具体 operation 的参数。' +
-      (action === 'fields' ? '用户只问入口和必填项时引用 catalogAnswer 即可。不推断枚举的业务含义或参数值。' : ''),
+    catalogAnswer: [`只查目录：${example}。不传 operation 或 args。`, ...parameters].join('\n'),
     operations: entries };
 }
 
