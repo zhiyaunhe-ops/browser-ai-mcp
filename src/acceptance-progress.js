@@ -20,12 +20,19 @@ function fresh(sequence, step, lastWrite = 0) {
     sequence <= (step?.through ?? Infinity);
 }
 
+// The execution status describes whether the tool ran, not whether its read
+// succeeded. A top-level ok:false is the read contract's failure marker;
+// nested false business values and ordinary boolean results remain valid.
+function readbackUsable(value) {
+  return value?.ok !== false;
+}
+
 // Executions are ordered by sequence. Only durable, independent observations count.
 function acceptanceProgress(criteria, executions, lastWriteSequence = 0, steps = []) {
   const latest = new Map();
   let observations = 0;
   for (const round of executions) {
-    if (round.purpose !== 'observe' || round.state !== 'succeeded' || !round.observationId) continue;
+    if (round.purpose !== 'observe' || round.state !== 'succeeded' || !round.observationId || !readbackUsable(round.result)) continue;
     observations++;
     for (const condition of criteria) {
       const step = steps.find(item => item.ids.includes(condition.id));
@@ -43,4 +50,4 @@ function acceptanceProgress(criteria, executions, lastWriteSequence = 0, steps =
   })) };
 }
 
-module.exports = { acceptanceProgress, valueAt, fresh, matchesValue };
+module.exports = { acceptanceProgress, valueAt, fresh, matchesValue, readbackUsable };

@@ -415,7 +415,7 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
     waitMs: z.number().int().min(0).max(5000).optional().describe('With executionId, wait once for the original in-flight round (default 0). Use status for a result without an extra poll. Never relaunches work.'),
     ifChangedSince: text.optional().describe('Only for view:summary. Return notModified when the visible summary is unchanged.')
   }, args => service.get(args));
-  register('run_finish', 'Close a run with its outcome and criterion-to-observation references. Success requires matching independent readbacks after the last write. For unknown, partialHandoff records the primary reason, remaining work and observed steps. Returns a bounded acknowledgement with state, feedback, acceptance and a run_get locator; read the complete evidence with run_get instead of replaying finish.' +
+  register('run_finish', 'Close a run with its outcome and criterion-to-observation references. Success requires matching independent readbacks after the last write. Tool execution success or a save banner is not business success; never claim success in the final answer when the target readback failed, was denied, is missing or mismatches. For unknown, partialHandoff records the primary reason, remaining work and observed steps. Returns a bounded acknowledgement with state, feedback, acceptance and a run_get locator; read the complete evidence with run_get instead of replaying finish.' +
     (yoncode ? ' In YonCode, omit keepPages for the normal handoff window. An explicit [] can release idle pages sooner.' : ''), {
     runId: idempotent.runId, requestId: text.optional().describe('同一执行轮次的相同交接自动去重。显式重试清理时须指定新键。'),
     outcome: z.enum(['succeeded', 'failed', 'unknown', 'cancelled']),

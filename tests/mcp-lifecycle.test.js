@@ -1495,3 +1495,117 @@ test('a later step cannot succeed with only the first step evidence', async t =>
   const last = await observe('last', { nodes: ['start', 'review', 'review'] });
   assert.equal((await finish('complete', last.observationId)).outcome, 'succeeded');
 });
+
+test('business readback failure cannot certify a save even when the payload echoes the requested values', async t => {
+  const { adapter, calls } = makeAdapter({
+    async run(options) {
+      calls.run.push(options);
+      return { state: 'succeeded', executionStopped: true, result: options.args };
+    }
+  });
+  const service = createService({ dataDir: temporaryDirectory(), egoAdapter: adapter, idFactory: identifiers(), waitMs: 5 });
+  const client = await withMcp(t, service, 'all');
+  const call = (name, args) => client.callTool({ name, arguments: args });
+  const data = response => {
+    assert.notEqual(response.isError, true, JSON.stringify(response));
+    return response.structuredContent.data;
+  };
+  const target = { code: 'fictional-17', saved: true, optional: false };
+  const run = data(await call('run_begin', {
+    requestId: 'verification-boundary', goal: 'Verify fictional record after a timed write',
+    url: 'https://example.test/records', criteria: [{id: 'record', path: 'record', equals: target}]
+  }));
+  async function round(requestId, purpose, result, runId = run.runId) {
+    const started = data(await call('browser_run', {
+      runId, requestId, purpose, code: 'return input;', args: result
+    }));
+    return waitForExecution(client, runId, started.executionId);
+  }
+  const finish = (requestId, observationId) => call('run_finish', {
+    runId: run.runId, requestId, outcome: 'succeeded',
+    verification: observationId ? [{ criterionId: 'record', observationId }] : []
+  });
+  await round('write-receipt', 'execute', { banner: 'saved' });
+  assert.equal((await finish('no-readback')).structuredContent.data.code, 'VERIFICATION_REQUIRED');
+
+  // A tool call may execute successfully while its domain read failed.
+  const denied = await round('denied-readback', 'observe', {
+    ok: false, reason: 'readback_failed', record: target
+  });
+  assert.equal(denied.state, 'succeeded', 'keep the transport status distinct');
+  assert.equal(denied.result.ok, false);
+  assert.equal(denied.observationId, undefined, 'a failed read is diagnostic, not acceptance evidence');
+  assert.equal((await finish('denied-success', denied.observationId)).structuredContent.data.code, 'VERIFICATION_REQUIRED');
+  const status = data(await call('run_get', { runId: run.runId, view: 'status' }));
+  assert.equal(status.acceptanceProgress.criteria[0].status, 'unobserved');
+  assert.equal(status.acceptanceProgress.observations, 0);
+
+  // Simulate a retained observation from a previous runtime revision.
+  const priorId = 'legacy-failed-observation';
+  service.store.put('observation', priorId, {
+    observationId: priorId, runId: run.runId, executionId: denied.executionId,
+    sequence: denied.sequence, observedAt: 10, value: denied.result
+  });
+  assert.equal((await finish('legacy-failure', priorId)).structuredContent.data.code, 'VERIFICATION_REQUIRED');
+
+  const wrong = await round('wrong-record', 'observe', {
+    ok: true, record: { ...target, code: 'other-record' }
+  });
+  assert.equal((await finish('wrong-success', wrong.observationId)).structuredContent.data.code, 'VERIFICATION_FAILED');
+  const absent = await round('missing-field', 'observe', { ok: true, record: { code: target.code } });
+  assert.equal((await finish('missing-success', absent.observationId)).structuredContent.data.code, 'VERIFICATION_FAILED');
+
+  // A mistaken field or failed route does not permanently poison the business run.
+  // The user may recover by any valid readback; a true negative field is still evidence.
+  const corrected = await round('corrected-readback', 'observe', { ok: true, record: target });
+  const accepted = data(await finish('correct-success', corrected.observationId));
+  assert.equal(accepted.outcome, 'succeeded');
+  assert.equal(accepted.state, 'completed');
+  assert.equal(accepted.acceptanceProgress.criteria[0].status, 'matched');
+  assert.equal(calls.finish.length, 0, 'this offline fixture did not open a browser');
+});
+
+test('independent business review rejects failed, missing and wrong-record observations but credits a corrected read', async t => {
+  const { adapter } = makeAdapter({
+    async run(options) { return { state: 'succeeded', executionStopped: true, result: options.args }; }
+  });
+  const service = createService({ dataDir: temporaryDirectory(), egoAdapter: adapter, idFactory: identifiers(), waitMs: 5 });
+  const client = await withMcp(t, service, 'all');
+  const call = (name, args) => client.callTool({ name, arguments: args });
+  const data = response => {
+    assert.notEqual(response.isError, true, JSON.stringify(response));
+    return response.structuredContent.data;
+  };
+  const target = { id: 'fixture-record', persisted: true };
+  const run = data(await call('run_begin', {
+    requestId: 'review-boundary', goal: 'Check fictional record', url: 'https://example.test/',
+    criteria: [{ id: 'saved', path: 'record', equals: target }]
+  }));
+  const observed = async (requestId, result) => {
+    const start = data(await call('browser_run', { runId: run.runId, requestId, purpose: 'observe',
+      code: 'return input;', args: result }));
+    return waitForExecution(client, run.runId, start.executionId);
+  };
+  const wrong = await observed('wrong', { record: { ...target, id: 'other-record' } });
+  const missing = await observed('missing', { label: 'saved' });
+  const final = await observed('recovered', { record: target });
+  // Historical data may still contain an observation created by the older engine.
+  const legacyId = 'failed-old-read';
+  service.store.put('observation', legacyId, {
+    observationId: legacyId, runId: run.runId, sequence: final.sequence, executionId: 'old-failed-execution',
+    observedAt: 10, value: { ok: false, record: target }
+  });
+  await call('run_finish', { runId: run.runId, requestId: 'needs-review', outcome: 'unknown' });
+  const review = (requestId, evidenceIds) => call('eval_submit', {
+    runId: run.runId, requestId, reviewKey: 'needs-review', reviewerModel: 'fixture-reviewer', verdict: 'pass',
+    evidenceIds, criterionResults: [{ criterionId: 'saved', verdict: 'met', reason: 'Check recorded evidence', evidenceIds }],
+    summary: { result: 'Verified record' }
+  });
+  for (const [id, refs] of [['none', []], ['legacy', [legacyId]], ['wrong', [wrong.observationId]], ['missing', [missing.observationId]]]) {
+    const res = await review('review-' + id, refs);
+    assert.equal(res.isError, true, id);
+    assert.equal(res.structuredContent.data.code, 'EVAL_EVIDENCE', id);
+  }
+  const accepted = data(await review('review-correct', [final.observationId]));
+  assert.equal(accepted.verdict, 'pass');
+});
