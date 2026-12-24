@@ -247,6 +247,26 @@ test('metadata links select the assigned discovery route and disambiguate identi
     requestId: 'do-not-call' }), { code: 'NCC_API_NOT_GRANTED' });
 });
 
+test('saved associations route by ID, preferring the dedicated reader on overlap', async t => {
+  const sent = [];
+  const { call, index, install, create } = withActions(t, async r => {
+    sent.push(r);
+    return { ok: true, data: [] };
+  });
+  const extra = { ...index.apis[0], id: 'extra', code: '07', name: '方案查询',
+    uri: '/nccloud/api/arap/plan/query' };
+  const alias = { ...create, id: 'second' };
+  const entries = [...index.apis, extra, alias];
+  install({ ...index, apis: entries, total: entries.length, grants: entries, granted: entries.length });
+  assert.equal((await call('catalog', {})).available, entries.length);
+  assert.equal((await call('describe', { apiId: alias.id })).operation, 'ncc_api_execute');
+  await call('query', { apiId: 'q0', data: {} });
+  await call('query', { apiId: extra.id, data: {} });
+  assert.deepEqual(sent.map(r => r.app), ['QUERY_ONLY', 'WRITE_APP']);
+  await assert.rejects(call('execute', { apiId: extra.id, data: { x: 1 }, requestId: 'excluded' }),
+    { code: 'NCC_API_NOT_GRANTED' });
+});
+
 test('query and write grants cannot cross; a wrong association or changed site prevents dispatch', async t => {
   const { call, index, install, update, create } = withActions(t, assert.fail);
   const args = { apiId: 'u', data: { name: 'new' }, requestId: 'k' };
