@@ -26,7 +26,7 @@ function editionRoute(run, yonbuilderActions = Object.keys(flagship.defaultGroup
   return { edition, productToolActions: [], next: '使用 browser_run.web 操作网页，或用 script_find 匹配已有流程。' };
 }
 
-function catalogLookup(run, actions) {
+function catalogLookup(run, actions = Object.keys(flagship.defaultGroups)) {
   const intent = run.scriptContext?.intent || run.goal;
   if (run.criteria.length) return;
   const onlyLookup = /(?:只|仅).{0,12}(?:查|列|看|发现).{0,48}(?:入口|目录|操作|参数|接口定义|必填)/.test(intent);
@@ -34,7 +34,9 @@ function catalogLookup(run, actions) {
   if (!onlyLookup && !listRequest) return;
   const action = run.apiOnly ? 'ncc_openapi' : isAdvancedEdition(run.domain_tag) ? advanced.actionFor(intent) :
     supportsYonbuilder(run.domain_tag) && flagship.actionFor(intent, actions);
-  if (action) return { tool: 'product_tools', arguments: { runId: run.runId, action } };
+  if (action && (isAdvancedEdition(run.domain_tag) || actions.includes(action))) {
+    return { tool: 'product_tools', arguments: { runId: run.runId, action } };
+  }
 }
 
 function describeAction(catalog, run, action) {
@@ -104,6 +106,7 @@ function productCatalog(register, service, toolset) {
   }
 
   return { read: readProductTools, add: primary.add, expose: primary.expose,
+    actions: Object.keys({ ...primary.groups, ...advanced.groups }),
     yonbuilderActions: () => Object.keys(primary.groups) };
 }
 

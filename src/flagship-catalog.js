@@ -28,12 +28,16 @@ const guidance = {
 };
 
 function actionFor(intent) {
-  let action;
   if (release.matches(intent)) return 'api_release';
   if (/openapi|开放平台/i.test(intent)) return 'flagship_openapi';
-  if (/(?:字段.{0,16}(?:必填|预演|修改|读取)|(?:读取|查看|预演|修改).{0,6}字段)/.test(intent)) action = 'fields';
-  else if (/设计器|原生动作/.test(intent)) action = 'designer';
-  return action;
+  if (/交互规则/.test(intent)) return 'rule';
+  if (/模板/.test(intent) && /批量回读|批量核验|逐字段回读/.test(intent)) return 'template';
+  if (/配置快照|批量配置/.test(intent)) return 'config_sync';
+  if (specialties.workflow.match.test(intent)) return 'workflow';
+  if (/业务对象列表|应用列表|页面列表/.test(intent)) return 'metadata';
+  if (/(?:字段.{0,16}(?:必填|预演|修改|读取)|(?:读取|查看|预演|修改).{0,6}字段)/.test(intent)) return 'fields';
+  if (/通用申请单|工作台节点|模板列表|查询企业级模板/.test(intent)) return 'workbench';
+  if (/设计器|原生动作/.test(intent)) return 'designer';
 }
 
 function create(register, service, toolset, readProductTools) {

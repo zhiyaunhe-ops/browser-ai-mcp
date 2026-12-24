@@ -153,7 +153,13 @@ test('main-mode designer catalog and specialist routing use the active run witho
   assert.match(malformed.message, /requestId/);
   for (const [goal, action] of [
     ['YonBuilder 页面设计器：只查原生动作与参数目录', 'designer'],
-    ['供应商字段设为必填，只查读取字段、预演和修改入口', 'fields']
+    ['供应商字段设为必填，只查读取字段、预演和修改入口', 'fields'],
+    ['只查通用申请单按单号查询的入口', 'workbench'],
+    ['只看批量回读 PC 模板字段的必填参数', 'template'],
+    ['只列通用申请单审批预测的操作与参数', 'workflow'],
+    ['只查设计器交互规则读取入口', 'rule'],
+    ['只看应用列表的参数', 'metadata'],
+    ['只查配置快照的操作入口', 'config_sync']
   ]) {
     const lookup = await call('run_begin', { requestId: action, goal, url: 'https://edition.example.test/app',
       domain_tag: '超级版和旗舰版', criteria: [] });
@@ -165,6 +171,15 @@ test('main-mode designer catalog and specialist routing use the active run witho
     assert.ok(directory.catalogAnswer.includes(directory.example));
     assert.match(directory.next, /已找到所需操作时，直接答复/);
     assert.equal(lookup.lookupResult, undefined);
+    const direct = await call('run_begin', { requestId: 'direct-' + action, goal, catalog: action,
+      url: 'https://edition.example.test/app', domain_tag: '超级版和旗舰版' });
+    assert.deepEqual(direct.lookupResult, await call('product_tools', { runId: direct.runId, action }));
+    assert.deepEqual(direct.lookupResult.operations, directory.operations);
+    assert.equal((await call('run_get', { runId: direct.runId, view: 'status' })).executionCount, 0);
+    const bytes = data => Buffer.byteLength(JSON.stringify({ data }));
+    const twoCalls = bytes(lookup) + bytes(directory);
+    assert.ok(bytes(direct) < twoCalls);
+    t.diagnostic(`${action}: structured response bytes, two calls ${twoCalls}, inline ${bytes(direct)}`);
     if (action === 'designer') {
       assert.equal(directory.scope, '离线 operation 契约');
       assert.match(directory.pageActions, /未观察页面/);

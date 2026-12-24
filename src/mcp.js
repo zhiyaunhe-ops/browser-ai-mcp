@@ -180,10 +180,16 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
   registerProduct('asp_ui_template_verify_batch', '在原 run 中按 targets 逐字段回读已保存的模板，返回期望值、实际值和验收观察引用。支持 verifiedTargets 和 allSelectedFieldsMatch 条件。', {
     ...idempotent, targets: z.array(batchTarget).nonempty()
   }, args => verifyTemplateBatch(service, args));
-  register('run_begin', '新任务第一步。已绑定的用友环境只需 {"goal":"任务目标"}，默认旗舰版；明确高级版加 domain_tag:"高级版"。有网址传原 url，按站点识别，未提供不要猜。查询和筛选省略 criteria；只查入口在 goal 写明。正式验收才传 criteria，例如 [{"id":"rows","path":"total","equals":3}]，按实际目标填写。复核已有 run 用 run_get。', {
+  function boundTarget(args) {
+    const binding = JSON.parse(clientEnv().BROWSER_AI_CLI_LOGIN_BINDING || '{}');
+    const target = args.domain_tag ?? args.reviewMemory?.domain_tag ?? requestedEdition(args.goal);
+    return boundRunTarget(binding, target, service.store.directory);
+  }
+
+  register('run_begin', '新任务第一步。已绑定站点只需 {goal}，默认旗舰版；高级版加 domain_tag:"高级版"。有网址传原 url，不猜。只查入口：已知分组传 catalog，直接读 lookupResult；否则在 goal 写明只查入口。查询省略 criteria，正式验收才传，例如 [{"id":"rows","path":"total","equals":3}]。复核已有 run 用 run_get。', {
     domain_tag: domainTag,
     ...(employeeRouteSnapshot ? { employeeRoute: text.trim().min(1).optional().describe('ASP 员工入口：按完整菜单名或交易类型查配置快照；不代表当前账号权限，仍需实际菜单回读。') } : {}),
-    catalog: z.literal('fields').optional().describe('只读：登记时同时返回完整字段目录。'),
+    catalog: z.enum(catalog.actions).optional().describe('只读操作目录。通用申请单和模板列表用 workbench，批量回读模板字段用 template，原生动作用 designer。'),
     designQuery: z.string().trim().min(1).optional().describe('只读：登记时同时返回带出处的设计资料。'),
     browserRole: z.enum(['configuration','employee','yonyou']).optional().describe('ASP Thailand UAT: configuration (configured account), employee (gmail1), yonyou (ASP_USER). Reuse or renew the bound account; omit profileId.'),
     requestId: text.optional().describe('省略时新建 run 并返回生成的 requestId。重试原登记须沿用原键。'),
@@ -200,9 +206,7 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
         args.url = previous.url;
         args.domain_tag ??= previous.domain_tag;
       } else {
-        const binding = JSON.parse(clientEnv().BROWSER_AI_CLI_LOGIN_BINDING || '{}');
-        const target = args.domain_tag ?? args.reviewMemory?.domain_tag ?? requestedEdition(args.goal);
-        Object.assign(args, await boundRunTarget(binding, target, service.store.directory));
+        Object.assign(args, await boundTarget(args));
       }
     }
     // Validate the edition before looking up an employee or starting a browser session.
@@ -258,15 +262,18 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
       runId: run.runId, requestId: 'inspect-employee-entry', purpose: 'observe',
       code: "return { url: await page.url(), title: await page.title() };"
     } } }, ...run };
-    if ((group || designQuery) && supportsYonbuilder(run.domain_tag)) {
-      const edition = run.domain_tag;
-      const lookupResult = group ? await catalog.read({ runId: run.runId, action: 'fields' }) :
-        await catalog.read({ runId: run.runId, action: 'designer', operation: 'yonbuilder_design_knowledge', args: { query: designQuery } });
-      return { ...generated, runId: run.runId, edition, lookupResult };
-    }
     const actions = catalog.yonbuilderActions();
+    const { runId, domain_tag: edition } = run;
     const lookup = catalogLookup(run, actions);
-    const edRoute = editionRoute(run, actions, !!lookup);
+    const edRoute = editionRoute(run, actions, !!lookup || !!group);
+    if (group && edRoute.productToolActions.includes(group)) {
+      const lookupResult = await catalog.read({ runId, action: group });
+      return { ...generated, runId, edition, lookupResult };
+    }
+    if (designQuery && supportsYonbuilder(edition)) {
+      const lookupResult = await catalog.read({ runId, action: 'designer', operation: 'yonbuilder_design_knowledge', args: { query: designQuery } });
+      return { ...generated, runId, edition, lookupResult };
+    }
     if (!lookup) return { ...run, editionRoute: edRoute };
     return { catalogLookup: lookup, editionRoute: edRoute, ...run, scriptCache: { ...run.scriptCache, productDiscovery: lookup } };
   });
@@ -431,9 +438,12 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
     }
     return service.finish(args, { envelopeId: extra?.requestId });
   });
-  register('memory_search', 'Find procedures and review lessons by URL, goal and product edition. An empty goal browses the edition.', {
-    url: z.string().url(), goal: z.string(), context: browserContext.optional(), domain_tag: domainTag, limit: z.number().int().min(1).max(10).optional()
-  }, args => service.searchMemory(args));
+  register('memory_search', '只查已有流程和评审经验。已绑定站点可省略 url，goal 为空字符串时浏览本版。新任务直接 run_begin，已含召回结果。', {
+    url: z.string().url().optional(), goal: z.string(), context: browserContext.optional(), domain_tag: domainTag, limit: z.number().int().min(1).max(10).optional()
+  }, async args => {
+    const url = args.url ?? args.context?.url;
+    return service.searchMemory(url ? { ...args, url } : { ...args, ...await boundTarget(args) });
+  });
   register('memory_get', 'Read the complete procedure, revision and provenance for one memory.', {
     memoryId: text
   }, args => service.getMemory(args));

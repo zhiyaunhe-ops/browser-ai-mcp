@@ -35,6 +35,11 @@ test('the YonCode stdio entry discovers operations without duplicating their sig
     assert.equal(defaultRun.url, 'https://global.yonyoucloud.com/');
     assert.equal(defaultRun.catalogLookup.arguments.action, 'fields');
     assert.doesNotMatch(JSON.stringify(defaultRun), /ncc_|premium-readbacks/);
+    assert.equal((await call('memory_search', { goal: '回读配置' })).domain_tag, defaultRun.domain_tag);
+    assert.equal((await call('memory_search', { goal: '高级版期初余额' })).domain_tag, '高级版');
+    assert.equal((await call('memory_search', { goal: '', url: 'https://other.example.test/a' })).domain, 'other.example.test');
+    const invalidUrl = await client.callTool({ name: 'memory_search', arguments: { goal: '', url: 'not a url' } });
+    assert.ok(invalidUrl.isError);
     const other = await call('run_begin', { goal: '只查应付单修改接口定义', domain_tag: 'NC Cloud' });
     assert.equal(other.domain_tag, '高级版');
     assert.equal(other.url, 'https://erp.example.test/');
@@ -46,6 +51,13 @@ test('the YonCode stdio entry discovers operations without duplicating their sig
     const advancedActions = ['api_release', 'ncc_config', 'ncc_core', 'ncc_master', 'ncc_openapi', 'ncc_opening'];
     assert.deepEqual(inlineMismatch.editionRoute.productToolActions.toSorted(), advancedActions);
     assert.deepEqual(inlineMismatch.editionRoute.operations.api_release, ['openapi_release']);
+    const apiOnly = { goal: '高级版只查应付单接口定义，不打开网页', domain_tag: '高级版' };
+    const apiCatalog = await call('run_begin', { ...apiOnly, catalog: 'ncc_openapi' });
+    assert.deepEqual(apiCatalog.lookupResult, await call('product_tools', {
+      runId: apiCatalog.runId, action: 'ncc_openapi' }));
+    const restricted = await call('run_begin', { ...apiOnly, catalog: 'ncc_core' });
+    assert.equal(restricted.lookupResult, undefined);
+    assert.deepEqual(restricted.editionRoute.productToolActions, ['ncc_openapi']);
     const [advanced, fields, wrong] = await Promise.all([
       call('product_tools', { runId: other.runId, specialist: 'workflow' }),
       call('product_tools', defaultRun.catalogLookup.arguments),
