@@ -189,7 +189,9 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
   register('run_begin', '新任务第一步。已绑定站点只需 {goal}，默认旗舰版；高级版加 domain_tag:"高级版"。有网址传原 url，不猜。只查入口：已知分组传 catalog，直接读 lookupResult；否则在 goal 写明只查入口。查询省略 criteria，正式验收才传，例如 [{"id":"rows","path":"total","equals":3}]。复核已有 run 用 run_get。', {
     domain_tag: domainTag,
     ...(employeeRouteSnapshot ? { employeeRoute: text.trim().min(1).optional().describe('ASP 员工入口：按完整菜单名或交易类型查配置快照；不代表当前账号权限，仍需实际菜单回读。') } : {}),
-    catalog: z.enum(catalog.actions).optional().describe('只读操作目录。通用申请单和模板列表用 workbench，批量回读模板字段用 template，原生动作用 designer。'),
+    // Validate against registered groups without advertising another edition's internals in tools/list.
+    catalog: z.string().refine(group => catalog.actions.includes(group), '未知目录分组，请省略 catalog，按本版回执选择。')
+      .optional().describe('已知分组时一次取回目录。旗舰版：字段 fields，原生动作 designer，通用申请单和模板列表 workbench，批量回读模板字段 template，审批预测 workflow。'),
     designQuery: z.string().trim().min(1).optional().describe('只读：登记时同时返回带出处的设计资料。'),
     browserRole: z.enum(['configuration','employee','yonyou']).optional().describe('ASP Thailand UAT: configuration (configured account), employee (gmail1), yonyou (ASP_USER). Reuse or renew the bound account; omit profileId.'),
     requestId: text.optional().describe('省略时新建 run 并返回生成的 requestId。重试原登记须沿用原键。'),
