@@ -11,8 +11,23 @@ const loginReasons = {
 const paths = [
   'system login password', 'whoami', 'system yonbip env', 'template importtpl list', 'workbench service list', 'system session list', 'yonbuilder app list', 'yonbuilder app get',
   'yonbuilder bizobj list', 'yonbuilder page list', 'yonbuilder ui fields', 'yonbuilder ui templates',
-  'yonbuilder ui set-prop', 'yonbuilder page-designer info', 'metadata find', 'erm find', 'find',
+  'metadata character add', 'metadata character assign', 'metadata character unstop',
+  'yonbuilder ui reorder-fields', 'yonbuilder script script-save', 'yonbuilder ui set-prop', 'yonbuilder page-designer info', 'metadata find', 'erm find', 'find',
 ];
+// Only field diagnostics and platform codes may cross the MCP boundary.
+function configurationFailure(path, output) {
+  if (!path?.startsWith('metadata character ') && !['yonbuilder script script-save', 'yonbuilder ui set-prop', 'yonbuilder ui reorder-fields'].includes(path)) return;
+  const diagnostic = output.split(/\r?\n/).find(line =>
+    /新增特征失败|特征分配失败|特征启用失败|保存失败|参照类型特征必须传入参照参数|Characteristic assignment failed/i.test(line));
+  if (!diagnostic) return;
+  const code = diagnostic.match(/\b[A-Z]\d{4}\b|\b\d{3}-\d{3}-\d{6}\b|\bcode[=: ]+\d{3}\b/i)?.[0];
+  const line = diagnostic.match(/(?:新增特征失败|特征分配失败|特征启用失败|(?:脚本)?保存失败|参照类型特征必须传入参照参数|Characteristic assignment failed)[^\r\n]{0,300}/i)?.[0];
+  if (line?.includes('参照编码格式不正确')) return '参照编码格式不正确，请使用「领域编码.档案编码」';
+  const detail = line?.split(/(?:cookie|token|password|secret|authorization|密码|令牌|凭证|密钥|账号|https?:|["{}])/i)[0]
+    .replace(/[^\p{Script=Han}，。：、；（）！？]+/gu, ' ').trim().slice(0, 120);
+  return [code, detail].filter(Boolean).join(' ');
+}
+
 function cliFailure(entry, argv, error) {
   const path = paths.find(candidate => candidate.split(' ').every((word, index) => argv[index] === word));
   const command = path ? entry + ' ' + path : entry;
@@ -31,6 +46,7 @@ function cliFailure(entry, argv, error) {
   else if (error.killed || error.code === 'ETIMEDOUT') summary = 'CLI 进程等待超时，执行结果未确认';
   else if (/ECONNREFUSED|ETIMEDOUT|ENOTFOUND|network error/i.test(output)) summary = 'CLI 网络连接失败';
   else if (error.code === 'ENOENT' || error.code === -1073741502 || error.code === 3221225794 || /0xC0000142|ENOENT/i.test(output)) summary = '托管 Node/CLI 启动失败';
+  if (summary === '原因未确认') summary = configurationFailure(path, output) || summary;
   const reason = path === 'system login password' && Object.keys(loginReasons).find(key => output.includes(key));
   if (reason) {
     summary = 'CLI 登录失败：' + loginReasons[reason];
