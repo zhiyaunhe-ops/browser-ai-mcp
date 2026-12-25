@@ -54,10 +54,120 @@ async function withMcp(t, service, toolset) {
   t.after(async () => {
     await client.close();
     await server.close();
-    service.close();
+    service?.close();
   });
   return client;
 }
+
+test('query toolset describes both editions without a run store or a business lifecycle', async t => {
+  const client = await withMcp(t, null, 'query');
+  const tools = (await client.listTools()).tools;
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['product_query', 'yonbuilder_design_knowledge']);
+  const query = async args => {
+    const response = await client.callTool({ name: 'product_query', arguments: args });
+    assert.notEqual(response.isError, true, JSON.stringify(response.content));
+    const data = response.structuredContent.data;
+    for (const id of ['runId', 'executionId', 'observationId']) assert.ok(!Object.hasOwn(data, id));
+    return data;
+  };
+  const forecast = await query({ goal: '旗舰版审批预测' });
+  assert.equal(forecast.action, 'workflow');
+  const batch = await query({ goal: '批量核对已保存的 PC 模板字段' });
+  assert.equal(batch.action, 'template');
+  const verify = batch.operations.find(item => item.operation === 'asp_ui_template_verify_batch');
+  assert.deepEqual(verify.inputSchema.properties.targets.items.required, ['templateId', 'designerUrl', 'field', 'expected']);
+  assert.equal((await query({ goal: '批量配置 PC 模板字段' })).action, 'config_sync');
+  const predict = forecast.operations.find(item => item.operation === 'workflow_bill_predict');
+  assert.ok(predict.inputSchema.required.includes('billNo'));
+  const exact = await query({ operation: predict.operation });
+  assert.deepEqual(exact.operations, [predict]);
+  const args = JSON.parse(exact.example.slice('product_query('.length, -1));
+  assert.deepEqual(await query(args), exact);
+  const advanced = await query({ goal: '高级版只查 OpenAPI 接口定义，不打开网页' });
+  assert.equal(advanced.action, 'ncc_openapi');
+  assert.ok(advanced.operations.some(item => item.operation === 'ncc_api_describe'));
+  const byUrl = await query({ url: 'https://erp.example.test/nccloud/', action: 'ncc_master' });
+  assert.equal(byUrl.edition, '高级版');
+  assert.ok((await query({})).actions.includes('template'));
+  for (const input of [{ action: 'ncc_core' }, { domain_tag: '高级版', operation: 'yonbuilder_field_set' },
+    { goal: '高级版查应付单，不打开网页', action: 'ncc_core' }, { action: 'rule', operation: predict.operation },
+    { operation: 'yonbuilder_field_set', args: {} }, { runId: 'other' }, { criteria: [] }]) {
+    const response = await client.callTool({ name: 'product_query', arguments: input });
+    assert.ok(response.isError, JSON.stringify(input));
+  }
+});
+
+test('direct lookup projects every available group without a second operation lookup', async t => {
+  const client = await withMcp(t, null, 'query-direct');
+  const compact = await withMcp(t, null, 'query');
+  const tools = (await client.listTools()).tools;
+  const shortcuts = tools.filter(t => t.name.startsWith('lookup_'));
+  assert.deepEqual(tools.filter(t => !shortcuts.includes(t)).map(t => t.name).sort(),
+    ['search', 'yonbuilder_design_knowledge']);
+  const call = async (name, args = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return result.structuredContent.data;
+  };
+  assert.equal(tools.length, 10);
+  for (const tool of shortcuts) {
+    assert.deepEqual(Object.keys(tool.inputSchema.properties), ['domain_tag']);
+    const result = await call(tool.name);
+    assert.equal(result.example, tool.name + '({"domain_tag":"超级版和旗舰版"})');
+    assert.deepEqual(result, await call(tool.name, { domain_tag: result.edition }));
+  }
+  for (const domain_tag of ['超级版和旗舰版', '高级版']) {
+    const index = await compact.callTool({ name: 'product_query', arguments: { domain_tag } });
+    for (const action of index.structuredContent.data.actions) {
+      const raw = await compact.callTool({ name: 'product_query', arguments: { domain_tag, action } });
+      const schemas = raw.structuredContent.data.operations;
+      const { operations } = await call('search', { query: action, domain_tag });
+      assert.deepEqual(operations.map(o => o.operation), schemas.map(o => o.operation));
+      for (const [i, op] of operations.entries()) {
+        const { properties, required = [] } = schemas[i].inputSchema;
+        assert.deepEqual(Object.keys(op.required), required);
+        assert.deepEqual(Object.keys(op.optional), Object.keys(properties).filter(key => !required.includes(key)));
+        assert.doesNotMatch(JSON.stringify(op), /"\$ref":/);
+      }
+    }
+  }
+  const forecast = await call('lookup_approval_workflow');
+  const found = await call('search', { query: '旗舰版审批预测' });
+  assert.deepEqual(found.operations, forecast.operations);
+  assert.deepEqual(await call('search', JSON.parse(found.example.slice(7, -1))), found);
+  const exact = await call('search', { query: 'workflow_bill_predict' });
+  assert.deepEqual(exact.operations, forecast.operations.filter(op => op.operation === 'workflow_bill_predict'));
+  const batch = await call('lookup_template');
+  const verify = batch.operations.find(op => op.operation === 'asp_ui_template_verify_batch');
+  assert.equal(verify.required.targets.minItems, 1);
+  assert.deepEqual(verify.required.targets.items.required, ['templateId', 'designerUrl', 'field', 'expected']);
+  const api = await call('search', { query: '只查高级版 OpenAPI 接口定义，不打开网页' });
+  assert.deepEqual((await call('lookup_openapi', { domain_tag: '高级版' })).operations, api.operations);
+  assert.equal(api.action, 'ncc_openapi');
+  assert.ok(api.operations.every(op => op.operation.startsWith('ncc_api_')));
+  assert.ok(api.operations.find(op => op.operation === 'ncc_api_describe').optional.requiredOnly);
+  for (const [name, args] of [['lookup_template', { runId: 'other' }],
+    ['lookup_approval_workflow', { domain_tag: '高级版' }], ['search', { query: '审批预测', args: {} }]]) {
+    assert.ok((await client.callTool({ name, arguments: args })).isError);
+  }
+});
+
+test('execution exposes the same catalog without creating runs or changing acceptance', async t => {
+  const { adapter, calls } = makeAdapter();
+  const service = createService({ dataDir: temporaryDirectory(), egoAdapter: adapter });
+  const client = await withMcp(t, service, 'execution');
+  const call = async (name, args) => (await client.callTool({ name, arguments: args })).structuredContent.data;
+  const simple = await call('product_query', { action: 'template' });
+  assert.equal(service.store.list('run').length, 0);
+  const { runId } = await call('run_begin', { goal: '验收', url: 'https://global.yonyoucloud.com/',
+    criteria: [{ id: 'test', path: 'field', equals: 'expected' }] });
+  const bound = await call('product_tools', { runId, action: 'template' });
+  assert.deepEqual(simple.operations, bound.operations);
+  assert.equal((await call('run_get', { runId, view: 'status' })).executionCount, 0);
+  const rejected = await client.callTool({ name: 'run_finish', arguments: { runId, outcome: 'succeeded' } });
+  assert.ok(rejected.isError);
+  assert.equal(calls.run.length, 0);
+});
 
 async function waitForExecution(client, runId, executionId) {
   for (let attempt = 0; attempt < 30; attempt++) {
@@ -153,7 +263,13 @@ test('main-mode designer catalog and specialist routing use the active run witho
   assert.match(malformed.message, /requestId/);
   for (const [goal, action] of [
     ['YonBuilder 页面设计器：只查原生动作与参数目录', 'designer'],
-    ['供应商字段设为必填，只查读取字段、预演和修改入口', 'fields']
+    ['供应商字段设为必填，只查读取字段、预演和修改入口', 'fields'],
+    ['只查通用申请单按单号查询的入口', 'workbench'],
+    ['只看批量回读 PC 模板字段的必填参数', 'template'],
+    ['只列通用申请单审批预测的操作与参数', 'workflow'],
+    ['只查设计器交互规则读取入口', 'rule'],
+    ['只看应用列表的参数', 'metadata'],
+    ['只查配置快照的操作入口', 'config_sync']
   ]) {
     const lookup = await call('run_begin', { requestId: action, goal, url: 'https://edition.example.test/app',
       domain_tag: '超级版和旗舰版', criteria: [] });
@@ -164,7 +280,17 @@ test('main-mode designer catalog and specialist routing use the active run witho
     assert.equal(directory.example, `product_tools(${JSON.stringify(lookup.catalogLookup.arguments)})`);
     assert.ok(directory.catalogAnswer.includes(directory.example));
     assert.match(directory.next, /已找到所需操作时，直接答复/);
+    assert.match(directory.next, /无需 run_finish 或 run_get/);
     assert.equal(lookup.lookupResult, undefined);
+    const direct = await call('run_begin', { requestId: 'direct-' + action, goal, catalog: action,
+      url: 'https://edition.example.test/app', domain_tag: '超级版和旗舰版' });
+    assert.deepEqual(direct.lookupResult, await call('product_tools', { runId: direct.runId, action }));
+    assert.deepEqual(direct.lookupResult.operations, directory.operations);
+    assert.equal((await call('run_get', { runId: direct.runId, view: 'status' })).executionCount, 0);
+    const bytes = data => Buffer.byteLength(JSON.stringify({ data }));
+    const twoCalls = bytes(lookup) + bytes(directory);
+    assert.ok(bytes(direct) < twoCalls);
+    t.diagnostic(`${action}: structured response bytes, two calls ${twoCalls}, inline ${bytes(direct)}`);
     if (action === 'designer') {
       assert.equal(directory.scope, '离线 operation 契约');
       assert.match(directory.pageActions, /未观察页面/);
@@ -276,7 +402,7 @@ test('MCP exposes tools and completes a verified memory workflow with idempotent
   assert.ok(templateTool.inputSchema.properties.changes.properties.properties.description);
   assert.ok(templateTool.inputSchema.properties.changes.properties.formula.description);
   assert.deepEqual(listed.tools.map(item => item.name).sort(), [
-    'asp_ui_template_update_field', 'asp_ui_template_verify_batch', 'asp_workbench_open_node', 'asp_workbench_query_general_applications', 'asp_workbench_query_templates', 'browser_run', 'eval_packet', 'eval_pending', 'eval_session_context', 'eval_submit', 'evidence_query', 'memory_get', 'memory_search', 'product_tools', 'recipe_draft', 'review_apply', 'review_history', 'review_improve', 'review_improvements', 'review_observe', 'run_begin', 'run_finish', 'run_get', 'run_step', 'run_summary', 'script_find', 'workflow_bill_predict',
+    'asp_ui_template_update_field', 'asp_ui_template_verify_batch', 'asp_workbench_open_node', 'asp_workbench_query_general_applications', 'asp_workbench_query_templates', 'browser_run', 'eval_packet', 'eval_pending', 'eval_session_context', 'eval_submit', 'evidence_query', 'memory_get', 'memory_search', 'product_query', 'product_tools', 'recipe_draft', 'review_apply', 'review_history', 'review_improve', 'review_improvements', 'review_observe', 'run_begin', 'run_finish', 'run_get', 'run_step', 'run_summary', 'script_find', 'workflow_bill_predict',
     'yonbuilder_app_get', 'yonbuilder_app_list', 'yonbuilder_bizobj_list', 'yonbuilder_cli', 'yonbuilder_current_page', 'yonbuilder_design_knowledge', 'yonbuilder_designer_action',
     'yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set', 'yonbuilder_interaction_rule', 'yonbuilder_interaction_rule_get', 'yonbuilder_open', 'yonbuilder_page_list', 'yonbuilder_workflow',
   ]);

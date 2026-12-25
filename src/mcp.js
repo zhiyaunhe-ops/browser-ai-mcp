@@ -77,15 +77,22 @@ function readWorkbench(service, businessTool, method, { runId, requestId, pageLa
   return service.browserRun({ runId, requestId, pageLabel, profileId, domain_tag, businessTool, args: input, purpose: 'observe', timeoutMs: 120000, code });
 }
 
-function createMcpServer(service = createService(), toolset = 'execution', employeeRouteSnapshot = clientEnv().BROWSER_AI_ASP_MENU_SNAPSHOT) {
-  const yoncode = service.yoncodeCleanup;
+function isQuery(toolset) {
+  return toolset === 'query' || toolset === 'query-direct';
+}
+
+function createMcpServer(service, toolset = 'execution', employeeRouteSnapshot = clientEnv().BROWSER_AI_ASP_MENU_SNAPSHOT) {
+  if (service === undefined && !isQuery(toolset)) service = createService();
+  const yoncode = service?.yoncodeCleanup;
   const instructions = {
     all: yoncode ? 'Browser AI provides YonBuilder queries, durable browser runs and evidence review.' :
       'Browser AI provides YonBuilder queries, ASP workbench operations, durable browser runs and evidence review.',
-    execution: '新任务先 run_begin，已配置站点时只需 {goal}，默认旗舰版。提供了网址就传原 url；指定高级版用 domain_tag:"高级版"。按本次 editionRoute、catalogLookup 和回执选用工具，不猜地址和参数。只查入口或查数省略 criteria。设计器工具查 product_tools，不探测宿主 Copilot。复核已有 run 用 run_get；执行中传原 executionId、view:"status"、waitMs:4000，不重放。保存后独立回读并验收目标界面。',
+    execution: '目录查询用 product_query。业务任务先 run_begin，已配置站点时只需 {goal}，默认旗舰版。提供了网址就传原 url；指定高级版用 domain_tag:"高级版"。按本次 editionRoute、catalogLookup 和回执选用工具，不猜地址和参数。只查入口或查数省略 criteria。设计器工具查 product_tools，不探测宿主 Copilot。复核已有 run 用 run_get；执行中传原 executionId、view:"status"、waitMs:4000，不重放。保存后独立回读并验收目标界面。',
+    query: '用友操作目录和本地设计资料。',
+    'query-direct': '用友操作目录和本地设计资料。',
     review: 'Review browser run evidence, submit assessments and track improvements.'
   };
-  if (!Object.hasOwn(instructions, toolset)) throw new Error('Expected --tools all, execution or review.');
+  if (!Object.hasOwn(instructions, toolset)) throw new Error('Expected --tools ' + Object.keys(instructions).join(', '));
   const name = toolset === 'review' ? 'browser-ai-review' : 'browser-ai';
   const server = new McpServer({ name, version: packageInfo.version }, {
     instructions: instructions[toolset] + (yoncode && toolset === 'all' ? ' For authorized YonBuilder field visibility, required/read-only, and similar UI configuration, prefer browser_run with a known persistent JS/API path or matched script; use product_tools for targeted discovery or an efficient native operation. Batch exact targets and independently verify saved configuration and employee UI; DOM-only changes do not count.' : '') + ' Tool results are returned in structuredContent.data.'
@@ -94,9 +101,9 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
     description, inputSchema, outputSchema: { data: resultSchema
       ? z.union([resultSchema, z.object({ code: text, message: z.string() }).passthrough()]) : z.unknown() }
   }, async (args, extra) => {
-    if (service.sharedSession) service.activeCalls++;
+    if (service?.sharedSession) service.activeCalls++;
     try {
-      const data = await withClient(service.clientContext, () => method(args, extra));
+      const data = await withClient(service?.clientContext, () => method(args, extra));
       const structuredContent = { data };
       return { structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }] };
     } catch (error) {
@@ -112,18 +119,21 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
         ...(Array.isArray(error.issues) ? { issues: error.issues } : {}) };
       return { isError: true, structuredContent: { data }, content: [{ type: 'text', text: JSON.stringify({ data }) }] };
     } finally {
-      if (service.sharedSession && --service.activeCalls === 0 && service.clientGone) service.onIdleDisconnect();
+      if (service?.sharedSession && --service.activeCalls === 0 && service.clientGone) service.onIdleDisconnect();
     }
   });
-  register('evidence_query', 'Read paginated run or execution records. view=api returns observed request methods, paths, parameter shapes, statuses and capture gaps.', {
-    runId: text, view: z.enum(['records', 'trace', 'api']).default('records'), ...pagination, executionId: text.optional()
-  }, args => service.queryEvidence(args));
-  if (toolset !== 'execution') registerEvaluationTools(register, service);
-  if (toolset === 'review') return server;
+  if (!isQuery(toolset)) {
+    register('evidence_query', 'Read paginated run or execution records. view=api returns observed request methods, paths, parameter shapes, statuses and capture gaps.', {
+      runId: text, view: z.enum(['records', 'trace', 'api']).default('records'), ...pagination, executionId: text.optional()
+    }, args => service.queryEvidence(args));
+    if (toolset === 'review' || toolset === 'all') registerEvaluationTools(register, service);
+    if (toolset === 'review') return server;
+  }
   const catalog = productCatalog(register, service, toolset);
-  const catalogOnly = yoncode || ['standalone', 'dsh'].includes(service.clientContext?.role);
+  const catalogOnly = isQuery(toolset) || yoncode || ['standalone', 'dsh'].includes(service.clientContext?.role);
   const registerProduct = catalogOnly ? catalog.add : catalog.expose;
-  registerProduct('yonbuilder_design_knowledge', '按组件和问题检索本地设计资料。命中属性已回答问题就引用版本和文档 ID。defaultSource:"none" 表示资料未给静态默认值，不能据此判断未配置时的运行时行为。', {
+  const registerKnowledge = isQuery(toolset) ? catalog.expose : registerProduct;
+  registerKnowledge('yonbuilder_design_knowledge', '按组件和问题检索本地设计资料。命中属性已回答问题就引用版本和文档 ID。defaultSource:"none" 表示资料未给静态默认值，不能据此判断未配置时的运行时行为。', {
     query: z.string().trim().min(1).optional(), id: text.optional(), property: text.optional(),
     offset: z.number().int().nonnegative().optional()
   }, async args => {
@@ -180,10 +190,53 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
   registerProduct('asp_ui_template_verify_batch', '在原 run 中按 targets 逐字段回读已保存的模板，返回期望值、实际值和验收观察引用。支持 verifiedTargets 和 allSelectedFieldsMatch 条件。', {
     ...idempotent, targets: z.array(batchTarget).nonempty()
   }, args => verifyTemplateBatch(service, args));
-  register('run_begin', '新任务第一步。已绑定的用友环境只需 {"goal":"任务目标"}，默认旗舰版；明确高级版加 domain_tag:"高级版"。有网址传原 url，按站点识别，未提供不要猜。查询和筛选省略 criteria；只查入口在 goal 写明。正式验收才传 criteria，例如 [{"id":"rows","path":"total","equals":3}]，按实际目标填写。复核已有 run 用 run_get。', {
+  catalog.add('yonbuilder_interaction_rule_get', 'Read one saved interaction rule by exact template, bill, domain and code on the current designer origin.', {
+    ...idempotent, pageLabel: text.optional(), templateId: z.string().regex(/^\d+$/), billNo: text, ownDomain: text, ruleCode: text
+  }, ({ templateId, billNo, ownDomain, ruleCode, ...round }) => service.browserRun({
+    ...round, purpose: 'observe', args: { templateId, billNo, ownDomain, ruleCode },
+    code: `return await page.evaluate(async ({ templateId, billNo, ownDomain, ruleCode }) => {
+      if (!location.pathname.startsWith('/iuap-yonbuilder-designer/')) throw new Error('Expected designer page');
+      const params = new URLSearchParams({ templateId, billNo, ownDomain, caseType: '', pageSize: '1000', pageNumber: '0' });
+      const response = await fetch('/iuap-yonbuilder-designer/iuap-front/hpabillstaterule/new/listRules?' + params, { cache: 'no-store' });
+      const body = await response.json();
+      if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.rules)) throw new Error('Interaction rule query failed');
+      if (body.data.count > body.data.rules.length) throw new Error('Incomplete interaction rule list');
+      const matches = body.data.rules.filter(rule => rule.code === ruleCode && String(rule.templateId) === templateId && rule.billNo === billNo);
+      if (matches.length !== 1) throw new Error('Expected one matching rule, got ' + matches.length);
+      return matches[0];
+    }, input);`
+  }));
+  registerProduct('yonbuilder_interaction_rule', 'Read a rule, capture one successful unchanged save in page memory, rename with readback, or release the capture. Use the same designer document for all rounds.', {
+    ...idempotent, pageLabel: text.optional(), operation: z.enum(['read', 'capture', 'rename', 'release']),
+    templateId: text, billNo: text, ownDomain: text, ruleCode: text,
+    expectedName: text.optional().describe('Current rule name, required for capture and rename.'),
+    name: text.optional().describe('New rule name, required for rename.')
+  }, ({ runId, requestId, pageLabel, ...input }) => {
+    if (['capture', 'rename'].includes(input.operation) && !input.expectedName) {
+      throw Object.assign(new Error('expectedName is required for capture and rename.'), { code: 'INVALID_ARGUMENT' });
+    }
+    if (input.operation === 'rename' && !input.name?.trim()) {
+      throw Object.assign(new Error('name is required for rename.'), { code: 'INVALID_ARGUMENT' });
+    }
+    return service.browserRun({
+      runId, requestId, pageLabel, purpose: input.operation === 'read' ? 'observe' : 'execute', args: input,
+      code: `return await page.evaluate(${interactionRule.toString()}, input);`
+    });
+  });
+  if (isQuery(toolset)) return server;
+
+  function boundTarget(args) {
+    const binding = JSON.parse(clientEnv().BROWSER_AI_CLI_LOGIN_BINDING || '{}');
+    const target = args.domain_tag ?? args.reviewMemory?.domain_tag ?? requestedEdition(args.goal);
+    return boundRunTarget(binding, target, service.store.directory);
+  }
+
+  register('run_begin', '开始业务执行或验收。已绑定站点只需 {goal}，默认旗舰版；高级版加 domain_tag:"高级版"。有网址传原 url，不猜。查询省略 criteria，正式验收才传，例如 [{"id":"rows","path":"total","equals":3}]。复核已有 run 用 run_get。', {
     domain_tag: domainTag,
     ...(employeeRouteSnapshot ? { employeeRoute: text.trim().min(1).optional().describe('ASP 员工入口：按完整菜单名或交易类型查配置快照；不代表当前账号权限，仍需实际菜单回读。') } : {}),
-    catalog: z.literal('fields').optional().describe('只读：登记时同时返回完整字段目录。'),
+    // Validate against registered groups without advertising another edition's internals in tools/list.
+    catalog: z.string().refine(group => catalog.actions.includes(group), '未知目录分组，请省略 catalog，按本版回执选择。')
+      .optional().describe('已知分组时一次取回目录。旗舰版：字段 fields，原生动作 designer，通用申请单和模板列表 workbench，批量回读模板字段 template，审批预测 workflow。'),
     designQuery: z.string().trim().min(1).optional().describe('只读：登记时同时返回带出处的设计资料。'),
     browserRole: z.enum(['configuration','employee','yonyou']).optional().describe('ASP Thailand UAT: configuration (configured account), employee (gmail1), yonyou (ASP_USER). Reuse or renew the bound account; omit profileId.'),
     requestId: text.optional().describe('省略时新建 run 并返回生成的 requestId。重试原登记须沿用原键。'),
@@ -200,9 +253,7 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
         args.url = previous.url;
         args.domain_tag ??= previous.domain_tag;
       } else {
-        const binding = JSON.parse(clientEnv().BROWSER_AI_CLI_LOGIN_BINDING || '{}');
-        const target = args.domain_tag ?? args.reviewMemory?.domain_tag ?? requestedEdition(args.goal);
-        Object.assign(args, await boundRunTarget(binding, target, service.store.directory));
+        Object.assign(args, await boundTarget(args));
       }
     }
     // Validate the edition before looking up an employee or starting a browser session.
@@ -258,50 +309,20 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
       runId: run.runId, requestId: 'inspect-employee-entry', purpose: 'observe',
       code: "return { url: await page.url(), title: await page.title() };"
     } } }, ...run };
-    if ((group || designQuery) && supportsYonbuilder(run.domain_tag)) {
-      const edition = run.domain_tag;
-      const lookupResult = group ? await catalog.read({ runId: run.runId, action: 'fields' }) :
-        await catalog.read({ runId: run.runId, action: 'designer', operation: 'yonbuilder_design_knowledge', args: { query: designQuery } });
-      return { ...generated, runId: run.runId, edition, lookupResult };
-    }
     const actions = catalog.yonbuilderActions();
+    const { runId, domain_tag: edition } = run;
     const lookup = catalogLookup(run, actions);
-    const edRoute = editionRoute(run, actions, !!lookup);
+    const edRoute = editionRoute(run, actions, !!lookup || !!group);
+    if (group && edRoute.productToolActions.includes(group)) {
+      const lookupResult = await catalog.read({ runId, action: group });
+      return { ...generated, runId, edition, lookupResult };
+    }
+    if (designQuery && supportsYonbuilder(edition)) {
+      const lookupResult = await catalog.read({ runId, action: 'designer', operation: 'yonbuilder_design_knowledge', args: { query: designQuery } });
+      return { ...generated, runId, edition, lookupResult };
+    }
     if (!lookup) return { ...run, editionRoute: edRoute };
     return { catalogLookup: lookup, editionRoute: edRoute, ...run, scriptCache: { ...run.scriptCache, productDiscovery: lookup } };
-  });
-  catalog.add('yonbuilder_interaction_rule_get', 'Read one saved interaction rule by exact template, bill, domain and code on the current designer origin.', {
-    ...idempotent, pageLabel: text.optional(), templateId: z.string().regex(/^\d+$/), billNo: text, ownDomain: text, ruleCode: text
-  }, ({ templateId, billNo, ownDomain, ruleCode, ...round }) => service.browserRun({
-    ...round, purpose: 'observe', args: { templateId, billNo, ownDomain, ruleCode },
-    code: `return await page.evaluate(async ({ templateId, billNo, ownDomain, ruleCode }) => {
-      if (!location.pathname.startsWith('/iuap-yonbuilder-designer/')) throw new Error('Expected designer page');
-      const params = new URLSearchParams({ templateId, billNo, ownDomain, caseType: '', pageSize: '1000', pageNumber: '0' });
-      const response = await fetch('/iuap-yonbuilder-designer/iuap-front/hpabillstaterule/new/listRules?' + params, { cache: 'no-store' });
-      const body = await response.json();
-      if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.rules)) throw new Error('Interaction rule query failed');
-      if (body.data.count > body.data.rules.length) throw new Error('Incomplete interaction rule list');
-      const matches = body.data.rules.filter(rule => rule.code === ruleCode && String(rule.templateId) === templateId && rule.billNo === billNo);
-      if (matches.length !== 1) throw new Error('Expected one matching rule, got ' + matches.length);
-      return matches[0];
-    }, input);`
-  }));
-  registerProduct('yonbuilder_interaction_rule', 'Read a rule, capture one successful unchanged save in page memory, rename with readback, or release the capture. Use the same designer document for all rounds.', {
-    ...idempotent, pageLabel: text.optional(), operation: z.enum(['read', 'capture', 'rename', 'release']),
-    templateId: text, billNo: text, ownDomain: text, ruleCode: text,
-    expectedName: text.optional().describe('Current rule name, required for capture and rename.'),
-    name: text.optional().describe('New rule name, required for rename.')
-  }, ({ runId, requestId, pageLabel, ...input }) => {
-    if (['capture', 'rename'].includes(input.operation) && !input.expectedName) {
-      throw Object.assign(new Error('expectedName is required for capture and rename.'), { code: 'INVALID_ARGUMENT' });
-    }
-    if (input.operation === 'rename' && !input.name?.trim()) {
-      throw Object.assign(new Error('name is required for rename.'), { code: 'INVALID_ARGUMENT' });
-    }
-    return service.browserRun({
-      runId, requestId, pageLabel, purpose: input.operation === 'read' ? 'observe' : 'execute', args: input,
-      code: `return await page.evaluate(${interactionRule.toString()}, input);`
-    });
   });
   register('run_step', 'Append the next business step and its independent readback criteria to the same run. Prior steps remain required. Pass prior verification references to seal completed criteria.', {
     ...idempotent, intent: text.max(500), criteria: z.array(z.object({
@@ -431,9 +452,12 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
     }
     return service.finish(args, { envelopeId: extra?.requestId });
   });
-  register('memory_search', 'Find procedures and review lessons by URL, goal and product edition. An empty goal browses the edition.', {
-    url: z.string().url(), goal: z.string(), context: browserContext.optional(), domain_tag: domainTag, limit: z.number().int().min(1).max(10).optional()
-  }, args => service.searchMemory(args));
+  register('memory_search', '只查已有流程和评审经验。已绑定站点可省略 url，goal 为空字符串时浏览本版。新任务直接 run_begin，已含召回结果。', {
+    url: z.string().url().optional(), goal: z.string(), context: browserContext.optional(), domain_tag: domainTag, limit: z.number().int().min(1).max(10).optional()
+  }, async args => {
+    const url = args.url ?? args.context?.url;
+    return service.searchMemory(url ? { ...args, url } : { ...args, ...await boundTarget(args) });
+  });
   register('memory_get', 'Read the complete procedure, revision and provenance for one memory.', {
     memoryId: text
   }, args => service.getMemory(args));
@@ -452,16 +476,16 @@ async function main() {
     else if (args[i] === '--tools' && args[i + 1]) toolset = args[++i];
     else if (args[i] === '--yoncode') options.yoncodeCleanup = true;
     else if (args[i] === '--help' || args[i] === '-h') {
-      process.stdout.write(`Usage: node src/mcp.js [--data-dir ABSOLUTE_DIRECTORY] [--tools all|execution|review] [--yoncode]\nRequires Node ${packageInfo.engines.node}. Browser execution requires ego-browser. Transport: MCP stdio.\n`);
+      process.stdout.write(`Usage: node src/mcp.js [--data-dir ABSOLUTE_DIRECTORY] [--tools all|execution|query|query-direct|review] [--yoncode]\nRequires Node ${packageInfo.engines.node}. Browser execution requires ego-browser. Transport: MCP stdio.\n`);
       return;
     } else throw new Error(`Unknown argument: ${args[i]}`);
   }
-  const service = createService(options);
+  const service = isQuery(toolset) ? null : createService(options);
   const server = createMcpServer(service, toolset);
-  if (toolset !== 'review') await service.recoverOrphans();
+  if (service && toolset !== 'review') await service.recoverOrphans();
   const transport = new StdioServerTransport();
-  server.onclose = () => service.close();
-  if (options.yoncodeCleanup) process.stdin.once('end', () => service.close());
+  server.onclose = () => service?.close();
+  if (service && options.yoncodeCleanup) process.stdin.once('end', () => service.close());
   await server.connect(transport);
 }
 
