@@ -72,6 +72,11 @@ test('query toolset describes both editions without a run store or a business li
   };
   const forecast = await query({ goal: '旗舰版审批预测' });
   assert.equal(forecast.action, 'workflow');
+  const batch = await query({ goal: '批量核对已保存的 PC 模板字段' });
+  assert.equal(batch.action, 'template');
+  const verify = batch.operations.find(item => item.operation === 'asp_ui_template_verify_batch');
+  assert.deepEqual(verify.inputSchema.properties.targets.items.required, ['templateId', 'designerUrl', 'field', 'expected']);
+  assert.equal((await query({ goal: '批量配置 PC 模板字段' })).action, 'config_sync');
   const predict = forecast.operations.find(item => item.operation === 'workflow_bill_predict');
   assert.ok(predict.inputSchema.required.includes('billNo'));
   const exact = await query({ operation: predict.operation });
