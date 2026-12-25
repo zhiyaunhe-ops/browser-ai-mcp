@@ -15,6 +15,8 @@ description: 用友旗舰版、高级版（NC Cloud）业务 MCP：用 product_q
 
 只查工具入口用 `product_query({goal:"通用申请单"})`。已知分组可传 `action:"workbench"`，已知操作可传 `operation:"asp_workbench_query_general_applications"`。从 `operations` 读取参数、从 `example` 取只读示例。这项查询没有运行编号，不执行操作或验证页面现状。查设计资料可直接用纯查询入口的 `yonbuilder_design_knowledge`。
 
+在 `query-direct` 配置中，目录工具是按业务命名的 `lookup_*` 和 `search`。例如 `lookup_workbench({})` 或 `search({query:"通用申请单"})`，操作的参数分为 `required` 与 `optional`。
+
 新任务的 `run_begin` 已包含流程和经验，不必先调 `memory_search`。单独查经验时，已绑定站点可只传 `goal`；用户提供了网址就传原 `url`。
 
 1. **先看 `editionRoute`。** 用本次 `runId` 调 `product_tools`。只看分组传 `{runId,action}`；已知操作传 `{runId,operation,args}`，参数全放进 `args`。查数和网页筛选省略 `criteria`。有 `start` 或 `nextCall` 时按回执替换占位值；筛选后另读当前条件、总条数和行样本，用回读 `executionId` 标明证据。 正式验收才传 `criteria`，例如 `[{"id":"rows","path":"total","equals":3}]`。回读符合要求且返回了 `finishExample` 时，可用其中的观察引用交接。

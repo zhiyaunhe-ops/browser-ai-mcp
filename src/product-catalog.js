@@ -69,32 +69,46 @@ function productCatalog(register, service, toolset) {
     if (supportsYonbuilder(edition)) return primary;
   }
 
-  const term = z.string().trim().min(1);
-  register('product_query', '查用友工具目录、入口、操作名和参数。按 goal 查业务对象，或按 action 分组、operation 精确查契约。', z.object({
-    goal: term.optional(), action: term.optional(), operation: term.optional(),
-    domain_tag: term.optional().describe('默认旗舰版；高级版填高级版。'), url: z.string().url().optional()
-  }).strict(), ({ goal = '', action, operation, domain_tag, url }) => {
+  function resolve({ goal = '', action, operation, domain_tag, url }) {
     const edition = url ? resolveDomainTag({ url, domain_tag, goal }) :
-      productEdition(domain_tag ?? requestedEdition(goal) ?? DEFAULT_EDITION);
+      productEdition(domain_tag ?? requestedEdition(goal.replace(/^(?:只|仅)(?=查)/, '')) ?? DEFAULT_EDITION);
     const catalog = registry(edition);
     if (!catalog) throw invalid('请指定产品版本：旗舰版或高级版。');
     const groups = isAdvancedEdition(edition) && advanced.apiOnly(goal) ? advanced.apiGroups : catalog.groups;
     const actions = Object.keys(groups);
-    if (!action && operation) action = actions.find(key => groups[key].includes(operation));
-    if (!action && !operation && goal) {
-      action = isAdvancedEdition(edition) ? advanced.actionFor(goal) : flagship.actionFor(goal, actions);
+    if (!action) {
+      action = actions.find(key => groups[key].includes(operation ?? goal));
+      if (action) operation ??= goal;
+      else if (!operation && goal) {
+        action = Object.hasOwn(groups, goal) ? goal :
+          isAdvancedEdition(edition) ? advanced.actionFor(goal) : flagship.actionFor(goal, actions);
+      }
     }
-    if (!action && !operation) return { edition, actions };
+    if (!action && !operation) return { edition, groups };
     if (!Object.hasOwn(groups, action) || (operation && !groups[action].includes(operation))) {
       throw invalid('操作或分组不属于当前目录。可用分组：' + actions.join(', '));
     }
-    // Serialize only registered schemas. No run, method dispatch or acceptance evidence.
-    const selection = { domain_tag: edition, action, operation };
-    return { edition, action, example: `product_query(${JSON.stringify(selection)})`,
-      operations: describeOperations(catalog, operation ? [operation] : groups[action]) };
-  });
+    return { edition, catalog, action, operation, names: operation ? [operation] : groups[action] };
+  }
 
-  if (toolset !== 'query') register('product_tools', '已有 run 的操作目录与业务调用。分组传 {runId,action}，执行传 {runId,operation,args}，操作参数全部放进 args。', z.object({
+  const term = z.string().trim().min(1);
+  const domain_tag = term.optional().describe('默认旗舰版；高级版填高级版。');
+  if (toolset === 'query-direct') {
+    require('./catalog-signatures').registerSignatures(register, resolve, term, domain_tag);
+  } else {
+    register('product_query', '查用友工具目录、入口、操作名和参数。按 goal 查业务对象，或按 action 分组、operation 精确查契约。', z.object({
+      goal: term.optional(), action: term.optional(), operation: term.optional(),
+      domain_tag, url: z.string().url().optional()
+    }).strict(), args => {
+      const { edition, catalog, action, operation, names, groups } = resolve(args);
+      if (!action) return { edition, actions: Object.keys(groups) };
+      const selection = { domain_tag: edition, action, operation };
+      return { edition, action, example: `product_query(${JSON.stringify(selection)})`,
+        operations: describeOperations(catalog, names) };
+    });
+  }
+
+  if (toolset === 'all' || toolset === 'execution') register('product_tools', '已有 run 的操作目录与业务调用。分组传 {runId,action}，执行传 {runId,operation,args}，操作参数全部放进 args。', z.object({
     runId: z.string().min(1),
     action: z.string().min(1).optional().describe('本次 run 的分组，见 run_begin.editionRoute。已知 operation 可省略。'),
     specialist: z.enum(Object.keys(specialties)).optional(),

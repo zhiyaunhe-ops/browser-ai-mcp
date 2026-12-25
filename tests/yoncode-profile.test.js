@@ -8,14 +8,16 @@ const path = require('node:path');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 
-test('the query stdio profile does not open the business database', async () => {
+for (const profile of ['query', 'query-direct']) test(`the ${profile} stdio profile does not open the business database`, async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'query-only-'));
   const client = new Client({ name: 'query-test', version: '1' });
   try {
     await client.connect(new StdioClientTransport({
-      command: process.execPath, args: [require.resolve('../src/mcp'), '--tools', 'query', '--yoncode', '--data-dir', directory]
+      command: process.execPath, args: [require.resolve('../src/mcp'), '--tools', profile, '--yoncode', '--data-dir', directory]
     }));
-    const response = await client.callTool({ name: 'product_query', arguments: { goal: '交互规则' } });
+    const response = await client.callTool(profile === 'query' ?
+      { name: 'product_query', arguments: { goal: '交互规则' } } :
+      { name: 'lookup_interaction_rule', arguments: {} });
     assert.equal(response.structuredContent.data.action, 'rule');
     assert.deepEqual(await fs.readdir(directory), []);
   } finally {

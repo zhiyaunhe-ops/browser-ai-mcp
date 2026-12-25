@@ -97,6 +97,55 @@ test('query toolset describes both editions without a run store or a business li
   }
 });
 
+test('direct lookup projects every available group without a second operation lookup', async t => {
+  const client = await withMcp(t, null, 'query-direct');
+  const compact = await withMcp(t, null, 'query');
+  const tools = (await client.listTools()).tools;
+  const shortcuts = tools.filter(t => t.name.startsWith('lookup_'));
+  assert.deepEqual(tools.filter(t => !shortcuts.includes(t)).map(t => t.name).sort(),
+    ['search', 'yonbuilder_design_knowledge']);
+  const call = async (name, args = {}) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return result.structuredContent.data;
+  };
+  const covered = new Set();
+  for (const tool of shortcuts) {
+    assert.deepEqual(tool.inputSchema.properties, {});
+    const { edition, action, operations, example } = await call(tool.name);
+    assert.equal(example, tool.name + '({})');
+    covered.add(edition + '/' + action);
+    const raw = await compact.callTool({ name: 'product_query', arguments: { domain_tag: edition, action } });
+    const schemas = raw.structuredContent.data.operations;
+    assert.deepEqual(operations.map(o => o.operation), schemas.map(o => o.operation));
+    for (const [i, op] of operations.entries()) {
+      const { properties, required = [] } = schemas[i].inputSchema;
+      assert.deepEqual(Object.keys(op.required), required);
+      assert.deepEqual(Object.keys(op.optional), Object.keys(properties).filter(key => !required.includes(key)));
+      assert.doesNotMatch(JSON.stringify(op), /"\$ref":/);
+    }
+  }
+  for (const domain_tag of ['超级版和旗舰版', '高级版']) {
+    const index = await compact.callTool({ name: 'product_query', arguments: { domain_tag } });
+    for (const action of index.structuredContent.data.actions) assert.ok(covered.has(domain_tag + '/' + action));
+  }
+  const forecast = await call('lookup_approval_workflow');
+  assert.deepEqual(await call('search', { query: '旗舰版审批预测' }), forecast);
+  const exact = await call('search', { query: 'workflow_bill_predict' });
+  assert.deepEqual(exact.operations, forecast.operations.filter(op => op.operation === 'workflow_bill_predict'));
+  const batch = await call('lookup_template');
+  const verify = batch.operations.find(op => op.operation === 'asp_ui_template_verify_batch');
+  assert.equal(verify.required.targets.minItems, 1);
+  assert.deepEqual(verify.required.targets.items.required, ['templateId', 'designerUrl', 'field', 'expected']);
+  const api = await call('search', { query: '只查高级版 OpenAPI 接口定义，不打开网页' });
+  assert.equal(api.action, 'ncc_openapi');
+  assert.ok(api.operations.every(op => op.operation.startsWith('ncc_api_')));
+  assert.ok(api.operations.find(op => op.operation === 'ncc_api_describe').optional.requiredOnly);
+  for (const [name, args] of [['lookup_template', { runId: 'other' }], ['search', { query: '审批预测', args: {} }]]) {
+    assert.ok((await client.callTool({ name, arguments: args })).isError);
+  }
+});
+
 test('execution exposes the same catalog without creating runs or changing acceptance', async t => {
   const { adapter, calls } = makeAdapter();
   const service = createService({ dataDir: temporaryDirectory(), egoAdapter: adapter });

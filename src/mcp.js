@@ -77,16 +77,22 @@ function readWorkbench(service, businessTool, method, { runId, requestId, pageLa
   return service.browserRun({ runId, requestId, pageLabel, profileId, domain_tag, businessTool, args: input, purpose: 'observe', timeoutMs: 120000, code });
 }
 
-function createMcpServer(service = createService(), toolset = 'execution', employeeRouteSnapshot = clientEnv().BROWSER_AI_ASP_MENU_SNAPSHOT) {
+function isQuery(toolset) {
+  return toolset === 'query' || toolset === 'query-direct';
+}
+
+function createMcpServer(service, toolset = 'execution', employeeRouteSnapshot = clientEnv().BROWSER_AI_ASP_MENU_SNAPSHOT) {
+  if (service === undefined && !isQuery(toolset)) service = createService();
   const yoncode = service?.yoncodeCleanup;
   const instructions = {
     all: yoncode ? 'Browser AI provides YonBuilder queries, durable browser runs and evidence review.' :
       'Browser AI provides YonBuilder queries, ASP workbench operations, durable browser runs and evidence review.',
     execution: '目录查询用 product_query。业务任务先 run_begin，已配置站点时只需 {goal}，默认旗舰版。提供了网址就传原 url；指定高级版用 domain_tag:"高级版"。按本次 editionRoute、catalogLookup 和回执选用工具，不猜地址和参数。只查入口或查数省略 criteria。设计器工具查 product_tools，不探测宿主 Copilot。复核已有 run 用 run_get；执行中传原 executionId、view:"status"、waitMs:4000，不重放。保存后独立回读并验收目标界面。',
     query: '用友操作目录和本地设计资料。',
+    'query-direct': '用友操作目录和本地设计资料。',
     review: 'Review browser run evidence, submit assessments and track improvements.'
   };
-  if (!Object.hasOwn(instructions, toolset)) throw new Error('Expected --tools all, execution, query or review.');
+  if (!Object.hasOwn(instructions, toolset)) throw new Error('Expected --tools ' + Object.keys(instructions).join(', '));
   const name = toolset === 'review' ? 'browser-ai-review' : 'browser-ai';
   const server = new McpServer({ name, version: packageInfo.version }, {
     instructions: instructions[toolset] + (yoncode && toolset === 'all' ? ' For authorized YonBuilder field visibility, required/read-only, and similar UI configuration, prefer browser_run with a known persistent JS/API path or matched script; use product_tools for targeted discovery or an efficient native operation. Batch exact targets and independently verify saved configuration and employee UI; DOM-only changes do not count.' : '') + ' Tool results are returned in structuredContent.data.'
@@ -116,7 +122,7 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
       if (service?.sharedSession && --service.activeCalls === 0 && service.clientGone) service.onIdleDisconnect();
     }
   });
-  if (toolset !== 'query') {
+  if (!isQuery(toolset)) {
     register('evidence_query', 'Read paginated run or execution records. view=api returns observed request methods, paths, parameter shapes, statuses and capture gaps.', {
       runId: text, view: z.enum(['records', 'trace', 'api']).default('records'), ...pagination, executionId: text.optional()
     }, args => service.queryEvidence(args));
@@ -124,9 +130,9 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
     if (toolset === 'review') return server;
   }
   const catalog = productCatalog(register, service, toolset);
-  const catalogOnly = toolset === 'query' || yoncode || ['standalone', 'dsh'].includes(service.clientContext?.role);
+  const catalogOnly = isQuery(toolset) || yoncode || ['standalone', 'dsh'].includes(service.clientContext?.role);
   const registerProduct = catalogOnly ? catalog.add : catalog.expose;
-  const registerKnowledge = toolset === 'query' ? catalog.expose : registerProduct;
+  const registerKnowledge = isQuery(toolset) ? catalog.expose : registerProduct;
   registerKnowledge('yonbuilder_design_knowledge', '按组件和问题检索本地设计资料。命中属性已回答问题就引用版本和文档 ID。defaultSource:"none" 表示资料未给静态默认值，不能据此判断未配置时的运行时行为。', {
     query: z.string().trim().min(1).optional(), id: text.optional(), property: text.optional(),
     offset: z.number().int().nonnegative().optional()
@@ -217,7 +223,7 @@ function createMcpServer(service = createService(), toolset = 'execution', emplo
       code: `return await page.evaluate(${interactionRule.toString()}, input);`
     });
   });
-  if (toolset === 'query') return server;
+  if (isQuery(toolset)) return server;
 
   function boundTarget(args) {
     const binding = JSON.parse(clientEnv().BROWSER_AI_CLI_LOGIN_BINDING || '{}');
@@ -470,11 +476,11 @@ async function main() {
     else if (args[i] === '--tools' && args[i + 1]) toolset = args[++i];
     else if (args[i] === '--yoncode') options.yoncodeCleanup = true;
     else if (args[i] === '--help' || args[i] === '-h') {
-      process.stdout.write(`Usage: node src/mcp.js [--data-dir ABSOLUTE_DIRECTORY] [--tools all|execution|query|review] [--yoncode]\nRequires Node ${packageInfo.engines.node}. Browser execution requires ego-browser. Transport: MCP stdio.\n`);
+      process.stdout.write(`Usage: node src/mcp.js [--data-dir ABSOLUTE_DIRECTORY] [--tools all|execution|query|query-direct|review] [--yoncode]\nRequires Node ${packageInfo.engines.node}. Browser execution requires ego-browser. Transport: MCP stdio.\n`);
       return;
     } else throw new Error(`Unknown argument: ${args[i]}`);
   }
-  const service = toolset === 'query' ? null : createService(options);
+  const service = isQuery(toolset) ? null : createService(options);
   const server = createMcpServer(service, toolset);
   if (service && toolset !== 'review') await service.recoverOrphans();
   const transport = new StdioServerTransport();
