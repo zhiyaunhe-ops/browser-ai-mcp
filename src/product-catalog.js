@@ -2,7 +2,8 @@
 
 const { z } = require('zod');
 const { zodToJsonSchema } = require('zod-to-json-schema');
-const { DEFAULT_EDITION, productEdition, isAdvancedEdition } = require('./product-edition');
+const { DEFAULT_EDITION, productEdition, isAdvancedEdition, requestedEdition } = require('./product-edition');
+const { resolveDomainTag } = require('./review/review-toolkit');
 const { supportsYonbuilder } = require('./yonbuilder-specialties');
 const { specialties } = require('./business-routing');
 const flagship = require('./flagship-catalog');
@@ -39,12 +40,15 @@ function catalogLookup(run, actions = Object.keys(flagship.defaultGroups)) {
   }
 }
 
-function describeAction(catalog, run, action) {
-  const names = catalog.groups[action];
-  const entries = names.map(operation => {
+function describeOperations(catalog, names) {
+  return names.map(operation => {
     const { description, schema } = catalog.operations.get(operation);
     return { operation, description, inputSchema: zodToJsonSchema(schema) };
   });
+}
+
+function describeAction(catalog, run, action) {
+  const entries = describeOperations(catalog, catalog.groups[action]);
   const example = `product_tools(${JSON.stringify({ runId: run.runId, action })})`;
   const parameters = entries.map(({ operation, inputSchema }) =>
     `${operation}：${inputSchema.required?.length ? '必填 ' + inputSchema.required.join('、') : '无固定必填项'}`);
@@ -60,7 +64,37 @@ function describeAction(catalog, run, action) {
 function productCatalog(register, service, toolset) {
   const primary = flagship.create(register, service, toolset, readProductTools);
   let premium;
-  register('product_tools', '先用 run_begin。只查工具目录传 {runId,action}，找到所需参数即答，不执行或 run_finish。调用当前版本的操作传 {runId,operation,args}，操作参数全部放进 args，按 editionRoute 或上一轮回执继续。不知道分组只传 runId。', z.object({
+  function registry(edition) {
+    if (isAdvancedEdition(edition)) return premium ??= advanced.create(service);
+    if (supportsYonbuilder(edition)) return primary;
+  }
+
+  const term = z.string().trim().min(1);
+  register('product_query', '查用友工具目录、入口、操作名和参数。按 goal 查业务对象，或按 action 分组、operation 精确查契约。', z.object({
+    goal: term.optional(), action: term.optional(), operation: term.optional(),
+    domain_tag: term.optional().describe('默认旗舰版；高级版填高级版。'), url: z.string().url().optional()
+  }).strict(), ({ goal = '', action, operation, domain_tag, url }) => {
+    const edition = url ? resolveDomainTag({ url, domain_tag, goal }) :
+      productEdition(domain_tag ?? requestedEdition(goal) ?? DEFAULT_EDITION);
+    const catalog = registry(edition);
+    if (!catalog) throw invalid('请指定产品版本：旗舰版或高级版。');
+    const groups = isAdvancedEdition(edition) && advanced.apiOnly(goal) ? advanced.apiGroups : catalog.groups;
+    const actions = Object.keys(groups);
+    if (!action && operation) action = actions.find(key => groups[key].includes(operation));
+    if (!action && !operation && goal) {
+      action = isAdvancedEdition(edition) ? advanced.actionFor(goal) : flagship.actionFor(goal, actions);
+    }
+    if (!action && !operation) return { edition, actions };
+    if (!Object.hasOwn(groups, action) || (operation && !groups[action].includes(operation))) {
+      throw invalid('操作或分组不属于当前目录。可用分组：' + actions.join(', '));
+    }
+    // Serialize only registered schemas. No run, method dispatch or acceptance evidence.
+    const selection = { domain_tag: edition, action, operation };
+    return { edition, action, example: `product_query(${JSON.stringify(selection)})`,
+      operations: describeOperations(catalog, operation ? [operation] : groups[action]) };
+  });
+
+  if (toolset !== 'query') register('product_tools', '已有 run 的操作目录与业务调用。分组传 {runId,action}，执行传 {runId,operation,args}，操作参数全部放进 args。', z.object({
     runId: z.string().min(1),
     action: z.string().min(1).optional().describe('本次 run 的分组，见 run_begin.editionRoute。已知 operation 可省略。'),
     specialist: z.enum(Object.keys(specialties)).optional(),
@@ -71,8 +105,7 @@ function productCatalog(register, service, toolset) {
     const run = service.run(runId);
     const edition = run.domain_tag;
     // Each run selects one registry. Concurrent clients never change a global "active" edition.
-    const catalog = isAdvancedEdition(edition) ? (premium ??= advanced.create(service)) :
-      supportsYonbuilder(edition) ? primary : undefined;
+    const catalog = registry(edition);
     const groups = run.apiOnly ? advanced.apiGroups : catalog?.groups ?? {};
     const availableActions = Object.keys(groups);
     const lookup = operation === undefined && args === undefined;

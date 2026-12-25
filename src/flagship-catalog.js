@@ -42,7 +42,7 @@ function actionFor(intent) {
 
 function create(register, service, toolset, readProductTools) {
   const groups = { ...defaultGroups };
-  if (service.clientContext?.role === 'dsh') delete groups.workflow;
+  if (service?.clientContext?.role === 'dsh') delete groups.workflow;
   const operations = new Map();
   release.register(operations, service, 'flagship');
   require('./flagship-openapi').register(operations, service);

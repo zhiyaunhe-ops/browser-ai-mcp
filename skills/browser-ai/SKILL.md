@@ -1,6 +1,6 @@
 ---
 name: browser-ai
-description: 用友旗舰版、高级版（NC Cloud）业务 MCP：查 OpenAPI 定义、查询和修改单据、筛选网页、核对配置。新任务先用 browser-ai 的 run_begin。
+description: 用友旗舰版、高级版（NC Cloud）业务 MCP：用 product_query 查操作目录；用 run_begin 开始实际查单、修改和验收。
 ---
 
 # Browser AI
@@ -13,7 +13,7 @@ description: 用友旗舰版、高级版（NC Cloud）业务 MCP：查 OpenAPI �
 
 ## 查本版工具和业务流程
 
-只查工具入口时，已知分组就一次取全。例如 `run_begin({goal:"只查通用申请单入口",catalog:"workbench"})`，从 `lookupResult` 读取操作名、必填参数和目录示例。未知分组时在目标中写明「只查入口」，按 `catalogLookup` 或本版 `editionRoute` 继续。目录不执行操作，也不能证明页面现状。
+只查工具入口用 `product_query({goal:"通用申请单"})`。已知分组可传 `action:"workbench"`，已知操作可传 `operation:"asp_workbench_query_general_applications"`。从 `operations` 读取参数、从 `example` 取只读示例。这项查询没有运行编号，不执行操作或验证页面现状。查设计资料可直接用纯查询入口的 `yonbuilder_design_knowledge`。
 
 新任务的 `run_begin` 已包含流程和经验，不必先调 `memory_search`。单独查经验时，已绑定站点可只传 `goal`；用户提供了网址就传原 `url`。
 

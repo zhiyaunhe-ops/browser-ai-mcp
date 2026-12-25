@@ -96,6 +96,12 @@ console.log(JSON.stringify({ mcpServers: { 'browser-ai': server } }, null, 2))
 
 默认的 `browser-ai` 提供通用执行、发现与验收工具。确定产品版本后，`product_tools` 按当前 run 和业务动作返回可用操作及参数，客户端可在同一入口调用。完整工作台集成使用 `--tools all`。评审会话单独启用同一入口的 `--tools review`，服务名使用 `browser-ai-review`，数据目录与执行端一致。操作见[已交接运行的评审指南](skills/mcp-evaluation/references/browser-ai-review.md)。
 
+## 仅查操作目录和设计资料
+
+纯查询工作区把服务的启动命令设为 `node src/mcp.js --tools query`。只注册 `product_query` 和 `yonbuilder_design_knowledge`，不打开业务运行库，不提供业务执行、观察或交接工具。Windows 用 Node 直接启动这个配置。混合工作区保留原启动命令，也能直接调用 `product_query`。
+
+例如 `product_query({"goal":"旗舰版审批预测"})` 返回操作名和完整参数结构；已知名称可用 `product_query({"operation":"workflow_bill_predict"})` 只取一项。返回的 `inputSchema` 是具体操作的契约，其中的 `runId` 不是查询所需的参数。读取真实单据或验证保存结果仍需执行入口。
+
 ## YonCode 的执行空间
 
 安装与更新统一使用 `main`。普通客户端继续用 `node src/mcp.js`，YonCode 使用 `node src/mcp.js --tools execution --yoncode`。启用绑定后以 `browserRole` 指定原账号，按返回的实际 `profileId` 操作；仅指定槽位时不自动登录。独立配置仍可给出 CLI 会话和目标租户。
