@@ -109,28 +109,32 @@ test('direct lookup projects every available group without a second operation lo
     assert.ok(!result.isError, JSON.stringify(result.content));
     return result.structuredContent.data;
   };
-  const covered = new Set();
+  assert.equal(tools.length, 10);
   for (const tool of shortcuts) {
-    assert.deepEqual(tool.inputSchema.properties, {});
-    const { edition, action, operations, example } = await call(tool.name);
-    assert.equal(example, tool.name + '({})');
-    covered.add(edition + '/' + action);
-    const raw = await compact.callTool({ name: 'product_query', arguments: { domain_tag: edition, action } });
-    const schemas = raw.structuredContent.data.operations;
-    assert.deepEqual(operations.map(o => o.operation), schemas.map(o => o.operation));
-    for (const [i, op] of operations.entries()) {
-      const { properties, required = [] } = schemas[i].inputSchema;
-      assert.deepEqual(Object.keys(op.required), required);
-      assert.deepEqual(Object.keys(op.optional), Object.keys(properties).filter(key => !required.includes(key)));
-      assert.doesNotMatch(JSON.stringify(op), /"\$ref":/);
-    }
+    assert.deepEqual(Object.keys(tool.inputSchema.properties), ['domain_tag']);
+    const result = await call(tool.name);
+    assert.equal(result.example, tool.name + '({"domain_tag":"超级版和旗舰版"})');
+    assert.deepEqual(result, await call(tool.name, { domain_tag: result.edition }));
   }
   for (const domain_tag of ['超级版和旗舰版', '高级版']) {
     const index = await compact.callTool({ name: 'product_query', arguments: { domain_tag } });
-    for (const action of index.structuredContent.data.actions) assert.ok(covered.has(domain_tag + '/' + action));
+    for (const action of index.structuredContent.data.actions) {
+      const raw = await compact.callTool({ name: 'product_query', arguments: { domain_tag, action } });
+      const schemas = raw.structuredContent.data.operations;
+      const { operations } = await call('search', { query: action, domain_tag });
+      assert.deepEqual(operations.map(o => o.operation), schemas.map(o => o.operation));
+      for (const [i, op] of operations.entries()) {
+        const { properties, required = [] } = schemas[i].inputSchema;
+        assert.deepEqual(Object.keys(op.required), required);
+        assert.deepEqual(Object.keys(op.optional), Object.keys(properties).filter(key => !required.includes(key)));
+        assert.doesNotMatch(JSON.stringify(op), /"\$ref":/);
+      }
+    }
   }
   const forecast = await call('lookup_approval_workflow');
-  assert.deepEqual(await call('search', { query: '旗舰版审批预测' }), forecast);
+  const found = await call('search', { query: '旗舰版审批预测' });
+  assert.deepEqual(found.operations, forecast.operations);
+  assert.deepEqual(await call('search', JSON.parse(found.example.slice(7, -1))), found);
   const exact = await call('search', { query: 'workflow_bill_predict' });
   assert.deepEqual(exact.operations, forecast.operations.filter(op => op.operation === 'workflow_bill_predict'));
   const batch = await call('lookup_template');
@@ -138,10 +142,12 @@ test('direct lookup projects every available group without a second operation lo
   assert.equal(verify.required.targets.minItems, 1);
   assert.deepEqual(verify.required.targets.items.required, ['templateId', 'designerUrl', 'field', 'expected']);
   const api = await call('search', { query: '只查高级版 OpenAPI 接口定义，不打开网页' });
+  assert.deepEqual((await call('lookup_openapi', { domain_tag: '高级版' })).operations, api.operations);
   assert.equal(api.action, 'ncc_openapi');
   assert.ok(api.operations.every(op => op.operation.startsWith('ncc_api_')));
   assert.ok(api.operations.find(op => op.operation === 'ncc_api_describe').optional.requiredOnly);
-  for (const [name, args] of [['lookup_template', { runId: 'other' }], ['search', { query: '审批预测', args: {} }]]) {
+  for (const [name, args] of [['lookup_template', { runId: 'other' }],
+    ['lookup_approval_workflow', { domain_tag: '高级版' }], ['search', { query: '审批预测', args: {} }]]) {
     assert.ok((await client.callTool({ name, arguments: args })).isError);
   }
 });

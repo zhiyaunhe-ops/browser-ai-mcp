@@ -102,7 +102,7 @@ console.log(JSON.stringify({ mcpServers: { 'browser-ai': server } }, null, 2))
 
 例如 `product_query({"goal":"旗舰版审批预测"})` 返回操作名和完整参数结构；已知名称可用 `product_query({"operation":"workflow_bill_predict"})` 只取一项。返回的 `inputSchema` 是具体操作的契约，其中的 `runId` 不是查询所需的参数。读取真实单据或验证保存结果仍需执行入口。
 
-如果客户端按工具名检索，或模型常要先列分组再查操作，纯查询工作区可改用 `node src/mcp.js --tools query-direct`。这个配置按版本和分组提供空参数入口，例如 `lookup_approval_workflow({})`、`lookup_template({})`、`lookup_advanced_openapi({})`。也可用 `search({"query":"审批预测"})`，查询高级版时可显式加 `"domain_tag":"高级版"`。
+如果客户端按工具名检索，或模型常要先列分组再查操作，纯查询工作区可改用 `node src/mcp.js --tools query-direct`。这个配置只列 10 个工具：8 个常用分组、本地设计资料和覆盖全部分组的 `search`。例如 `lookup_approval_workflow({})`、`lookup_template({})`、`lookup_openapi({"domain_tag":"高级版"})`。也可用 `search({"query":"审批预测"})`，查询高级版时可显式加 `"domain_tag":"高级版"`。
 
 每项操作的 `required` 和 `optional` 分别按参数名列出契约；数组元素的约束在 `items` 中。运行时的条件要求见操作说明。`example` 是可重复调用的只读示例。此配置仍可查本地设计资料，不注册业务操作。依赖 `product_query` 或需要原始 JSON Schema 的客户端继续用 `query`。
 
