@@ -54,12 +54,22 @@ function operationsFor(directory, queries) {
     byId.set(api.id, entry);
   }
   if (bound.size !== queryRoutes.size) throw invalid();
+  // Several registrations can share a path. Resolve each saved association
+  // by ID, preferring the dedicated reader when both apps cover that ID.
+  const grantedIds = new Set();
+  // The wire call sends a URI, not the catalog registration ID. A shared
+  // route cannot safely represent two different business action kinds.
+  const routeKinds = new Map([...queryRoutes.keys()].map(uri => [uri, 'query']));
   for (const grant of grants) {
     const entry = byId.get(grant?.id);
-    if (!entry || bound.has(entry.uri) ||
+    if (!entry || grantedIds.has(entry.id) ||
         ['uri', 'code', 'name', 'method', 'kind'].some(key => entry[key] !== grant[key]) ||
-        (entry.kind === 'query') !== metadata.test(entry.uri)) throw invalid();
-    bound.add(entry.uri);
+        (metadata.test(entry.uri) && entry.kind !== 'query')) throw invalid();
+    const previousKind = routeKinds.get(entry.uri);
+    if (previousKind && previousKind !== entry.kind) throw invalid();
+    routeKinds.set(entry.uri, entry.kind);
+    grantedIds.add(entry.id);
+    if (entry.application) continue;
     entry.application = application;
     entry.operation = entry.kind === 'query' ? 'ncc_api_query' : 'ncc_api_execute';
   }
