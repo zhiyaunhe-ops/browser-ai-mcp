@@ -121,3 +121,10 @@ Changes: optional host-local UTF-8 codeFile with byte-sensitive request deduplic
 Validation: Node 24.22.3; 260 passed, 1 skipped, 0 failed in both the yoncode-based candidate and an isolated copy of the actual on-device b259b129 source with the same narrow edits. The skip requires an unavailable external Toolkit checkout. New tests use real MCP Client/InMemoryTransport, controllable adapters and temporary SQLite files; export tests include an active WAL and unchanged DB/WAL bytes. Documentation link checks pass on the complete repository candidate. Independent source review found no blocking correctness issue.
 
 Limits: no live browser/UAT action was replayed, no live server was replaced, and no end-to-end business speed or token improvement is claimed. The lightweight query is opt-in; the caller must switch polling to summary and read status when it needs actual results. A closure warning does not block execution because same-named page globals can be valid. Export redacts credentials, retains business/personal content and cannot recover calls the server never stored.
+
+## 2026-12-24 · 失败回读与业务验收边界
+
+- **问题与复现：** 在 1.3.0 基线 `82a217f` 上，用独立临时数据目录和完全合成的 MCP 回执模拟提交后读取失败。底层执行状态为 succeeded、业务返回 ok:false，并带有恰好匹配的请求值。旧实现发出 observationId，且 run_finish 返回 completed/succeeded。独立评审也可把旧失败观察计为 pass。
+- **修复与验收：** 保留原始失败结果供诊断，不产生可用于验收的观察；历史失败结果不能用于完成、未知结果消歧或独立验收。对登记的目标字段逐一校验实际值，包括对象标识与预期对象数据。无回读、错对象、缺字段、明确失败均不能完成；改正读取路径后可以成功，合法业务 false 值保持不变。测试不限制选择特定工具或脚本。
+- **环境与实际结果：** Windows / Node 26.13.1，新增两项 MCP 生命周期测试原版 2/2 失败、候选 2/2 通过；官方测试套件 434 通过 / 1 跳过 / 0 失败（跳过项为外部 Toolkit runtime），额外用原生 Windows stdio 转发器与候选入口、独立临时数据库的回执验收 1/1 通过；文档链接验证通过。证据：本 PR 的合成测试及其断言、原版与候选测试输出。
+- **未验证范围：** 这是工具/验收层修复，不是模型终端自由文本的强制校验。未打开真实 ERP、未提交或保存任何真实业务，未部署。合成样本不代表真实模型错误率或使用成本。

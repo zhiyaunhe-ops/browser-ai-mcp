@@ -8,6 +8,24 @@ const path = require('node:path');
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
 
+for (const profile of ['query', 'query-direct']) test(`the ${profile} stdio profile does not open the business database`, async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'query-only-'));
+  const client = new Client({ name: 'query-test', version: '1' });
+  try {
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [require.resolve('../src/mcp'), '--tools', profile, '--yoncode', '--data-dir', directory]
+    }));
+    const response = await client.callTool(profile === 'query' ?
+      { name: 'product_query', arguments: { goal: '交互规则' } } :
+      { name: 'lookup_interaction_rule', arguments: {} });
+    assert.equal(response.structuredContent.data.action, 'rule');
+    assert.deepEqual(await fs.readdir(directory), []);
+  } finally {
+    await client.close();
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('the YonCode stdio entry discovers operations without duplicating their signatures', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'yoncode-profile-'));
   const client = new Client({ name: 'profile-test', version: '1' });
@@ -35,6 +53,11 @@ test('the YonCode stdio entry discovers operations without duplicating their sig
     assert.equal(defaultRun.url, 'https://global.yonyoucloud.com/');
     assert.equal(defaultRun.catalogLookup.arguments.action, 'fields');
     assert.doesNotMatch(JSON.stringify(defaultRun), /ncc_|premium-readbacks/);
+    assert.equal((await call('memory_search', { goal: '回读配置' })).domain_tag, defaultRun.domain_tag);
+    assert.equal((await call('memory_search', { goal: '高级版期初余额' })).domain_tag, '高级版');
+    assert.equal((await call('memory_search', { goal: '', url: 'https://other.example.test/a' })).domain, 'other.example.test');
+    const invalidUrl = await client.callTool({ name: 'memory_search', arguments: { goal: '', url: 'not a url' } });
+    assert.ok(invalidUrl.isError);
     const other = await call('run_begin', { goal: '只查应付单修改接口定义', domain_tag: 'NC Cloud' });
     assert.equal(other.domain_tag, '高级版');
     assert.equal(other.url, 'https://erp.example.test/');
@@ -46,6 +69,13 @@ test('the YonCode stdio entry discovers operations without duplicating their sig
     const advancedActions = ['api_release', 'ncc_config', 'ncc_core', 'ncc_master', 'ncc_openapi', 'ncc_opening'];
     assert.deepEqual(inlineMismatch.editionRoute.productToolActions.toSorted(), advancedActions);
     assert.deepEqual(inlineMismatch.editionRoute.operations.api_release, ['openapi_release']);
+    const apiOnly = { goal: '高级版只查应付单接口定义，不打开网页', domain_tag: '高级版' };
+    const apiCatalog = await call('run_begin', { ...apiOnly, catalog: 'ncc_openapi' });
+    assert.deepEqual(apiCatalog.lookupResult, await call('product_tools', {
+      runId: apiCatalog.runId, action: 'ncc_openapi' }));
+    const restricted = await call('run_begin', { ...apiOnly, catalog: 'ncc_core' });
+    assert.equal(restricted.lookupResult, undefined);
+    assert.deepEqual(restricted.editionRoute.productToolActions, ['ncc_openapi']);
     const [advanced, fields, wrong] = await Promise.all([
       call('product_tools', { runId: other.runId, specialist: 'workflow' }),
       call('product_tools', defaultRun.catalogLookup.arguments),

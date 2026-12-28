@@ -2,7 +2,8 @@
 
 const { z } = require('zod');
 const { zodToJsonSchema } = require('zod-to-json-schema');
-const { DEFAULT_EDITION, productEdition, isAdvancedEdition } = require('./product-edition');
+const { DEFAULT_EDITION, productEdition, isAdvancedEdition, requestedEdition } = require('./product-edition');
+const { resolveDomainTag } = require('./review/review-toolkit');
 const { supportsYonbuilder } = require('./yonbuilder-specialties');
 const { specialties } = require('./business-routing');
 const flagship = require('./flagship-catalog');
@@ -26,7 +27,7 @@ function editionRoute(run, yonbuilderActions = Object.keys(flagship.defaultGroup
   return { edition, productToolActions: [], next: '使用 browser_run.web 操作网页，或用 script_find 匹配已有流程。' };
 }
 
-function catalogLookup(run, actions) {
+function catalogLookup(run, actions = Object.keys(flagship.defaultGroups)) {
   const intent = run.scriptContext?.intent || run.goal;
   if (run.criteria.length) return;
   const onlyLookup = /(?:只|仅).{0,12}(?:查|列|看|发现).{0,48}(?:入口|目录|操作|参数|接口定义|必填)/.test(intent);
@@ -34,30 +35,80 @@ function catalogLookup(run, actions) {
   if (!onlyLookup && !listRequest) return;
   const action = run.apiOnly ? 'ncc_openapi' : isAdvancedEdition(run.domain_tag) ? advanced.actionFor(intent) :
     supportsYonbuilder(run.domain_tag) && flagship.actionFor(intent, actions);
-  if (action) return { tool: 'product_tools', arguments: { runId: run.runId, action } };
+  if (action && (isAdvancedEdition(run.domain_tag) || actions.includes(action))) {
+    return { tool: 'product_tools', arguments: { runId: run.runId, action } };
+  }
 }
 
-function describeAction(catalog, run, action) {
-  const names = catalog.groups[action];
-  const entries = names.map(operation => {
+function describeOperations(catalog, names) {
+  return names.map(operation => {
     const { description, schema } = catalog.operations.get(operation);
     return { operation, description, inputSchema: zodToJsonSchema(schema) };
   });
+}
+
+function describeAction(catalog, run, action) {
+  const entries = describeOperations(catalog, catalog.groups[action]);
   const example = `product_tools(${JSON.stringify({ runId: run.runId, action })})`;
   const parameters = entries.map(({ operation, inputSchema }) =>
     `${operation}：${inputSchema.required?.length ? '必填 ' + inputSchema.required.join('、') : '无固定必填项'}`);
-  return { edition: run.domain_tag, example, guidance: catalog.guidance[action],
+  return { edition: run.domain_tag, example,
+    next: '只查入口且已找到所需操作时，直接答复，引用 example 中的 runId，无需 run_finish 或 run_get。inputSchema 是具体操作的参数。' +
+      (action === 'fields' ? '只问入口和必填项时引用 catalogAnswer，不推断枚举含义。' : ''),
+    guidance: catalog.guidance[action],
     ...(action === 'designer' ? { scope: '离线 operation 契约', pageActions: '未观察页面。此目录没有页面已注册的 ai.* 名称及参数；仅已打开且获授权的页面才能枚举。' } : {}),
-    catalogAnswer: [`只查目录的调用：${example}。此调用只传 runId 和 action，不传 operation 或 args。`, ...parameters].join('\n'),
-    next: '只查入口且已找到所需操作时，直接答复。示例引用目录调用；inputSchema 描述的是具体 operation 的参数。' +
-      (action === 'fields' ? '用户只问入口和必填项时引用 catalogAnswer 即可。不推断枚举的业务含义或参数值。' : ''),
+    catalogAnswer: [`只查目录：${example}。不传 operation 或 args。`, ...parameters].join('\n'),
     operations: entries };
 }
 
 function productCatalog(register, service, toolset) {
   const primary = flagship.create(register, service, toolset, readProductTools);
   let premium;
-  register('product_tools', '先用 run_begin。只查工具目录传 {runId,action}，找到所需参数即答，不执行或 run_finish。调用当前版本的操作传 {runId,operation,args}，操作参数全部放进 args，按 editionRoute 或上一轮回执继续。不知道分组只传 runId。', z.object({
+  function registry(edition) {
+    if (isAdvancedEdition(edition)) return premium ??= advanced.create(service);
+    if (supportsYonbuilder(edition)) return primary;
+  }
+
+  function resolve({ goal = '', action, operation, domain_tag, url }) {
+    const edition = url ? resolveDomainTag({ url, domain_tag, goal }) :
+      productEdition(domain_tag ?? requestedEdition(goal.replace(/^(?:只|仅)(?=查)/, '')) ?? DEFAULT_EDITION);
+    const catalog = registry(edition);
+    if (!catalog) throw invalid('请指定产品版本：旗舰版或高级版。');
+    const groups = isAdvancedEdition(edition) && advanced.apiOnly(goal) ? advanced.apiGroups : catalog.groups;
+    const actions = Object.keys(groups);
+    if (!action) {
+      action = actions.find(key => groups[key].includes(operation ?? goal));
+      if (action) operation ??= goal;
+      else if (!operation && goal) {
+        action = Object.hasOwn(groups, goal) ? goal :
+          isAdvancedEdition(edition) ? advanced.actionFor(goal) : flagship.actionFor(goal, actions);
+      }
+    }
+    if (!action && !operation) return { edition, groups };
+    if (!Object.hasOwn(groups, action) || (operation && !groups[action].includes(operation))) {
+      throw invalid('操作或分组不属于当前目录。可用分组：' + actions.join(', '));
+    }
+    return { edition, catalog, action, operation, names: operation ? [operation] : groups[action] };
+  }
+
+  const term = z.string().trim().min(1);
+  const domain_tag = term.optional().describe('默认旗舰版；高级版填高级版。');
+  if (toolset === 'query-direct') {
+    require('./catalog-signatures').registerSignatures(register, resolve, term, domain_tag);
+  } else {
+    register('product_query', '查用友工具目录、入口、操作名和参数。按 goal 查业务对象，或按 action 分组、operation 精确查契约。', z.object({
+      goal: term.optional(), action: term.optional(), operation: term.optional(),
+      domain_tag, url: z.string().url().optional()
+    }).strict(), args => {
+      const { edition, catalog, action, operation, names, groups } = resolve(args);
+      if (!action) return { edition, actions: Object.keys(groups) };
+      const selection = { domain_tag: edition, action, operation };
+      return { edition, action, example: `product_query(${JSON.stringify(selection)})`,
+        operations: describeOperations(catalog, names) };
+    });
+  }
+
+  if (toolset === 'all' || toolset === 'execution') register('product_tools', '已有 run 的操作目录与业务调用。分组传 {runId,action}，执行传 {runId,operation,args}，操作参数全部放进 args。', z.object({
     runId: z.string().min(1),
     action: z.string().min(1).optional().describe('本次 run 的分组，见 run_begin.editionRoute。已知 operation 可省略。'),
     specialist: z.enum(Object.keys(specialties)).optional(),
@@ -68,8 +119,7 @@ function productCatalog(register, service, toolset) {
     const run = service.run(runId);
     const edition = run.domain_tag;
     // Each run selects one registry. Concurrent clients never change a global "active" edition.
-    const catalog = isAdvancedEdition(edition) ? (premium ??= advanced.create(service)) :
-      supportsYonbuilder(edition) ? primary : undefined;
+    const catalog = registry(edition);
     const groups = run.apiOnly ? advanced.apiGroups : catalog?.groups ?? {};
     const availableActions = Object.keys(groups);
     const lookup = operation === undefined && args === undefined;
@@ -104,6 +154,7 @@ function productCatalog(register, service, toolset) {
   }
 
   return { read: readProductTools, add: primary.add, expose: primary.expose,
+    actions: Object.keys({ ...primary.groups, ...advanced.groups }),
     yonbuilderActions: () => Object.keys(primary.groups) };
 }
 

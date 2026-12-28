@@ -19,10 +19,15 @@ function resolveGrant(catalog, { apiId, application }) {
 async function request(url, init) {
   try {
     const response = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(30000) });
-    if (!response.ok) return { code: String(response.status) };
-    const { code, data } = JSON.parse(await response.text(), (_, value, context) =>
+    const body = await response.text();
+    if (!response.ok) {
+      let detail;
+      try { detail = JSON.parse(body); } catch { /* Never expose raw HTTP bodies. */ }
+      return { code: String(response.status), detail };
+    }
+    const detail = JSON.parse(body, (_, value, context) =>
       Number.isInteger(value) && !Number.isSafeInteger(value) ? context.source : value);
-    return { code: String(code), data };
+    return { code: String(detail.code), data: detail.data, detail };
   } catch {
     throw Error('Gateway transport or JSON response failed');
   }
@@ -38,6 +43,19 @@ async function authenticate(proof, privateKey) {
 }
 
 const safeCode = code => /^\d{3,12}$/.test(code) ? code : 'unexpected response';
+
+function gatewayDiagnostic({ code, detail }) {
+  const businessCode = String(detail?.code ?? code);
+  const result = { code: /^[\w.-]{1,32}$/.test(businessCode) ? businessCode : safeCode(code) };
+  if (detail?.code != null && businessCode !== code) result.httpStatus = safeCode(code);
+  const message = detail?.message || detail?.msg || detail?.errorMessage;
+  if (typeof message === 'string') {
+    const line = message.split(/[\r\n]/, 1)[0];
+    if (!/token|secret|password|passwd|authorization|bearer|cookie|signature|app[_-]?key|credential|密钥|密码|https?:|[{}<>@]/i.test(line))
+      result.message = line.replace(/[\w.-]{32,}|\d{7,}/g, '[redacted]').slice(0, 240);
+  }
+  return result;
+}
 
 function checkNumbers(value) {
   if (typeof value === 'number' && (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))))
@@ -86,7 +104,9 @@ async function query(service, context, args, grant, send = request) {
     const responseMs = Date.now() - start;
     if (reply.code === '401' && tokens.get(key) === session) tokens.delete(key);
     if (reply.code !== '200') {
-      const error = Error('Gateway operation failed: ' + safeCode(reply.code));
+      const diagnostic = gatewayDiagnostic(reply);
+      const error = Error('Gateway operation failed: ' + diagnostic.code);
+      error.gateway = diagnostic;
       if (['401', '403'].includes(reply.code)) error.rejected = true;
       throw error;
     }
