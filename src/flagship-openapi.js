@@ -26,9 +26,12 @@ function mergeCatalog(docs, applications) {
   return [...entries.values()];
 }
 
-function find(catalog, { keyword = '', granted, application, apiId, offset = 0, limit = 20 }) {
+function find(catalog, { keyword = '', granted, application, apiId, kind, method, published, offset = 0, limit = 20 }) {
   const requireGrant = granted ?? (application ? true : undefined);
   const items = catalog.items.filter(row => {
+    if (kind && row.contract?.kind !== kind) return false;
+    if (method && row.contract?.method !== method) return false;
+    if (published !== undefined && row.contract?.published !== published) return false;
     if (apiId && row.apiId !== apiId) return false;
     const grants = row.grants.filter(g => !application || g.application === application);
     if (requireGrant !== undefined && Boolean(grants.length) !== requireGrant) return false;
@@ -55,11 +58,11 @@ function register(operations, service) {
           encodeURIComponent(binding.tenantId) + '_' + encodeURIComponent(binding.userId) + '.json');
         if (action !== 'sync' && !fs.existsSync(file)) throw Error('Run flagship_api_sync for this tenant and identity first.');
         if (action === 'catalog') return find(JSON.parse(fs.readFileSync(file, 'utf8')), args);
-        if (action === 'query') {
+        if (action === 'query' || action === 'execute') {
           const catalog = JSON.parse(fs.readFileSync(file, 'utf8'));
           const grant = gateway.resolveGrant(catalog, args);
-          return gateway.query(service, { runId, binding, moduleUrl, profileId: run.profileId,
-            revision: catalog.summary.asOf }, args, grant);
+          return gateway.query(service, { write: action === 'execute', runId, binding, moduleUrl, profileId: run.profileId,
+            revision: catalog.summary.index?.at ?? catalog.summary.asOf }, args, grant);
         }
         const code = 'const api = await import(' + JSON.stringify(moduleUrl) +
           '); return api.perform(page, input);';
@@ -71,11 +74,18 @@ function register(operations, service) {
   }
   add('sync', 'Refresh the document tree and enabled application grants in a dedicated workbench.', {});
   add('catalog', 'Search synced documentation and actual grants by name, group, path or ID.',
-    { keyword: optional, application: optional, granted: z.boolean().optional(), apiId: optional, ...range });
+    { keyword: optional, application: optional, granted: z.boolean().optional(), apiId: optional,
+      kind: z.enum(['query', 'write', 'unclassified']).optional(), method: z.enum(['GET', 'POST']).optional(),
+      published: z.boolean().optional(), ...range });
   add('describe', 'Read the current API definition and nested parameters.', { apiId: text });
-  add('query', 'Read a published list/query API directly through the application gateway. Server paging goes in data. Use rowsAt relative to data.',
-    { apiId: text, application: optional, data: z.record(z.unknown()), rowsAt: optional,
-      select: z.array(text).min(1).max(50).optional(), groupBy: optional, ...range });
+  add('index', 'Load live method, body type and operation metadata for every granted API.', {});
+  const params = { apiId: text, application: optional, data: z.union([z.record(z.unknown()), z.array(z.unknown())]),
+    pathParams: z.record(text).optional(), queryParams: z.record(z.unknown()).optional(),
+    files: z.array(z.object({ field: text, name: text, type: text, base64: text }).strict()).optional() };
+  add('query', 'Read a published query directly through the application gateway. Server paging goes in data.',
+    { ...params, rowsAt: optional, select: z.array(text).min(1).max(50).optional(), groupBy: optional, ...range });
+  add('execute', 'Execute one authorized operation. Unique requestId per intent. Reconcile unknown results before retrying. Verify independently.',
+    { ...params, requestId: text, resolutions: z.array(z.object({ executionId: text, observationId: text, note: text }).strict()).optional() });
 }
 
 module.exports = { register, mergeCatalog, find };

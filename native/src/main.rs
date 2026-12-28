@@ -1,9 +1,11 @@
 //! One stdio lifetime, one Windows pipe. No requests are parsed or replayed.
+use std::os::windows::io::AsRawHandle;
 use std::{env, io, process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use tokio::process::Command;
 use tokio::time::{sleep, timeout};
+use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE};
 
 async fn connect() -> io::Result<NamedPipeClient> {
     let mut args = env::args_os().skip(1);
@@ -13,13 +15,34 @@ async fn connect() -> io::Result<NamedPipeClient> {
             "expected node.exe and src/stdio-setup.js",
         )
     })?;
+    // A setup process can start a detached host. Do not let it keep the
+    // original MCP pipes alive after this client disconnects.
+    for handle in [
+        io::stdin().as_raw_handle(),
+        io::stdout().as_raw_handle(),
+        io::stderr().as_raw_handle(),
+    ] {
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            continue;
+        }
+        // SAFETY: the standard handles stay open for the process lifetime.
+        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
     let mut setup = Command::new(node)
         .args(args)
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()?;
+    // Forward diagnostics without passing the client stderr pipe to the host.
+    let mut diagnostics = setup.stderr.take().unwrap();
+    tokio::spawn(async move {
+        let _ = tokio::io::copy(&mut diagnostics, &mut tokio::io::stderr()).await;
+    });
     let mut input = setup.stdin.take().unwrap();
     let mut output = BufReader::new(setup.stdout.take().unwrap());
     let mut name = String::new();

@@ -37,10 +37,10 @@ test('only busy predecessors are rechecked after the last client disconnects', a
   assert.equal(retries.length, 0);
 });
 
-const binary = join(__dirname, '../native/target/release/browser-ai-stdio.exe');
-for (const native of [false, true]) test(
-  (native ? 'native' : 'Node') + ' stdio clients share the host but not protocol state', {
-    skip: process.platform !== 'win32' || (native && !existsSync(binary)), timeout: 30000
+const binary = process.env.BROWSER_AI_TEST_STDIO || join(__dirname, '../native/target/release/browser-ai-stdio.exe');
+for (const mode of ['Node', 'native', 'mixed']) test(
+  mode + ' stdio clients share the host but not protocol state', {
+    skip: process.platform !== 'win32' || (mode !== 'Node' && !process.env.BROWSER_AI_TEST_STDIO && !existsSync(binary)), timeout: 30000
   }, async t => {
   const directory = mkdtempSync(join(tmpdir(), 'browser-resident-'));
   const env = { ...process.env, BROWSER_AI_DATA_DIR: directory, BROWSER_AI_PROCEDURES_DIR: '' };
@@ -54,6 +54,8 @@ for (const native of [false, true]) test(
   async function client(args = ['execution', '--yoncode'], config = {}) {
     const c = new Client({ name: 'test', version: '1' });
     clients.push(c);
+    // In mixed mode a Node reviewer starts the host before native clients join.
+    const native = mode === 'native' || (mode === 'mixed' && args[0] !== 'review');
     const prefix = native ? [process.execPath, require.resolve('../src/stdio-setup')] : [require.resolve('../src/mcp')];
     await c.connect(new StdioClientTransport({ command: native ? binary : process.execPath,
       args: [...prefix, '--tools', ...args], env: { ...env, ...config } }));
@@ -212,4 +214,55 @@ test('disconnect retains pending round, parks only its own space and never repla
   assert.ok(b.run(runId).cleanup.disconnectedAt);
   assert.equal(b.run(other.runId).cleanup.state, 'not_requested');
   b.close();
+});
+
+test('registered native stdio handoff rejects a failed readback and verifies a later matching receipt', {
+  skip: process.platform !== 'win32' || (!process.env.BROWSER_AI_TEST_STDIO && !existsSync(binary)),
+  timeout: 30000
+}, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'browser-acceptance-native-'));
+  const env = { ...process.env, BROWSER_AI_DATA_DIR: directory, BROWSER_AI_PROCEDURES_DIR: '' };
+  const client = new Client({ name: 'acceptance-fixture', version: '1' });
+  const control = action => JSON.parse(execFileSync(process.execPath,
+    [require.resolve('../src/yoncode-resident'), action], { env, timeout: 5000, windowsHide: true }));
+  let connected = false;
+  t.after(async () => {
+    if (connected) {
+      await client.close();
+      if (control('--stop-idle').draining) rmSync(directory, { recursive: true, force: true, maxRetries: 4 });
+    } else rmSync(directory, { recursive: true, force: true });
+  });
+
+  // Seed only the independent, local test DB. No Ego page is opened or accessed.
+  const fixture = createService({ dataDir: directory, waitMs: 1000, egoAdapter: {
+    async run(execution) { return { state: 'succeeded', executionStopped: true, result: execution.args }; }
+  } });
+  const record = { id: 'toy-1', saved: true };
+  const { runId } = fixture.begin({ requestId: 'native-fixture', url: 'https://example.test', goal: 'Verify record',
+    criteria: [{ id: 'verified-save', path: 'record', equals: record }] });
+  try {
+    await fixture.browserRun({ runId, requestId: 'toy-write', purpose: 'execute', code: 'return input;', args: { banner: 'saved' } });
+    const denied = await fixture.browserRun({ runId, requestId: 'toy-denied', purpose: 'observe',
+      code: 'return input;', args: { ok: false, error: 'readback_failed', record } });
+    assert.equal(denied.observationId, undefined);
+    // Legacy persisted records still cannot certify the readback.
+    fixture.store.put('observation', 'legacy-failure', { observationId: 'legacy-failure', runId,
+      sequence: denied.sequence, executionId: denied.executionId, observedAt: 10, value: denied.result });
+    const recovered = await fixture.browserRun({ runId, requestId: 'toy-recovered', purpose: 'observe',
+      code: 'return input;', args: { ok: true, record } });
+    assert.ok(recovered.observationId);
+    await client.connect(new StdioClientTransport({ command: binary,
+      args: [process.execPath, require.resolve('../src/stdio-setup'), '--tools', 'execution', '--yoncode'], env }));
+    connected = true;
+    const finish = (requestId, observationId) => client.callTool({ name: 'run_finish', arguments: {
+      runId, requestId, outcome: 'succeeded', verification: [{ criterionId: 'verified-save', observationId }]
+    } });
+    const rejected = await finish('native-bad', 'legacy-failure');
+    assert.equal(rejected.isError, true);
+    assert.equal(rejected.structuredContent.data.code, 'VERIFICATION_REQUIRED');
+    const accepted = await finish('native-good', recovered.observationId);
+    assert.notEqual(accepted.isError, true, JSON.stringify(accepted));
+    assert.equal(accepted.structuredContent.data.outcome, 'succeeded');
+    assert.equal(accepted.structuredContent.data.state, 'completed');
+  } finally { fixture.close(); }
 });

@@ -27,7 +27,7 @@ function fixture(t) {
     dataDir, scheduled, closedSpaces, advance: ms => { now += ms; }, now: () => now,
     open(yoncodeCleanup = true) {
       const service = createService({
-        dataDir, yoncodeCleanup, clock: () => now, waitMs: 100, lowMemory: () => false,
+        dataDir, yoncodeCleanup, clock: () => now, waitMs: 100, lowMemory: () => false, reclaimPressure: () => false,
         startCleanupWorker: (_, runId) => { scheduled.push(runId); return process.pid; },
         egoAdapter: {
           run: async ({pageAllowance}) => ({ state: 'succeeded', spaceId: 41, result: { ready: true }, executionStopped: true,
@@ -72,6 +72,43 @@ test('pressure shortens only a safe, explicit hand-back and releases session-onl
     assert.equal(f.closedSpaces.length, released ? 1 : 0);
     assert.ok(service.executions(args.runId)[0].observationId);
   }
+});
+
+test('the host rechecks memory during grace without taking over retained or continued spaces', async t => {
+  const f = fixture(t), client = f.open(), host = f.open(false);
+  const args = await start(client);
+  await client.finish({ ...args, keepPages: [] });
+  host.reclaimPressure = () => true;
+  f.advance(4999);
+  await host.flushDeferredCleanup(args.runId);
+  assert.deepEqual(f.closedSpaces, []);
+  f.advance(1);
+  const run = host.run(args.runId);
+  assert.equal(host.canShortenGrace({ ...run, reservedPages: 1 }), false);
+  assert.equal(host.canShortenGrace({ ...run, spaceOwnerId: 'another' }), false);
+  assert.equal(host.canShortenGrace({ ...run, cleanup: { ...run.cleanup, keep: ['p1'] } }), false);
+  await require('../src/yoncode-space-cleanup').cleanupAfterHost(host, args.runId);
+  assert.deepEqual(f.closedSpaces, [41]);
+  assert.equal(host.run(args.runId).cleanup.checkIdlePages, true);
+});
+
+test('a protected first hand-back does not block a safe second one', async t => {
+  const f = fixture(t), client = f.open();
+  const open = requestId => client.begin({requestId, goal:'lookup', url:'https://example.test/'}).runId;
+  const read = runId => client.browserRun({runId, requestId:'read', purpose:'observe', code:'return 1'});
+  const first = open('first'), second = open('second');
+  for (const runId of [first, second]) {
+    await read(runId);
+    await client.finish({runId, requestId:'end', outcome:'cancelled', keepPages:[]});
+    f.advance(1);
+  }
+  client.ego.finish = async c => ({state:c.runId === first ? 'failed' : 'succeeded',
+    executionStopped:true, finishDispatched:c.runId !== first});
+  const third = open('third');
+  await read(third);
+  assert.equal(client.run(first).cleanup.state, 'failed');
+  assert.equal(client.run(second).cleanup.state, 'succeeded');
+  assert.equal(client.run(third).sequence, 1);
 });
 
 test('pressure never retires a mixed, edited or unreadable space', async () => {

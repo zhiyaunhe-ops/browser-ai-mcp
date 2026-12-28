@@ -85,3 +85,67 @@ test('runtime Page guard validates dynamic fill options before the native action
   assert.equal(trace.events[0].errorCode, 'EGO_API_CONTRACT');
   assert.deepEqual(trace.counts.action, { attempted: 1, succeeded: 0, failed: 1 });
 });
+
+test('background SDK and CDP captures stay on their own target and never activate or resize it', async t => {
+  const { PNG } = require('pngjs');
+  const fs = require('node:fs/promises');
+  const path = require('node:path');
+  const dir = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'browser-ai-frame-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const memo = await loadMemo();
+  const sent = [];
+  const task = {
+    async cdp(method, params) {
+      sent.push(method);
+      if (method === 'Target.attachToTarget') {
+        assert.deepEqual(params, { targetId: 'tab-1', flatten: true });
+        return { sessionId: 'own' };
+      }
+      assert.equal(method, 'Target.detachFromTarget');
+      assert.equal(params.sessionId, 'own');
+    },
+  };
+  const previous = globalThis.cdp;
+  t.after(() => { globalThis.cdp = previous; });
+  const calls = [];
+  globalThis.cdp = async (method, params, sessionId) => {
+    assert.equal(sessionId, 'own');
+    assert.equal(method, 'Page.captureScreenshot');
+    calls.push(params);
+    if (params.format === 'jpeg') return { data: 'raw' };
+    assert.deepEqual(Object.keys(params).sort(), ['captureBeyondViewport', 'format']);
+    const width = 12, height = params.captureBeyondViewport ? 20 : 8;
+    const data = Buffer.alloc(width * height * 4, 255);
+    return { data: PNG.sync.write({ width, height, data }).toString('base64') };
+  };
+  for (const enabled of [true, false]) {
+    const page = {
+      async info() {
+        this.targetId = 'tab-1';
+        return { w: 6, h: 4, sx: 0, sy: 2, pw: 6, ph: 10 };
+      },
+      async cdp() { assert.fail('activating Page.cdp'); },
+      async screenshot() { assert.fail('activating SDK screenshot'); },
+      async snapshot() { return 'dom'; },
+    };
+    await memo.install(page, { task, memo: enabled, catalog: false });
+    for (const [options, w, h] of [[{}, 6, 4], [{ fullPage: true }, 6, 10],
+      [{ clip: { x: 1, y: 2, width: 3, height: 2 } }, 3, 2],
+      [{ clip: { x: 1, y: 2, width: 3, height: 2, scale: 1 } }, 6, 4]]) {
+      const file = path.join(dir, 'test.png');
+      assert.equal(await page.screenshot({ ...options, path: file }), file);
+      const out = PNG.sync.read(await fs.readFile(file));
+      assert.deepEqual([out.width, out.height], [w, h]);
+      assert.equal(out.data[0], 255);
+    }
+    assert.deepEqual(await page.cdp('Page.captureScreenshot', { format: 'jpeg' }), { data: 'raw' });
+    assert.equal(await page.snapshot(), 'dom');
+  }
+  assert.equal(calls.length, 10);
+  assert.deepEqual(sent, calls.flatMap(() => ['Target.attachToTarget', 'Target.detachFromTarget']));
+  globalThis.cdp = async () => { throw new Error('frame failed'); };
+  const { withPageSession } = await import('../scripts/ego-background-shot.mjs');
+  await assert.rejects(withPageSession(task, { targetId: 'tab-1', info: async () => ({}) },
+    send => send('Page.captureScreenshot', {})), /frame failed/);
+  assert.equal(sent.at(-1), 'Target.detachFromTarget');
+});

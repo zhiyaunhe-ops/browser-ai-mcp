@@ -1,6 +1,6 @@
 ---
 name: browser-ai
-description: 用友旗舰版、高级版（NC Cloud）业务 MCP：查 OpenAPI 定义、查询和修改单据、筛选网页、核对配置。新任务先用 browser-ai 的 run_begin。
+description: 用友旗舰版、高级版（NC Cloud）业务 MCP：用 product_query 查操作目录；用 run_begin 开始实际查单、修改和验收。
 ---
 
 # Browser AI
@@ -13,12 +13,18 @@ description: 用友旗舰版、高级版（NC Cloud）业务 MCP：查 OpenAPI �
 
 ## 查本版工具和业务流程
 
+只查工具入口用 `product_query({goal:"通用申请单"})`。已知分组可传 `action:"workbench"`，已知操作可传 `operation:"asp_workbench_query_general_applications"`。从 `operations` 读取参数、从 `example` 取只读示例。这项查询没有运行编号，不执行操作或验证页面现状。查设计资料可直接用纯查询入口的 `yonbuilder_design_knowledge`。
+
+在 `query-direct` 配置中，目录工具是按业务命名的 `lookup_*` 和 `search`。例如 `lookup_workbench({})` 或 `search({query:"通用申请单"})`，操作的参数分为 `required` 与 `optional`。
+
+新任务的 `run_begin` 已包含流程和经验，不必先调 `memory_search`。单独查经验时，已绑定站点可只传 `goal`；用户提供了网址就传原 `url`。
+
 1. **先看 `editionRoute`。** 用本次 `runId` 调 `product_tools`。只看分组传 `{runId,action}`；已知操作传 `{runId,operation,args}`，参数全放进 `args`。查数和网页筛选省略 `criteria`。有 `start` 或 `nextCall` 时按回执替换占位值；筛选后另读当前条件、总条数和行样本，用回读 `executionId` 标明证据。 正式验收才传 `criteria`，例如 `[{"id":"rows","path":"total","equals":3}]`。回读符合要求且返回了 `finishExample` 时，可用其中的观察引用交接。
 2. **旗舰版 / 超级版：** 批量配置优先用 [配置快车道](../../config-sync.md)（`product_tools(action:"config_sync")`），其余按动作选 `fields`、`metadata`、`designer`、`page`、`rule` 或 `cli`。
 3. **高级版：** 查询和已获授权的修改按本次 OpenAPI 目录办理。只查接口用业务对象名定位动作，再按 `apiId` 查定义；只看主键和必填项传 `requiredOnly:true`，定义已齐就答复。网页筛选走工作台，按当前页 `filterExample` 传 `nodeKey` 与 `fields`，不能用业务接口代替页面回读。详见[高级版操作](../../ncc-fastpath.md)。
 4. **用业务域、对象和动作匹配流程。** 把三者写进 `goal`，例如「供应商管理：查看供应商-集团的导入入口」或「费用管理：核对报销单表头金额」。任务中途换域或换动作，在同一 run 用 `script_find`，将本步业务意图填入 `intent`。只查目录时传 `criteria: []`；实际执行业务时登记独立验收条件。
 
-只问入口时引用目录的操作名、必填参数和示例，不调用具体操作。只查已有验收时，用已有 runId 调用 `run_get(view:"status")` 取回观察与最终引用；不传 view 仍返回完整历史。查询设计资料可用 designer 组的 `yonbuilder_design_knowledge`，引用命中项的版本和文档 ID。离线目录不能证明当前页面已注册哪些动作。
+只查已有验收时，用已有 runId 调用 `run_get(view:"status")` 取回观察与最终引用；不传 view 仍返回完整历史。查询设计资料可用 designer 组的 `yonbuilder_design_knowledge`，引用命中项的版本和文档 ID。
 
 ## 页面操作与验收
 
@@ -30,7 +36,7 @@ description: 用友旗舰版、高级版（NC Cloud）业务 MCP：查 OpenAPI �
 2. 查看返回的流程与适用条件。匹配的流程可把 `invoke.script` 直接传给 `browser_run`。自定义脚本按当前 ego-browser 的 Page 与 TaskSpace API 编写。
 3. 在同一 run 中按顺序执行，用 `run_get` 查看该轮的 `executionId`。定位用友控件时，按页面、表格行和字段缩小范围。核对业务请求时，用 `evidence_query` 读取该轮的 API 记录。
 4. 保存后，在单独的 `observe` 轮次重新打开目标记录并读取实际值。写入结果未明时先查原执行和记录现状，再决定下一步。
-5. 用 `run_finish` 提交各验收条件的观察引用。匹配填 `succeeded`，确认不符填 `failed`，部分完成或仍待核验时填 `unknown`。用 `partialHandoff.reason` 区分业务未完成（`business_incomplete`）、操作已完成但缺目标回读（`missing_readback`）、现有回读与预设断言不相容（`criteria_mismatch`）。若业务仍有待办，优先选业务未完成。在 `remaining` 写明具体缺口，已回读的步骤列入 `observedSteps`，每项附本 run 的 `observationId`。
+5. 用 `run_finish` 提交各验收条件的观察引用。执行成功不等于业务成功；顶层 `result.ok:false` 是失败回执，不可充当验收观察。读回必须核对目标对象和所需字段；业务值为 false 时放在实际字段中。读回失败、被拒、缺失或错对象时，最终答复也不能称已保存/完成，可换可用路径重新核实，不重放不明写入。匹配填 `succeeded`，确认不符填 `failed`，部分完成或仍待核验时填 `unknown`。用 `partialHandoff.reason` 区分业务未完成（`business_incomplete`）、操作已完成但缺目标回读（`missing_readback`）、现有回读与预设断言不相容（`criteria_mismatch`）。若业务仍有待办，优先选业务未完成。在 `remaining` 写明具体缺口，已回读的步骤列入 `observedSteps`，每项附本 run 的 `observationId`。
 
 YonCode 启用跨会话续接时，新对话可在上次会话结束后 30 秒内接用原页面。先确认应用和租户，再在 `run_begin` 的 `continueFromRunId` 填写上次交接的 runId，核对当前页面后继续。
 

@@ -144,3 +144,29 @@ test('the ego round config carries the approved page and prepares it before memo
   assert.match(source, /"preparePage":\{"url":"https:\/\/app\.test\/approved","origin":"https:\/\/app\.test"\}/);
   assert.ok(source.indexOf('preparePage(page, config.preparePage.url)') < source.indexOf('await memoModule.install'));
 });
+
+test('only collapsed minimized targets use temporary desktop metrics', { skip: process.platform !== 'win32' }, async () => {
+  const { withDesktopViewport } = await loadPrepare();
+  const bounds = { windowState: 'minimized', width: 1240, height: 800 };
+  let width = 180, height = 97;
+  const changes = [];
+  const page = { targetId: 'isolated', async cdp(method, args) {
+    if (method === 'Browser.getWindowForTarget') {
+      assert.equal(args.targetId, 'isolated');
+      return { bounds };
+    }
+    if (method === 'Page.getLayoutMetrics') return { cssLayoutViewport: { clientWidth: width, clientHeight: height } };
+    changes.push(method);
+    if (args) ({ width, height } = args);
+  } };
+  await assert.rejects(withDesktopViewport(page, async () => {
+    assert.deepEqual([width, height], [1240, 800]);
+    throw new Error('script failed');
+  }, assert.fail), /script failed/);
+  await withDesktopViewport(page, async () => 1, assert.fail);
+  bounds.windowState = 'normal';
+  width = 180;
+  height = 97;
+  await withDesktopViewport(page, async () => 2, assert.fail);
+  assert.deepEqual(changes, ['Emulation.setDeviceMetricsOverride', 'Emulation.clearDeviceMetricsOverride']);
+});

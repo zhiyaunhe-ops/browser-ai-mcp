@@ -105,6 +105,9 @@ function literal(node) {
   return UNKNOWN;
 }
 
+const WINDOW_ACTION = /^(?:(?:window|globalThis|self|top|parent|document\.defaultView)\.)?(?:moveTo|moveBy|resizeTo|resizeBy|focus)$/;
+const FOREGROUND_CDP = new Set(['Page.bringToFront', 'Target.activateTarget', 'Browser.setWindowBounds']);
+
 function inspectProgram(code) {
   const issues = [];
   const warnings = [];
@@ -250,6 +253,13 @@ function inspectProgram(code) {
     if (!browser && node.type === 'MemberExpression' && chain(node.object) === 'page'
       && UNSUPPORTED.has(propertyName(node))) {
       add(issues, node, `page.${propertyName(node)} is not an Ego Page API; use the installed Ego guide.`, 'EGO_UNSUPPORTED_API');
+    }
+    if (node.type === 'CallExpression') {
+      const method = chain(node.callee);
+      if ((browser && WINDOW_ACTION.test(method)) || method === 'page.bringToFront'
+        || (method === 'page.cdp' && FOREGROUND_CDP.has(literal(node.arguments[0])))) {
+        add(issues, node, 'Leave the desktop window in place and in the background. Use DOM inspection instead.', 'EGO_WINDOW_ACTION');
+      }
     }
     if (!browser && node.type === 'CallExpression') {
       const method = chain(node.callee);

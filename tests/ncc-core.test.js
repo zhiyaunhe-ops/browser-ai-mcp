@@ -706,7 +706,7 @@ test('MCP isolates editions, requires confirmed edition, enforces read allowlist
     criteria: [{ id: 'ap-total', path: 'total', equals: 120 }]
   });
   assert.equal(advRun.domain_tag, '高级版');
-  assert.deepEqual(advRun.editionRoute.productToolActions, ['ncc_config', 'ncc_core', 'ncc_opening', 'ncc_master', 'ncc_openapi']);
+  assert.deepEqual(advRun.editionRoute.productToolActions, ['ncc_config', 'ncc_core', 'ncc_opening', 'ncc_master', 'ncc_openapi', 'api_release']);
   assert.deepEqual(advRun.editionRoute.operations.ncc_openapi, ['ncc_api_catalog', 'ncc_api_describe',
     'ncc_api_query', 'ncc_api_execute', 'ncc_api_find', 'ncc_api_bills', 'ncc_api_partners']);
   assert.deepEqual(advRun.editionRoute.operations.ncc_master, ['ncc_master_query']);

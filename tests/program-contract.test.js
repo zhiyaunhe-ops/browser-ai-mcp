@@ -172,3 +172,24 @@ test('embedded static imports and exports are rejected while dynamic imports rem
   assert.ok(issueCodes('export const value = 1;').includes('EGO_PROGRAM_SYNTAX'));
   assert.deepEqual(issueCodes('await import("./module.js");'), []);
 });
+
+test('background scripts leave desktop windows alone but may focus form controls', () => {
+  for (const code of [
+    'await page.evaluate(() => { window.moveTo(60,40); window.resizeTo(1440,852); })',
+    'await page.evaluate(() => window.focus())',
+    'await page.cdp("Page.bringToFront")',
+    'await page.cdp("Browser.setWindowBounds", {})'
+  ]) assert.throws(() => assertProgram(code), e => !e.executionStarted && e.issues[0].code === 'EGO_WINDOW_ACTION');
+  assertProgram('await page.evaluate(() => document.querySelector("input").focus())');
+});
+
+test('old frame stalls do not disable background capture', () => {
+  const error = { code: 'EGO_PAGE_UNRESPONSIVE', message: 'Page.captureScreenshot timed out' };
+  const previous = [0, 100000].map(finishedAt => ({ finishedAt, pageLabel: 'p1', error }));
+  const options = { previous, pageLabel: 'p1', now: 120000 };
+  const shot = 'await page.screenshot()';
+  assertProgram(shot, options);
+  assertProgram('await page.snapshot()', options);
+  assertProgram(shot, { ...options, pageLabel: 'p2' });
+  assertProgram(shot, { ...options, now: 180000 });
+});

@@ -66,6 +66,7 @@ class EgoAdapter {
       name: options.name || `browser-ai:${options.runId}`,
       pageLabel: options.pageLabel || 'p1', args: options.args ?? null, pageMemoRead: options.pageMemoRead,
       pageAllowance: options.pageAllowance,
+      resources: options.resources && { ...options.resources, deadline: Date.now() + (options.timeoutMs || 30000) },
       protectPages: options.protectPages,
       checkIdlePages: options.checkIdlePages === true,
       preparePage: options.preparePage ?? null,
@@ -84,7 +85,8 @@ class EgoAdapter {
     const controlsPath = path.join(__dirname, '..', 'scripts', 'ego-controls.mjs');
     const memoRevision = createHash('sha256');
     for (const file of [controlsPath, path.join(__dirname, '..', 'scripts', 'yonbip-ego-kit.mjs'),
-      memoPath, networkPath, cookieGuardPath, preparePath, path.join(__dirname, 'memo.js'),
+      memoPath, networkPath, cookieGuardPath, preparePath, path.join(__dirname, '..', 'scripts', 'ego-background-shot.mjs'),
+      path.join(__dirname, '..', 'scripts', 'ego-resources.mjs'), path.join(__dirname, 'memo.js'),
       path.join(__dirname, '..', 'scripts', 'ys-locate.mjs'),
       path.join(__dirname, '..', 'scripts', 'ys-page.mjs'),
       path.join(__dirname, '..', 'scripts', 'ys-transfer.mjs'), path.join(__dirname, 'program-contract.js')]) {
@@ -103,7 +105,7 @@ networkCapture = createNetworkCapture(config.executionId);
 memoModule = await import(${JSON.stringify(memoUrl)});
 memoPage = page;
 await memoModule.install(page, { task, pageLabel: config.pageLabel, network: networkCapture, memo: ${memoEnabled},
-  pageAllowance: config.pageAllowance, canRotate: async () => !config.protectPages &&
+  pageAllowance: config.pageAllowance, resources: config.resources, canRotate: async () => !config.protectPages &&
     (await listTaskSpaces()).some(s => s.id === task.spaceId && s.name === config.name &&
       s.ownership === 'agent' && s.pinned !== true) });
 if (${memoEnabled}) console.log(memoModule.banner());`;
@@ -180,9 +182,10 @@ ${prelude}
     // Bind helpers to this execution instead of the daemon's mutable global.
     const ys = ${memoEnabled} ? page.ys : undefined;
     scriptStart = performance.now();
-    result = await (async () => {
+    const { withDesktopViewport } = await import(${JSON.stringify(prepareUrl)});
+    result = await withDesktopViewport(page, async () => {
 ${options.mode === 'run' ? options.code : ''}
-    })();
+    }, detail => { pagePreparation = detail; }, task);
     scriptEnd = performance.now();
   }
   envelope = { executionId: config.executionId, runId: config.runId,

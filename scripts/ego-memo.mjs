@@ -50,17 +50,25 @@ async function measured(c, label, method, stage, invoke) {
     throw error;
   } finally { if (event) event.durationMs = Date.now() - start; }
 }
+const shotUrl = new URL('./ego-background-shot.mjs', import.meta.url);
+shotUrl.search = new URL(import.meta.url).search;
+async function screenshot(page, options) {
+  const { backgroundShot } = await import(shotUrl.href);
+  return backgroundShot(registry.pages.get(page).c.task, page, options);
+}
+
 function instrument(page, c, label, selected = true) {
   if (!page) return page;
   registry.pages.set(page, { c, label: label || page.label || 'unknown' });
   const binding = () => registry.pages.get(page);
-  const track = () => {
+  const track = (used = true) => {
     const { c, label } = binding();
     const read = page.events?.[ORIGINAL] || page.events;
+    if (used) c.touched.add(label);
     if (c.network) c.network.track(page, label, () => read.call(page));
   };
   if (c.network) {
-    if (selected) track();
+    if (selected) track(false);
     wrap(page, 'events', async function (original, args) {
       track();
       const events = await original.apply(this, args);
@@ -73,15 +81,28 @@ function instrument(page, c, label, selected = true) {
     click: 'action', dblclick: 'action', hover: 'action', dragAndDrop: 'action', fill: 'action',
     selectOption: 'action', focus: 'action', press: 'action', setInputFiles: 'action', goto: 'action', reload: 'action' };
   for (const key of ['url', 'title', 'cdp', 'fetch', 'waitForSelector', 'waitForLoadState']) {
-    if (c.network) wrap(page, key, function (original, args) { track(); return original.apply(this, args); });
+    if (key === 'cdp') {
+      wrap(page, key, async function (original, args) {
+        track();
+        if (args[0] === 'Page.captureScreenshot' && binding().c.task) {
+          const { withPageSession } = await import(shotUrl.href);
+          return withPageSession(binding().c.task, page, send => send(args[0], args[1] ?? {}));
+        }
+        return original.apply(this, args);
+      });
+    } else if (c.network) wrap(page, key, function (original, args) { track(); return original.apply(this, args); });
   }
   for (const [key, stage] of Object.entries(stages)) wrap(page, key, async function (original, args) {
     const { c, label } = binding();
     track();
-    if (c.memo === false) return original.apply(this, args);
+    if (c.memo === false) {
+      if (key === 'screenshot' && c.task) return screenshot(page, args[0]);
+      return original.apply(this, args);
+    }
     c.lastPage = page;
     return measured(c, label, `page.${key}`, stage, async () => {
       assertCall(`page.${key}`, args);
+      if (key === 'screenshot' && c.task) return screenshot(page, args[0]);
       if (key === 'evaluate') c.stats.evaluated++;
       if (key === 'click') {
         c.stats.semantic++;
@@ -188,6 +209,16 @@ export async function pageUsage(task, allowance, settle = false) {
     const next = managedTabs(tabs).at(-1);
     if (next) usage.defaultPage = next.label;
   }
+  if (settle && c?.resources && !usage.overLimit && !usage.closed) {
+    const resources = new URL('./ego-resources.mjs', import.meta.url);
+    resources.search = new URL(import.meta.url).search;
+    try {
+      const { managePages } = await import(resources.href);
+      usage.pages = await managePages(task, tabs, c, idlePage);
+    } catch {
+      usage.resourcesUnavailable = true;
+    }
+  }
   return usage;
 }
 
@@ -237,7 +268,11 @@ async function describeAt(page, x, y) {
 export async function install(page, opts = {}) {
   if (!page) return { skipped: 'no page' };
   const c = collector(); latest = c;
+  c.task = opts.task;
   c.network = opts.network;
+  c.selected = opts.pageLabel;
+  c.touched = new Set();
+  c.resources = opts.resources;
   c.memo = opts.memo;
   c.pageAllowance = opts.pageAllowance;
   c.canRotate = opts.canRotate;

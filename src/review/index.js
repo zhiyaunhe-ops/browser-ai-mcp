@@ -8,6 +8,7 @@ const { callReviewToolkit, resolveDomainTag } = require('./review-toolkit');
 const { sessionContext, sessionSearch } = require('./session-context');
 const { registerImprovementTools, recordVerification, link, proposal, plan } = require('./improvements');
 const { edition } = require('../service');
+const { valueAt, fresh, matchesValue, readbackUsable } = require('../acceptance-progress');
 const text = z.string().min(1);
 const editionField = { domain_tag: text.optional() };
 const ids = z.array(text).max(100);
@@ -98,20 +99,30 @@ function submit(service, input) {
     }
     const businessReferences = new Set(references);
     for (const id of route?.evidenceIds ?? []) references.add(id);
-    const readbacks = new Set();
+    const readbacks = new Map();
     for (const id of references) {
       const observation = service.store.get('observation', id);
       const record = observation?.runId === runId ? null : service.store.evidenceById(id, runId);
       if (observation?.runId !== runId && !record) {
         throw error('EVAL_EVIDENCE', 'Evidence references must be observationId or recordId values from this run.');
       }
-      const sequence = observation?.runId === runId ? observation.sequence :
-        record.kind === 'observation' ? record.payload.sequence : null;
-      if (businessReferences.has(id) && sequence > (run.lastWriteSequence || 0)) readbacks.add(id);
+      const readback = observation?.runId === runId ? observation :
+        record.kind === 'observation' ? record.payload : null;
+      if (businessReferences.has(id) && readback && readbackUsable(readback.value)) readbacks.set(id, readback);
     }
-    if ((assessment.verdict === 'pass' && !readbacks.size) ||
-        results.some(row => row.verdict === 'met' && !row.evidenceIds.some(id => readbacks.has(id)))) {
-      throw error('EVAL_EVIDENCE', 'Cite a post-action observation for a passing review and for each met criterion.');
+    const matchesCriterion = (row, id) => {
+      const readback = readbacks.get(id);
+      const criterion = run.criteria.find(c => c.id === row.criterionId);
+      if (!readback || !criterion) return false;
+      const step = run.steps?.find(item => item.ids.includes(criterion.id));
+      if (!fresh(readback.sequence, step, run.lastWriteSequence)) return false;
+      const { found, value } = valueAt(readback.value, criterion.path);
+      return found && matchesValue(criterion, value);
+    };
+    const anyPostAction = [...readbacks.values()].some(readback => readback.sequence > (run.lastWriteSequence || 0));
+    if ((assessment.verdict === 'pass' && !anyPostAction) ||
+        results.some(row => row.verdict === 'met' && !row.evidenceIds.some(id => matchesCriterion(row, id)))) {
+      throw error('EVAL_EVIDENCE', 'Cite a successful post-action observation matching each met criterion; failed, missing, or mismatched readbacks cannot certify success.');
     }
     const { assessment: evaluated } = callReviewToolkit('evaluate', {
       criteria: run.criteria, assessment: { ...assessment, ...edition(run.domain_tag) }

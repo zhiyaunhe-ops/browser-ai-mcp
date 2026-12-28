@@ -118,7 +118,15 @@ export function createNetworkCapture(executionId, startedAt = Date.now()) {
     for (const { method, params } of events) {
       if (!method?.startsWith('Network.')) continue;
       state.sawNetwork = true;
+      // Maintenance is stricter than page rotation: include navigation,
+      // requests predating this round, and requests omitted from telemetry.
       if (!params?.requestId) continue;
+      if (method === 'Network.requestWillBeSent') {
+        if ((state.inflight?.size || 0) >= REQUEST_LIMIT) state.busy = true;
+        else (state.inflight ||= new Set()).add(params.requestId);
+      }
+      if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed')
+        state.inflight?.delete(params.requestId);
       const id = params.requestId;
       const request = state.active.get(id);
       if (method === 'Network.responseReceived' && request) response(request, params.response.status, params.timestamp);
@@ -162,6 +170,14 @@ export function createNetworkCapture(executionId, startedAt = Date.now()) {
       !responded && !['GET', 'HEAD', 'OPTIONS'].includes(record.method));
   }
 
+  async function quiet(label) {
+    const state = pages.get(label);
+    if (!state || state.retired || overflow) return false;
+    await drain(state.readEvents, label);
+    return state.drained && !state.busy && !state.inflight?.size && !gaps.some(g => g.pageLabel === label) &&
+      [...state.active.values()].every(request => request.responded);
+  }
+
   function retire(label) {
     const state = pages.get(label);
     if (state) state.retired = true;
@@ -201,5 +217,5 @@ export function createNetworkCapture(executionId, startedAt = Date.now()) {
       : gaps.length ? 'partial' : 'captured';
     return { version: 1, source: SOURCE, status, capturedRequests, gaps, records };
   }
-  return { track, accept, canRetire, retire, finish };
+  return { track, accept, canRetire, quiet, retire, finish };
 }

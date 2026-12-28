@@ -25,9 +25,15 @@
 
 每个执行端 MCP 连接跨 run 共用 **2 个 AI 页面**。优先复用当前页。需要对照时用 `const next = await task.newPage()`。满额时，系统先打开新页，再关闭同一空间最早可回收的 AI 页。例如 p1、p2 已打开时，新开 p3 后保留 p2、p3。本轮用返回的 next；下一轮未指定标签时自动使用 p3。`pageUsage.closed` 和 `pageUsage.defaultPage` 记录变化。网站自行弹出的页面在成功轮次结束时整理。
 
-用户页、固定空间、检测到未保存编辑的页面和结果不明的操作不自动轮换。找不到可回收页时，用 `await task.tabs()` 查看可复用的页。YonCode 已用完的空间通过 `run_finish({runId, outcome, keepPages: []})` 明确交还，最多保留 30 秒供接续；新 run 需要额度时优先回收最早交还的空闲空间。省略 keepPages 时保留原会话结束后的回收策略。
+用户页、固定空间、检测到未保存编辑的页面和结果不明的操作不自动轮换。找不到可回收页时，用 `await task.tabs()` 查看可复用的页。YonCode 已用完的空间通过 `run_finish({runId, outcome, keepPages: []})` 明确交还，通常保留 30 秒供接续。可用内存低于 6 GiB 时，交还 5 秒后检查能否提前回收；低于 3 GiB 时立即检查。只有所有页都属于 Agent 且通过空闲检查才提前关闭。新 run 需要额度时优先回收最早交还的空闲空间。省略 keepPages 时保留原会话结束后的回收策略。
 
 可用物理内存低于 3 GiB 时，共享服务依次启动新空间，已有空间和原生 API 仍可并行使用。用原 executionId 查询排队中的轮次。此时显式交还的空间会提前检查，只有全部页面都属于代理且没有检测到编辑或忙碌状态才会关闭。
+
+### Ego Lite 资源管理
+
+页面空闲至少 30 秒后，Agent 回到同一页完成只读操作，才可能检查 JavaScript 堆。只检查本轮实际使用的当前页，不逐页唤醒后台标签。固定、混有用户页、已有写入、等待人工、检测到编辑或未完成请求时跳过。堆占用达到 128 MiB（可用物理内存低于 6 GiB 时为 64 MiB）才请求垃圾回收，每页两次检查至少间隔 120 秒。此操作不冻结、重载或关闭页面。原有的交还和页数上限规则另行生效。
+
+用 `run_get` 的 `view: "status"` 查看对应执行的 `pageUsage.pages`。按 run 和标签记录最后使用时间；有实测值时才返回 `heapBytes` 和 `afterBytes`。下方状态命令的 `pageResources` 汇总本版本后台的检查和回收次数，`heapDeltaBytes` 只统计前后均成功测量的 JS 堆差值。安装 [Windows 内存采样器](native/README.md) 后，`egoMemory` 显示整机 Ego 进程的即时私有工作集和提交量；渲染进程可能为多页共用，不能把进程内存当作某一页的占用。
 
 Windows 下运行 `node src/yoncode-resident.js --status`，用 `sessions` 查看当前连接数，`spaceStarts` 查看等待或正在启动的空间，`retiringHosts` 查看尚未退出的旧后台。新后台每分钟只复查仍忙的旧后台，待连接、在途操作和回收任务全部结束再通知它退出。默认使用 Node 连接；[Rust 连接器](native/README.md)可单独试用。
 
@@ -35,10 +41,15 @@ Windows 下运行 `node src/yoncode-resident.js --status`，用 `sessions` 查�
 
 在已绑定的 UAT 用独立的 `browserRole` 开新 run，再用 `product_tools`，操作参数放在 `args`。控制台查询会重新打开该 run 的工作台，勿与未保存的编辑共用页面。
 
-1. 首次使用或授权变化时执行 `flagship_api_sync`。按租户和用户合并 API Document 分类及 API Call 中启用应用的授权，保留只出现在授权页的接口。接口按 ID 去重，同一接口可有多个应用。当前支持单页应用列表，每应用最多 2,000 条授权；返回不完整时报错，不替换上次目录。
-2. 用 `flagship_api_catalog` 搜索，例如 `{"keyword":"/staff/list","granted":true}`。按 `application` 筛选应用；用 `offset`、`limit` 翻页。授权记录不等于已发布或可执行。
-3. `flagship_api_describe` 传 `apiId` 读取当前版本参数。用 `flagship_api_query` 查询已发布的常见 POST 列表和详情接口，例如 `{"apiId":"<目录返回的 ID>","data":{"pageIndex":1,"pageSize":500},"select":["name","email"],"limit":500}`。多个应用可用时指定 `application`。MCP 直接向应用网关发送 POST，不经调试页。首次使用或令牌到期时，通过原身份的 API Call 授权详情在页面内签名；应用密钥不离开页面。令牌仅在常驻进程内按租户、用户和应用复用。首次调用某接口或目录刷新后还会核对实时定义。401 清除失效令牌，不自动重放；403 请核对应用授权。
-4. `rowsAt` 从响应 data 起算，默认识别 recordList。服务端翻页参数放在 data；`nextOffset` 表示本页仍有未展示行。部分记录缺字段时补 null 并统计 missingCounts。若回执仍在运行，用原 executionId 调 run_get，切勿重发。
+1. 授权变化后先执行 `flagship_api_sync`，再执行 `flagship_api_index`。前者按租户和用户合并 API Document 和启用应用的授权（单页应用列表，每应用最多 2,000 条）；后者批量读取所有授权 ID 的运行定义，完整核对后才更新索引。等索引结束再开业务查询。
+2. 用 `flagship_api_catalog` 搜索，例如 `{"keyword":"Employee List Query","granted":true,"published":true}`。可按 application、method、kind 筛选，用 offset、limit 翻页。传 apiId 给 `flagship_api_describe` 看实时定义。多个应用授权同一接口时指定 application。未发布接口不能执行。
+3. 读写分流参考平台 apiType 和接口名称，属于推断。GET 也能修改数据。按 contract.operation 选择入口。kind 为 unclassified 时，先核对业务用途和授权；执行走写入通道，不能视为只读。
+4. `flagship_api_query` 示例：`{"apiId":"<目录中的查询 ID>","data":{"pageIndex":1,"pageSize":500},"select":["name","email"],"limit":500}`。rowsAt 相对响应 data，默认识别 recordList。nextOffset 表示当前页还有未展示行。部分行缺字段时补 null，统计 missingCounts。
+5. `flagship_api_execute` 传 apiId、非空业务参数和本站唯一 requestId，破坏性操作先确认。检查批量明细及异步任务，再用独立查询核对目标。执行中或结果不明时，先用原 executionId 调 run_get，不得换键重发。
+
+业务请求直连应用网关。data 用于 GET 参数或 POST 的 JSON、表单字段；queryParams 追加查询参数，pathParams 按声明替换路径占位符。multipart 文件放在 files 数组，每项含 field、name、type、base64。长整数 ID 请传字符串。
+
+首次使用或令牌过期时，原身份在 API Call 授权详情页签名，令牌按租户、用户和应用在进程内复用。首次访问、索引更新及每次写入前核对接口定义。401 清除令牌，403 核对授权。
 
 ## 开发
 
@@ -109,3 +120,4 @@ return await bip.openBill(input.code, { headerFields: ["vouchdate", "nsummny"] }
 - [多账号与工作台验收](references/browser-workflows.md)
 - [YonCode 运行评估示例](references/mcp-evaluation.md)
 - [YonCode 原有技能入口](yoncode/skills/iuap-yonbuilder-browser/SKILL.md)
+- [双版本 OpenAPI 单接口发布与授权](scripts/openapi-release.md)

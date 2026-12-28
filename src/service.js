@@ -1,6 +1,6 @@
 'use strict';
 
-const { acceptanceProgress, valueAt, fresh, matchesValue } = require('./acceptance-progress');
+const { acceptanceProgress, valueAt, fresh, matchesValue, readbackUsable } = require('./acceptance-progress');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -26,6 +26,8 @@ const problem = (code, message, details = {}) => Object.assign(new Error(message
 const EGO_PAGE_LABEL = /^[A-Za-z][A-Za-z0-9_-]*$/;
 const PAGE_LIMIT = 2;
 const LOW_MEMORY_BYTES = 3 * 1024 ** 3;
+const RECLAIM_BYTES = 6 * 1024 ** 3;
+const SHORT_GRACE_MS = 5000;
 const isEgoPageLabel = value => typeof value === 'string' && EGO_PAGE_LABEL.test(value);
 const edition = domain_tag => domain_tag ? { domain_tag } : {};
 function aspProject(sourceUrl, requestId) {
@@ -171,7 +173,9 @@ class BrowserService {
     // Sessions share a browser, not a page budget. Only cold starts compete
     // under pressure; existing spaces, API calls and cleanup can still proceed.
     this.spaceStarts = host?.spaceStarts || new Set();
+    this.pageStats = host?.pageStats || { checks: 0, collections: 0, unavailable: 0, measuredPairs: 0, heapDeltaBytes: 0 };
     this.lowMemory = host?.lowMemory || options.lowMemory || (() => os.freemem() < LOW_MEMORY_BYTES);
+    this.reclaimPressure = host?.reclaimPressure || options.reclaimPressure || (() => os.freemem() < RECLAIM_BYTES);
     this.closed = false;
     this.yoncodeCleanup = options.yoncodeCleanup === true;
     this.startCleanupWorker = host?.startCleanupWorker || options.startCleanupWorker || startCleanupWorker;
@@ -276,7 +280,7 @@ class BrowserService {
         expected: criterion.check === 'nonEmptyArray' ? { check: criterion.check } : small(criterion.equals) };
       const ref = verification.find(v => v.criterionId === criterion.id);
       const observation = ref && this.store.get('observation', ref.observationId);
-      if (!observation || observation.runId !== run.runId) return { ...target, found: false };
+      if (!observation || observation.runId !== run.runId || !readbackUsable(observation.value)) return { ...target, found: false };
       const { found, value } = valueAt(observation.value, criterion.path);
       return { ...target, observationId: observation.observationId, executionId: observation.executionId,
         observedAt: observation.observedAt, found, afterLastWrite: fresh(observation.sequence, step, run.lastWriteSequence),
@@ -713,7 +717,7 @@ class BrowserService {
         const execution = previous.find(e => e.executionId === resolution.executionId);
         const observation = this.store.get('observation', resolution.observationId);
         if (!execution || execution.state !== 'outcome_unknown' || !execution.executionStopped ||
-          !observation || observation.runId !== run.runId || observation.sequence <= execution.sequence) throw problem('INVALID_RESOLUTION', 'Resolve a stopped unknown execution using a later same-run observation');
+          !observation || observation.runId !== run.runId || !readbackUsable(observation.value) || observation.sequence <= execution.sequence) throw problem('INVALID_RESOLUTION', 'Resolve a stopped unknown execution using a later same-run observation');
         required(resolution.note, 'resolution.note');
         const value = { observationId: resolution.observationId, note: resolution.note };
         if (execution.resolution && !isDeepStrictEqual(execution.resolution, value)) throw problem('REQUEST_CONFLICT', 'The unknown execution already has a different resolution');
@@ -734,7 +738,10 @@ class BrowserService {
       const executionId = this.id();
       if (run.feedback) run.feedback.sequence ??= run.sequence;
       const pageRules = args.memo === false ? [] : this.memory.pageRules(new URL(run.url), run.domain_tag);
-      if (!native) run.spaceOwnerId = this.ownerId;
+      if (!native) {
+        if (run.spaceOwnerId !== this.ownerId) delete run.pageResources;
+        run.spaceOwnerId = this.ownerId;
+      }
       delete run.returnedQuery;
       if (!native && this.yoncodeCleanup) this.yoncodeRuns.add(run.runId);
       const requestedProfileId = normalizeProfileId(args.profileId);
@@ -793,9 +800,16 @@ class BrowserService {
       const idle = [...this.pageRuns.values()].map(id => this.run(id))
         .filter(peer => peer.cleanup.state === 'deferred' && peer.cleanup.releaseIdle)
         .sort((a,b) => a.createdAt - b.createdAt);
-      if (!idle.length) throw error;
-      await this.flushDeferredCleanup(idle[0].runId, { pressure: true });
-      execution = prepare();
+      for (const peer of idle) {
+        await this.flushDeferredCleanup(peer.runId, { pressure: true });
+        // A protected tab can refuse early cleanup. Try the next surrendered
+        // space, never an active one or a request already dispatched.
+        try { execution = prepare(); break; }
+        catch (retry) {
+          if (retry.code !== 'EGO_PAGE_LIMIT' || retry.executionStarted !== false) throw retry;
+        }
+      }
+      if (!execution) throw error;
     }
     if (execution.executionStarted === false) return execution;
     if (execution.state === 'queued' && execution.ownerId === this.ownerId && !this.pending.has(execution.executionId)) {
@@ -864,6 +878,7 @@ class BrowserService {
           const unknown = writer && !error.rejected;
           result = { state: unknown ? 'outcome_unknown' : 'failed', executionStopped: true,
             error: { code: error.code || (writer ? 'WRITE_INTERRUPTED' : 'READ_FAILED'),
+              ...(error.gateway && { gateway: error.gateway }),
               message: unknown ? 'Write outcome unknown. Query the original record; do not replay.' : error.message } };
         }
         try { saveRoundResult(execution, result); }
@@ -879,7 +894,14 @@ class BrowserService {
       }
       try {
         const pinned = this.run(execution.runId);
-        result = await this.ego.run({ ...execution, runUrl: pinned.url, accountProfileId: pinned.accountProfileId }, settle);
+        const resources = {
+          prior: pinned.pageResources,
+          pressure: this.reclaimPressure(),
+          canCollect: execution.purpose === 'observe' && !execution.protectPages &&
+            !execution.resumeAfterUserAction && !pinned.lastWriteSequence && !pinned.continuedFromRunId &&
+            !this.clientGone && !this.disconnected && this.pending.size === 0
+        };
+        result = await this.ego.run({ ...execution, resources, runUrl: pinned.url, accountProfileId: pinned.accountProfileId }, settle);
       } catch (error) { result = { state: 'outcome_unknown', executionStopped: false,
         error: { code: error.code || 'EGO_ADAPTER_FAILED', message: error.message } }; }
       settle(result);
@@ -933,6 +955,18 @@ class BrowserService {
         type: 'page-preparation', ...execution.pagePreparation });
       if (result.spaceId != null) { execution.spaceId = result.spaceId; run.spaceId = result.spaceId; }
       if (!nativeRound(execution) && result.executionStopped && run.sequence === execution.sequence) {
+        // Do not carry idle time across a failure, an unknown outcome or tab rotation.
+        run.pageResources = result.state === 'succeeded' ? result.pageUsage?.pages : undefined;
+        if (result.pageUsage?.resourcesUnavailable) this.pageStats.unavailable++;
+        for (const sample of run.pageResources || []) {
+          if (sample.heapBytes != null) this.pageStats.checks++;
+          if (sample.unavailable) this.pageStats.unavailable++;
+          if (sample.collected) this.pageStats.collections++;
+          if (sample.collected && sample.afterBytes != null) {
+            this.pageStats.measuredPairs++;
+            this.pageStats.heapDeltaBytes += sample.heapBytes - sample.afterBytes;
+          }
+        }
         if (result.pageUsage) {
           execution.pageUsage = result.pageUsage;
           run.agentPages = result.pageUsage.agentPages;
@@ -955,7 +989,7 @@ class BrowserService {
           execution.memoPageLabel = result.pageContext.pageLabel || execution.pageLabel;
         }
       }
-      if (result.state === 'succeeded' && execution.purpose === 'observe' && !execution.observationId) {
+      if (result.state === 'succeeded' && execution.purpose === 'observe' && !execution.observationId && readbackUsable(result.result)) {
         const observationId = this.id();
         execution.observationId = observationId;
         const observation = { observationId, runId: run.runId, executionId,
@@ -1200,8 +1234,9 @@ class BrowserService {
       if (args.partialHandoff) {
         if (args.outcome !== 'unknown') throw problem('INVALID_ARGUMENT', 'partialHandoff requires outcome unknown');
         for (const step of args.partialHandoff.observedSteps) {
-          if (this.store.get('observation', step.observationId)?.runId !== run.runId) {
-            throw problem('INVALID_ARGUMENT', 'Each observed step must reference an observation from this run');
+          const observation = this.store.get('observation', step.observationId);
+          if (observation?.runId !== run.runId || !readbackUsable(observation.value)) {
+            throw problem('INVALID_ARGUMENT', 'Each observed step must reference a successful observation from this run');
           }
         }
       }
@@ -1373,6 +1408,15 @@ class BrowserService {
     });
   }
 
+  // The resident's cleanup loop runs on the shared host, not the original
+  // MCP client. Only shorten a hand-back issued by its actual space owner.
+  canShortenGrace(run) {
+    const c = run.cleanup;
+    return c.releaseIdle && !c.keep.length && c.hostId === run.spaceOwnerId &&
+      c.hostPid === process.pid && run.reservedPages == null &&
+      (this.lowMemory() || (this.now() - c.requestedAt >= SHORT_GRACE_MS && this.reclaimPressure()));
+  }
+
   async flushDeferredCleanup(runId, { pressure = false } = {}) {
     const run = this.store.transaction(() => {
       const current = this.run(runId);
@@ -1382,7 +1426,11 @@ class BrowserService {
         if (!cleanup.releaseIdle || cleanup.keep.length || current.spaceOwnerId !== this.ownerId ||
             cleanup.hostId !== this.ownerId || current.reservedPages != null) return;
         cleanup.checkIdlePages = true;
-      } else if (cleanup.dueAt > this.now()) return;
+      } else if (cleanup.dueAt > this.now()) {
+        if (!this.canShortenGrace(current)) return;
+        cleanup.checkIdlePages = true;
+        cleanup.dueAt = this.now();
+      }
       current.cleanup.state = 'pending';
       this.store.put('run', runId, current);
       return current;

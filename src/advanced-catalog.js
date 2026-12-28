@@ -3,17 +3,21 @@
 const { productEdition } = require('./product-edition');
 const { advancedBindingFile } = require('./cli-login-env');
 
+const release = require('./openapi-release');
+
 const groups = {
   ncc_config: ['ncc_template_list', 'ncc_config_snapshot', 'ncc_config_preview', 'ncc_config_apply', 'ncc_baseline_read', 'ncc_baseline_diff'],
   ncc_core: ['ncc_session', 'ncc_session_check', 'ncc_open_menu', 'ncc_query', 'ncc_inspect', 'ncc_search_node', 'ncc_open', 'ncc_ajax', 'ncc_fx_query', 'ncc_fx_read'],
   ncc_opening: ['ncc_gl_opening_totals', 'ncc_fa_cards_summary', 'ncc_arap_opening_summary'],
   ncc_master: ['ncc_master_query'],
   ncc_openapi: ['ncc_api_catalog', 'ncc_api_describe', 'ncc_api_query', 'ncc_api_execute',
-    'ncc_api_find', 'ncc_api_bills', 'ncc_api_partners']
+    'ncc_api_find', 'ncc_api_bills', 'ncc_api_partners'],
+  api_release: [release.operation]
 };
 
 const apiGroups = { ncc_openapi: groups.ncc_openapi };
 const guidance = {
+  api_release: release.guidance,
   ncc_openapi: '先 ncc_api_catalog 逐层传 path，或按 keyword、kind 直达动作；用 ncc_api_describe 按 apiId 看授权和参数。只读查询也可 ncc_api_find → ncc_api_query；应收应付和客商直接用 ncc_api_bills、ncc_api_partners。新增、修改等用 ncc_api_execute，另查原记录验收。结果不明先查原执行，不重放。拒绝时不换身份。',
   ncc_config: '模板设置页用 ncc_template_list 按应用查页面和模板级次。实时字段用 ncc_config_snapshot（传 select 只回目标项）；批量写入先 ncc_config_preview 再 ncc_config_apply（带 confirmHost、一次性 requestId 账本与独立回读）；用 ncc_baseline_diff 核验范围。',
   ncc_core: '绑定 UAT 用 ncc_session，结果不明只查 ncc_session_check；ncc_open_menu 按全名点击，ncc_query 执行文本筛选，均需 requestId。ncc_inspect 独立回读活动页签、条件、列和弹窗。汇兑损益用 ncc_fx_query → ncc_fx_read。检索和直达用 ncc_search_node / ncc_open；ncc_ajax 仅白名单查询允许 mode:"read"。',
@@ -29,6 +33,7 @@ function wantsPage(intent) {
 }
 
 function actionFor(intent) {
+  if (!noPage.test(intent) && release.matches(intent)) return 'api_release';
   if (/登录|会话/.test(intent) || wantsPage(intent)) return 'ncc_core';
   if (/Open\s*API|业务接口|接口(?:目录|定义|编码|参数)/i.test(intent)) return 'ncc_openapi';
   if (/配置|模板|辅助核算|系统参数|基线|快照|预演|差异|自定义项/.test(intent)) return 'ncc_config';
@@ -82,6 +87,7 @@ function route(run, lookupOnly) {
 
 function create(service) {
   const operations = new Map();
+  release.register(operations, service, 'advanced');
   require('./ncc-core').registerNccCore(operations, service);
   require('./ncc-openapi').registerOpenApi(operations, service);
   require('./ncc-config').registerNccConfig(operations, service);

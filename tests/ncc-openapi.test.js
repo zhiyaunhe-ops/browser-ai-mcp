@@ -267,6 +267,16 @@ test('saved associations route by ID, preferring the dedicated reader on overlap
     { code: 'NCC_API_NOT_GRANTED' });
 });
 
+test('same-route registrations cannot claim incompatible action kinds', async t => {
+  const { call, index, install, create } = withActions(t, assert.fail);
+  const ambiguous = { ...create, id: 'query_alias', kind: 'query' };
+  const entries = [...index.apis, ambiguous];
+  install({ ...index, apis: entries, total: entries.length, grants: [create, ambiguous], granted: 2 });
+  await assert.rejects(call('query', { apiId: ambiguous.id, data: {} }), { code: 'NCC_API_INVALID_CATALOG' });
+  await assert.rejects(call('execute', { apiId: create.id, data: {}, requestId: 'not-sent' }),
+    { code: 'NCC_API_INVALID_CATALOG' });
+});
+
 test('query and write grants cannot cross; a wrong association or changed site prevents dispatch', async t => {
   const { call, index, install, update, create } = withActions(t, assert.fail);
   const args = { apiId: 'u', data: { name: 'new' }, requestId: 'k' };
