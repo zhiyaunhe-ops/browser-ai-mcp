@@ -67,7 +67,10 @@ async function query(service, context, args, grant, send = request) {
   const { runId, binding, profileId, moduleUrl, revision } = context;
   const { apiId, data, requestId, resolutions } = args;
   const write = context.write === true;
-  checkNumbers([data, args.queryParams]);
+  const started = context.started ?? performance.now();
+  const prepareStart = performance.now();
+  let authMs = 0;
+  checkNumbers([data, args.queryParams, args.requests]);
   if (write && (!requestId?.trim() || ![data, args.queryParams, args.pathParams, args.files].some(v => v && Object.keys(v).length)))
     throw Error('A write requires a unique requestId and nonempty input');
   const key = JSON.stringify([binding.tenantId, binding.userId, grant.application]);
@@ -87,7 +90,9 @@ async function query(service, context, args, grant, send = request) {
     }, { waitMs: 120000 });
     if (check.state !== 'succeeded') throw Error(check.error?.message || 'Gateway preparation incomplete: ' + check.executionId);
     if (pair) {
+      const authStart = performance.now();
       session = await authenticate(check.result.proof, pair.privateKey);
+      authMs = performance.now() - authStart;
       tokens.set(key, session);
     }
     const def = contract(check.result.definition);
@@ -96,12 +101,16 @@ async function query(service, context, args, grant, send = request) {
   }
   const def = verified.get(target);
   if (write !== (def.operation === 'flagship_api_execute')) throw Error('Use ' + def.operation + ' for this API');
-  const { url, init } = buildRequest(def, args);
-  const invoke = async () => {
+  const prepared = performance.now();
+  const timings = () => ({ catalogMs: Math.round(prepareStart - started),
+    prepareMs: Math.round(prepared - prepareStart - authMs), authMs: Math.round(authMs),
+    totalMs: Math.round(performance.now() - started) });
+  const requests = (args.requests ?? [args]).map(input => buildRequest(def, input));
+  const invoke = async ({ url, init }) => {
     url.searchParams.set('access_token', session.token);
-    const start = Date.now();
+    const start = performance.now();
     const reply = await send(url, init);
-    const responseMs = Date.now() - start;
+    const responseMs = Math.round(performance.now() - start);
     if (reply.code === '401' && tokens.get(key) === session) tokens.delete(key);
     if (reply.code !== '200') {
       const diagnostic = gatewayDiagnostic(reply);
@@ -120,18 +129,29 @@ async function query(service, context, args, grant, send = request) {
     for (const field of ['pageIndex', 'pageSize', 'recordCount', 'pageCount']) {
       if (reply.data?.[field] != null) pagination[field] = reply.data[field];
     }
-    return { apiId, transport: 'gateway', reusedToken: Boolean(cached), responseMs, pagination,
-      ...project(payload, { ...args, rowsAt }) };
+    const projectStart = performance.now();
+    const page = project(payload, { ...args, rowsAt });
+    return { apiId, transport: 'gateway', reusedToken: Boolean(cached), responseMs, pagination, ...page,
+      timings: { ...timings(), responseMs, projectMs: Math.round(performance.now() - projectStart) } };
   };
   if (write) {
     const dispatch = round('flagship_api_execute', { apiId, application: grant.application, method: def.method, path: def.path });
     return service.browserRun({ ...dispatch, requestId, resolutions, purpose: 'execute' }, {
       body: { data, queryParams: args.queryParams, files: args.files, pathParams: args.pathParams },
-      write: invoke, waitMs: 35000
+      write: () => invoke(requests[0]), waitMs: 35000
     });
   }
-  return service.browserRun(round('flagship_api_query', { ...args, application: grant.application }),
-    { waitMs: 35000, read: invoke });
+  const read = async () => {
+    if (!args.requests) return invoke(requests[0]);
+    const before = performance.now();
+    const pages = await Promise.allSettled(requests.map(invoke));
+    const failed = pages.find(page => page.status === 'rejected');
+    if (failed) throw failed.reason;
+    return { apiId, reusedToken: Boolean(cached), pages: pages.map(page => page.value),
+      timings: { ...timings(), batchMs: Math.round(performance.now() - before) } };
+  };
+  const tool = args.requests ? 'flagship_api_batch' : 'flagship_api_query';
+  return service.browserRun(round(tool, { ...args, application: grant.application }), { waitMs: 35000, read });
 }
 
 module.exports = { resolveGrant, query };

@@ -51,6 +51,38 @@ function fail(code, message, candidates) {
   throw Object.assign(new Error(message), { code, candidates });
 }
 
+// Only construct getValue reads. The lookup value is a parameter, never formula source.
+function registerFormula(operations, service, invoke = cli) {
+  const bound = createSessionRouter(service, invoke);
+  const field = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+  operations.set('flagship_formula_query', {
+    description: '业务接口缺字段且已知唯一键时，用已绑定身份批量读取 getValue。uri 为对象全名，key 为键字段，value 为键值，fields 一次列齐。',
+    schema: z.object({ runId: word, uri: z.string().regex(/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/),
+      key: field, value: word, fields: z.array(field).min(1).max(12) }).strict(),
+    async method({ runId, uri, key, value, fields }) {
+      const started = performance.now();
+      const selected = await bound({ runId });
+      if (!selected) fail('CLI_PROFILE_REQUIRED', 'Use a run with a verified CLI identity.');
+      const ready = performance.now();
+      const unique = [...new Set(fields)];
+      const results = [];
+      for (let i = 0; i < unique.length; i += 3) {
+        const batch = await Promise.all(unique.slice(i, i + 3).map(async name => {
+          const input = { uri, formula: `getValue('${uri}','${name}','${key}',lookupValue)`, params: { lookupValue: value } };
+          const before = performance.now();
+          const result = await invoke('bip-cli', ['formula', 'execute', '--input', JSON.stringify(input),
+            '--format', 'json', '--session-id', selected.sessionId], selected.dir);
+          return { field: name, result, cliMs: Math.round(performance.now() - before) };
+        }));
+        results.push(...batch);
+      }
+      const end = performance.now();
+      return { results, timings: { sessionMs: Math.round(ready - started),
+        cliMs: Math.round(end - ready), totalMs: Math.round(end - started) } };
+    }
+  });
+}
+
 function registerYonbuilder(register, service, invoke = cli) {
   const bound = createSessionRouter(service, invoke);
   async function session(a) {
@@ -316,4 +348,4 @@ function registerYonbuilderWorkflow(register, service, bound = createSessionRout
   });
 }
 
-module.exports = { registerYonbuilder, registerYonbuilderWorkflow };
+module.exports = { registerYonbuilder, registerYonbuilderWorkflow, registerFormula };

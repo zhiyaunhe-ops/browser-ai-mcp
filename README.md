@@ -39,6 +39,14 @@ Windows 下运行 `node src/yoncode-resident.js --status`，用 `sessions` 查�
 
 ## 旗舰版 OpenAPI
 
+例如，`run_begin` 的目标写“查询一个有银行信息的客户”。指定已授权的 `browserRole` 后，若该身份的索引唯一匹配已发布的客户列表查询，直接把 `editionRoute.start.arguments` 传给 `product_tools`。登记本身不查客户数据。未指定角色时先看 `editionRoute.example`；有多个授权时按 `candidates` 确认应用。
+
+- `bankInfo:true` 在网关返回的当前页内先按非空银行名称或账号筛选，再按 `select` 选列和 `limit` 限行。默认示例只取编码和名称。结果的 `bankInfo` 给出扫描行数和命中字段路径。`bank_fields_not_returned` 表示未识别到银行字段；`no_match_on_page` 只表示本页未命中。
+- 一次列齐 `select`。同一接口多页用 `flagship_api_batch`，例如 `{"apiId":"<查询 ID>","select":["code","name"],"requests":[{"data":{"pageIndex":1,"pageSize":100}},{"data":{"pageIndex":2,"pageSize":100}}]}`。最多 4 组并发读取，按输入顺序返回 `pages`。
+- 接口缺字段、已知对象全名和唯一键时，用 `flagship_formula_query`，例如 `{"uri":"bd.bill.TransType","key":"id","value":"1001","fields":["code","name"]}`。每批核验一次绑定身份，字段去重后最多 3 个并发。最后才按需查页面；明确要求页面核对时直接按页面流程办理。
+
+`timings` 用毫秒计。登记区分角色核验、创建或恢复运行、选路；网关区分目录读取、准备、认证、请求响应和结果处理；公式区分会话核验和 CLI 调用。CLI 时间包含子进程和网络，网关响应时间包含网络和服务端处理。并发请求的耗时不能相加，`totalMs` 不包含客户端连接 MCP 的时间。
+
 在已绑定的 UAT 用独立的 `browserRole` 开新 run，再用 `product_tools`，操作参数放在 `args`。控制台查询会重新打开该 run 的工作台，勿与未保存的编辑共用页面。
 
 1. 授权变化后先执行 `flagship_api_sync`，再执行 `flagship_api_index`。前者按租户和用户合并 API Document 和启用应用的授权（单页应用列表，每应用最多 2,000 条）；后者批量读取所有授权 ID 的运行定义，完整核对后才更新索引。等索引结束再开业务查询。

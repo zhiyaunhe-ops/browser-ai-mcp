@@ -79,6 +79,11 @@ for (const mode of ['Node', 'native', 'mixed']) test(
     assert.equal(names.includes('asp_ui_template_update_field'), c === b);
     const call = async (name, args) => (await c.callTool({ name, arguments: args })).structuredContent.data;
     const flagship = await call('run_begin', { goal: '只查工作台入口', url: 'https://global.yonyoucloud.com/' });
+    const query = await call('run_begin', { goal: '查询一个有银行信息的客户', url: 'https://global.yonyoucloud.com/' });
+    assert.equal(query.editionRoute.action, 'flagship_openapi');
+    assert.equal(query.editionRoute.example.args.bankInfo, true);
+    assert.equal(query.editionRoute.example.args.limit, 1);
+    assert.ok(query.timings.totalMs >= query.timings.routeMs);
     const advanced = await call('run_begin', { goal: '只查接口目录', url: 'https://erp.example.test/nccloud/' });
     const declared = await call('product_tools', { runId: flagship.runId, action: 'workbench' });
     assert.ok(declared.operations.some(op => op.operation === 'asp_workbench_query_templates'));

@@ -70,6 +70,22 @@ test('encode path, repeated GET parameters, form and file fields without credent
   assert.equal(form.init.body.get('upload').size, 1);
 });
 
+test('bank details filter precedes projection, grouping and paging and distinguishes missing fields', () => {
+  const rows = [{ bankAccounts: [] }, { bankAccount: '  ' }, { defaultBank: true, bankId: 'id' },
+    { code: 'C1', bankAccounts: [{ accountNo: '' }, { accountNo: 'private' }] },
+    { code: 'C2', bankName: 'example' }];
+  const page = project(rows, { bankInfo: true, select: ['code'], limit: 1 });
+  assert.equal(page.count, 2);
+  assert.equal(page.bankInfo.scanned, 5);
+  assert.deepEqual(page.bankInfo.matchedBy, ['bankAccounts.accountNo', 'bankName']);
+  assert.deepEqual(page.rows, [{ code: 'C1' }]);
+  assert.equal(page.nextOffset, 1);
+  assert.equal(project(rows.slice(0, 2), { bankInfo: true }).bankInfo.status, 'no_match_on_page');
+  assert.equal(project([{ id: 1 }], { bankInfo: true }).bankInfo.status, 'bank_fields_not_returned');
+  assert.equal(project([], { bankInfo: true }).bankInfo.status, 'empty_page');
+  assert.equal(project(rows, { bankInfo: true, groupBy: 'code' }).groups, 2);
+});
+
 test('gateway signs once per application, sends native POST reads and drops rejected sessions', async t => {
   const { publicEncrypt } = require('node:crypto');
   let signed = 0, requests = 0;
@@ -99,6 +115,15 @@ test('gateway signs once per application, sends native POST reads and drops reje
   });
   assert.deepEqual((await run()).rows, [{ id: 4 }]);
   assert.equal((await run()).reusedToken, true);
+  const batch = await query(service, context, { apiId: 'orders', select: ['id'],
+    requests: [3, 4].map(pageIndex => ({ data: { pageIndex } })) }, grant, async (_, init) => {
+    const { pageIndex } = JSON.parse(init.body);
+    return { code: '200', data: { recordList: [{ id: pageIndex, other: true }], pageIndex } };
+  });
+  assert.deepEqual(batch.pages.map(p => p.rows), [[{ id: 3 }], [{ id: 4 }]]);
+  assert.ok(batch.pages.every(p => p.reusedToken && p.timings.responseMs >= 0));
+  assert.ok(batch.timings.totalMs >= batch.timings.batchMs);
+  assert.equal(signed, 1);
   await assert.rejects(run(), /401/);
   assert.equal(requests, 3);
   assert.equal((await run()).reusedToken, false);

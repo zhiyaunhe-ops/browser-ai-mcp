@@ -3,12 +3,14 @@
 const { isAdvancedEdition } = require('./product-edition');
 const { z } = require('zod');
 const { specialties, specialistBrief } = require('./business-routing');
+const { readIntent } = require('./flagship-read');
 
 const release = require('./openapi-release');
 
 const defaultGroups = {
   api_release: [release.operation],
-  flagship_openapi: ['flagship_api_sync', 'flagship_api_index', 'flagship_api_execute', 'flagship_api_catalog', 'flagship_api_describe', 'flagship_api_query'],
+  flagship_openapi: ['flagship_api_query', 'flagship_api_batch', 'flagship_api_catalog', 'flagship_api_describe',
+    'flagship_api_sync', 'flagship_api_index', 'flagship_api_execute'],
   config_sync: ['snapshot', 'preview', 'apply'],
   metadata: ['yonbuilder_app_list', 'yonbuilder_app_get', 'yonbuilder_bizobj_list', 'yonbuilder_page_list'],
   fields: ['yonbuilder_field_get', 'yonbuilder_field_preview', 'yonbuilder_field_set'],
@@ -18,7 +20,7 @@ const defaultGroups = {
   workbench: ['asp_workbench_open_node', 'asp_workbench_query_templates', 'asp_workbench_query_general_applications'],
   template: ['asp_ui_template_update_field', 'asp_ui_template_verify_batch'],
   workflow: ['yonbuilder_workflow', 'workflow_bill_predict'],
-  cli: ['yonbuilder_cli']
+  cli: ['yonbuilder_cli', 'flagship_formula_query']
 };
 
 const guidance = {
@@ -38,6 +40,7 @@ function actionFor(intent) {
   if (/(?:字段.{0,16}(?:必填|预演|修改|读取)|(?:读取|查看|预演|修改).{0,6}字段)/.test(intent)) return 'fields';
   if (/通用申请单|工作台节点|模板列表|查询企业级模板/.test(intent)) return 'workbench';
   if (/设计器|原生动作/.test(intent)) return 'designer';
+  if (readIntent(intent)) return 'flagship_openapi';
 }
 
 function create(register, service, toolset, readProductTools) {
@@ -46,6 +49,7 @@ function create(register, service, toolset, readProductTools) {
   const operations = new Map();
   release.register(operations, service, 'flagship');
   require('./flagship-openapi').register(operations, service);
+  require('./yonbuilder').registerFormula(operations, service);
   require('./config-sync').registerSync(operations, service, readProductTools);
 
   function overview(run, specialist) {

@@ -41,6 +41,14 @@ function find(catalog, { keyword = '', granted, application, apiId, kind, method
   return { ...catalog.summary, matched: items.length, offset, items: items.slice(offset, offset + limit) };
 }
 
+function apiScope(service, run) {
+  const binding = browserBinding(run.url, run.accountProfileId, clientEnv());
+  if (!binding) return;
+  const file = path.join(service.store.directory, 'flagship-openapi',
+    encodeURIComponent(binding.tenantId) + '_' + encodeURIComponent(binding.userId) + '.json');
+  return { binding, file };
+}
+
 function register(operations, service) {
   const text = z.string().min(1);
   const optional = text.optional();
@@ -52,16 +60,16 @@ function register(operations, service) {
       schema: z.object({ runId: text, ...fields }).strict(),
       method({ runId, ...args }) {
         const run = service.run(runId);
-        const binding = browserBinding(run.url, run.accountProfileId, clientEnv());
-        if (!binding) throw Error('Use a verified UAT browserRole run.');
-        const file = path.join(service.store.directory, 'flagship-openapi',
-          encodeURIComponent(binding.tenantId) + '_' + encodeURIComponent(binding.userId) + '.json');
+        const scope = apiScope(service, run);
+        if (!scope) throw Error('Use a verified UAT browserRole run.');
+        const { binding, file } = scope;
         if (action !== 'sync' && !fs.existsSync(file)) throw Error('Run flagship_api_sync for this tenant and identity first.');
         if (action === 'catalog') return find(JSON.parse(fs.readFileSync(file, 'utf8')), args);
-        if (action === 'query' || action === 'execute') {
+        if (action === 'query' || action === 'batch' || action === 'execute') {
+          const started = performance.now();
           const catalog = JSON.parse(fs.readFileSync(file, 'utf8'));
           const grant = gateway.resolveGrant(catalog, args);
-          return gateway.query(service, { write: action === 'execute', runId, binding, moduleUrl, profileId: run.profileId,
+          return gateway.query(service, { started, write: action === 'execute', runId, binding, moduleUrl, profileId: run.profileId,
             revision: catalog.summary.index?.at ?? catalog.summary.asOf }, args, grant);
         }
         const code = 'const api = await import(' + JSON.stringify(moduleUrl) +
@@ -82,10 +90,16 @@ function register(operations, service) {
   const params = { apiId: text, application: optional, data: z.union([z.record(z.unknown()), z.array(z.unknown())]),
     pathParams: z.record(text).optional(), queryParams: z.record(z.unknown()).optional(),
     files: z.array(z.object({ field: text, name: text, type: text, base64: text }).strict()).optional() };
-  add('query', 'Read a published query directly through the application gateway. Server paging goes in data.',
-    { ...params, rowsAt: optional, select: z.array(text).min(1).max(50).optional(), groupBy: optional, ...range });
+  const view = { rowsAt: optional, select: z.array(text).min(1).max(50).optional(), groupBy: optional,
+    bankInfo: z.boolean().optional().describe('在当前返回页中筛选含非空银行名称或账号的记录，再应用 offset、limit 和 select。'), ...range };
+  add('query', 'Read a published query. Put server paging in data; select all needed fields together.', { ...params, ...view });
+  add('batch', '同一查询接口的 1–4 组独立 data（如多页），一次核验，按输入顺序返回各组结果。', {
+    apiId: text, application: optional, requests: z.array(z.object({
+      data: params.data, pathParams: params.pathParams, queryParams: params.queryParams
+    }).strict()).min(1).max(4), ...view
+  });
   add('execute', 'Execute one authorized operation. Unique requestId per intent. Reconcile unknown results before retrying. Verify independently.',
     { ...params, requestId: text, resolutions: z.array(z.object({ executionId: text, observationId: text, note: text }).strict()).optional() });
 }
 
-module.exports = { register, mergeCatalog, find };
+module.exports = { register, mergeCatalog, find, apiScope };

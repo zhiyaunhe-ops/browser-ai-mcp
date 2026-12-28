@@ -169,6 +169,59 @@ test('execution exposes the same catalog without creating runs or changing accep
   assert.equal(calls.run.length, 0);
 });
 
+test('flagship data discovery uses the verified account index, not a page or another identity', async t => {
+  const { adapter, calls } = makeAdapter();
+  const dataDir = temporaryDirectory();
+  const url = 'https://global.yonyoucloud.com/';
+  const env = { BROWSER_AI_CONFIG_PROFILE: 'Profile 4', BROWSER_AI_CLI_LOGIN_BINDING: JSON.stringify({
+    baseUrl: new URL(url).origin, tenantId: 'fixture', userKeys: ['config'],
+    profiles: { 'Profile 4': { userId: 'reader', userKey: 'config', browserRenew: true } }
+  }) };
+  const service = createService({ dataDir, egoAdapter: adapter, clientContext: { env } });
+  const key = JSON.stringify([2, 'fixture', [{ id: 'Profile 4', userId: 'reader' }]]);
+  service.store.put('uatDirectory', key, { at: Date.now(), runId: 'fixture-role',
+    assignments: [{ profileId: 'Profile 2', accountProfileId: 'Profile 4' }], signedOut: [] });
+  const dir = path.join(dataDir, 'flagship-openapi');
+  fs.mkdirSync(dir, { recursive: true });
+  const grant = { application: 'test', path: '/fixture/customer/list', published: true };
+  const item = { name: 'Customer List Query', apiId: 'customers', groups: [], grants: [grant],
+    contract: { method: 'POST', kind: 'query', path: grant.path, published: true } };
+  const save = items => fs.writeFileSync(path.join(dir, 'fixture_reader.json'),
+    JSON.stringify({ summary: { index: { at: 'fixture' } }, items }));
+  save([item, { ...item, apiId: 'write', contract: { ...item.contract, kind: 'write' } },
+    { ...item, apiId: 'old', grants: [{ ...grant, discarded: true }] }]);
+  const client = await withMcp(t, service);
+  const call = async (name, args) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, result.structuredContent.data.message);
+    return result.structuredContent.data;
+  };
+  const goal = '查询一个有银行信息的客户';
+  const unbound = await call('run_begin', { url, goal });
+  assert.equal(unbound.editionRoute.requires, 'browserRole');
+  assert.equal(unbound.editionRoute.example.args.bankInfo, true);
+  assert.doesNotMatch(JSON.stringify(unbound), /fixture\/customer/);
+  const { runId, editionRoute, scriptCache, timings } = await call('run_begin', { url, goal, browserRole: 'configuration' });
+  assert.deepEqual(editionRoute.order, ['flagship_api_query', 'flagship_formula_query', 'browser_run']);
+  assert.deepEqual(editionRoute.start, scriptCache.productDiscovery);
+  assert.deepEqual(editionRoute.start.arguments, { runId, operation: 'flagship_api_query',
+    args: { apiId: 'customers', application: 'test', data: { pageIndex: 1, pageSize: 100 },
+      select: ['code', 'name'], bankInfo: true, limit: 1 } });
+  assert.ok(timings.totalMs >= timings.roleMs && timings.routeMs >= 0);
+  const catalog = await call('product_query', { goal: '帮我找一家供应商' });
+  assert.equal(catalog.action, 'flagship_openapi');
+  assert.ok(catalog.operations.some(op => op.operation === 'flagship_api_batch'));
+  save([{ ...item, grants: [grant, { ...grant, application: 'second' }] }]);
+  const ambiguous = await call('run_begin', { url, goal, browserRole: 'configuration' });
+  assert.equal(ambiguous.editionRoute.start, undefined);
+  assert.equal(ambiguous.editionRoute.candidates.length, 2);
+  for (const goal of ['在页面查客户银行信息', '查询客户并修改银行账号', '查询没有银行信息的客户', '查员工审批流']) {
+    assert.notEqual((await call('run_begin', { url, goal })).editionRoute.action, 'flagship_openapi');
+  }
+  assert.equal((await call('run_get', { runId, view: 'status' })).executionCount, 0);
+  assert.equal(calls.run.length, 0);
+});
+
 async function waitForExecution(client, runId, executionId) {
   for (let attempt = 0; attempt < 30; attempt++) {
     const response = await client.callTool({ name: 'run_get', arguments: { runId, executionId } });
