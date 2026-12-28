@@ -9,7 +9,12 @@ const { advancedBindingFile } = require('./cli-login-env');
 
 const operation = 'openapi_release';
 const guidance = '单接口开放：用 openapi_release 传 apiId 和 application 默认预演。授权写入用 mode:apply，发布另用 plan-publish → publish。写入传同一 run 的 planExecutionId 和唯一 requestId，随后 verify 独立回读。';
-const matches = intent => /(?:开放|发布|授权|关联).{0,18}(?:接口|open\s*api)|(?:接口|open\s*api).{0,18}(?:开放|发布|授权|关联)/i.test(intent);
+const matches = intent => {
+  if (/openapi_release|单接口开放|接口开放给|开放该接口|开放此接口/i.test(intent)) return true;
+  // "通过/用/走/调用 开放接口" refers to calling an existing OpenAPI, not publishing or granting one.
+  const cleaned = intent.replace(/(?:优先)?(?:通过|使用|用|走|调用|经由)\s*开放接口/g, 'OpenAPI');
+  return /(?:开放|发布|授权|关联).{0,18}(?:接口|open\s*api)|(?:接口|open\s*api).{0,18}(?:开放|发布|授权|关联)/i.test(cleaned);
+};
 const script = pathToFileURL(require.resolve('../scripts/openapi-release.mjs')).href;
 const code = 'const api = await import(' + JSON.stringify(script) + '); return api.runBound(page, input);';
 const text = z.string().trim().min(1);

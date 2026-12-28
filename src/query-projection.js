@@ -6,10 +6,38 @@ function at(value, key) {
     obj != null && Object.hasOwn(obj, part) ? obj[part] : undefined, value);
 }
 
-function project(data, { rowsAt, select, groupBy, offset = 0, limit = 10 }) {
+// Look at the actual response, including sparse child tables. An ID, a
+// "default bank" flag or an empty child row is not evidence of bank details.
+function bankFilter(source) {
+  const seen = new Set();
+  const matched = new Set();
+  function inspect(row, prefix = '') {
+    if (Array.isArray(row)) return row.some(child => inspect(child, prefix));
+    if (!row || typeof row !== 'object') return false;
+    return Object.entries(row).some(([key, value]) => {
+      const path = prefix + key;
+      const field = key.replaceAll('_', '').toLowerCase();
+      if (/^(?:(?:cust(?:omer)?|supplier|open)?bank(?:name|account(?:no|number)?|acc(?:no|num)?|no|accounts|info)?|开户行|银行名称|银行账号|银行账户)$/.test(field) ||
+          (/bank|银行/i.test(prefix) && /^(?:account(?:no|number)?|accno|账号|开户行名称)$/.test(field))) {
+        seen.add(path);
+        if ((typeof value === 'string' && value.trim()) || (typeof value === 'number' && value > 0)) {
+          matched.add(path);
+          return true;
+        }
+      }
+      return inspect(value, path + '.');
+    });
+  }
+  const rows = source.filter(row => inspect(row));
+  return { rows, filter: { scanned: source.length, matchedBy: [...matched],
+    status: rows.length ? 'matched' : !source.length ? 'empty_page' : seen.size ? 'no_match_on_page' : 'bank_fields_not_returned' } };
+}
+
+function project(data, { rowsAt, select, groupBy, bankInfo, offset = 0, limit = 10 }) {
   const target = rowsAt ? at(data, rowsAt) : data;
   if (target === undefined) throw fail('NCC_API_ROWS_NOT_FOUND', '响应不含 rowsAt 路径。先不传 rowsAt，传 limit:0 查结构。');
-  const source = Array.isArray(target) ? target : target == null ? [] : [target];
+  const records = Array.isArray(target) ? target : target == null ? [] : [target];
+  const { rows: source, filter } = bankInfo ? bankFilter(records) : { rows: records };
   let list = source;
   if (groupBy) {
     const counts = new Map();
@@ -25,6 +53,7 @@ function project(data, { rowsAt, select, groupBy, offset = 0, limit = 10 }) {
   const sample = list[offset] ?? list[0];
   const columns = sample && typeof sample === 'object' ? Object.keys(sample) : [];
   const result = { count: source.length, ...(groupBy ? { groupBy, groups: list.length } : {}), offset, rows: [] };
+  if (filter) result.bankInfo = filter;
   if (!limit) {
     result.columns = columns.slice(0, 200);
     result.nested = Object.fromEntries(result.columns.flatMap(key => {

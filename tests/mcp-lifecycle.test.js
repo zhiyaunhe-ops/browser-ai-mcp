@@ -169,6 +169,87 @@ test('execution exposes the same catalog without creating runs or changing accep
   assert.equal(calls.run.length, 0);
 });
 
+test('flagship data discovery uses the verified account index, not a page or another identity', async t => {
+  const { adapter, calls } = makeAdapter();
+  const dataDir = temporaryDirectory();
+  const url = 'https://global.yonyoucloud.com/';
+  const env = { BROWSER_AI_CONFIG_PROFILE: 'Profile 4', BROWSER_AI_CLI_LOGIN_BINDING: JSON.stringify({
+    baseUrl: new URL(url).origin, tenantId: 'fixture', userKeys: ['config'],
+    profiles: { 'Profile 4': { userId: 'reader', userKey: 'config', browserRenew: true } }
+  }) };
+  const service = createService({ dataDir, egoAdapter: adapter, clientContext: { env } });
+  const key = JSON.stringify([2, 'fixture', [{ id: 'Profile 4', userId: 'reader' }]]);
+  service.store.put('uatDirectory', key, { at: Date.now(), runId: 'fixture-role',
+    assignments: [{ profileId: 'Profile 2', accountProfileId: 'Profile 4' }], signedOut: [] });
+  const dir = path.join(dataDir, 'flagship-openapi');
+  fs.mkdirSync(dir, { recursive: true });
+  const grant = { application: 'test', path: '/fixture/customer/list', published: true };
+  const item = { name: 'Customer List Query', apiId: 'customers', groups: [], grants: [grant],
+    contract: { method: 'POST', kind: 'query', path: grant.path, published: true } };
+  const save = items => fs.writeFileSync(path.join(dir, 'fixture_reader.json'),
+    JSON.stringify({ summary: { index: { at: 'fixture' } }, items }));
+  save([item, { ...item, apiId: 'write', contract: { ...item.contract, kind: 'write' } },
+    { ...item, apiId: 'old', grants: [{ ...grant, discarded: true }] }]);
+  const client = await withMcp(t, service);
+  const call = async (name, args) => {
+    const result = await client.callTool({ name, arguments: args });
+    assert.ok(!result.isError, result.structuredContent.data.message);
+    return result.structuredContent.data;
+  };
+  const goal = '查询一个有银行信息的客户';
+  const unbound = await call('run_begin', { url, goal });
+  assert.equal(unbound.editionRoute.requires, 'browserRole');
+  assert.equal(unbound.editionRoute.example.args.bankInfo, true);
+  assert.doesNotMatch(JSON.stringify(unbound), /fixture\/customer/);
+  const { runId, editionRoute, scriptCache, timings } = await call('run_begin', { url, goal, browserRole: 'configuration' });
+  assert.deepEqual(editionRoute.order, ['flagship_api_query', 'flagship_formula_query', 'browser_run']);
+  assert.deepEqual(editionRoute.start, scriptCache.productDiscovery);
+  assert.deepEqual(editionRoute.start.arguments, { runId, operation: 'flagship_api_query',
+    args: { apiId: 'customers', application: 'test', data: { pageIndex: 1, pageSize: 100 },
+      select: ['code', 'name'], bankInfo: true, limit: 1 } });
+  assert.ok(timings.totalMs >= timings.roleMs && timings.routeMs >= 0);
+  const catalog = await call('product_query', { goal: '帮我找一家供应商' });
+  assert.equal(catalog.action, 'flagship_openapi');
+  assert.ok(catalog.operations.some(op => op.operation === 'flagship_api_batch'));
+  save([{ ...item, grants: [grant, { ...grant, application: 'second' }] }]);
+  const ambiguous = await call('run_begin', { url, goal, browserRole: 'configuration' });
+  assert.equal(ambiguous.editionRoute.start, undefined);
+  assert.equal(ambiguous.editionRoute.candidates.length, 2);
+  for (const goal of ['在页面查客户银行信息', '查询客户并修改银行账号', '查询没有银行信息的客户', '查员工审批流']) {
+    assert.notEqual((await call('run_begin', { url, goal })).editionRoute.action, 'flagship_openapi');
+  }
+  // Real ASP UAT unindexed grants, negated browser/write phrases, formula read wording, and "通过开放接口" reads.
+  const deptGrant = { application: 'test', path: '/yonbip/digitalModel/basedoc/dept/list', published: true };
+  const custGrant = { application: 'test', path: '/yonbip/digitalModel/merchant/newlist', published: true };
+  fs.writeFileSync(path.join(dir, 'fixture_reader.json'), JSON.stringify({
+    summary: { asOf: 'fixture', granted: 2 },
+    items: [
+      { apiId: 'dept-flat', name: 'Department Condition Query - Flat Display', groups: [], grants: [deptGrant] },
+      { apiId: 'cust-newlist', name: 'Customer File List Query', groups: [], grants: [custGrant] },
+      { apiId: 'cust-del', name: 'Delete customer address', groups: [], grants: [{ ...custGrant, path: '/yonbip/merchant/delete' }] }
+    ]
+  }));
+  const deptRead = await call('run_begin', { url, browserRole: 'configuration',
+    goal: '只读查询部门列表前 5 条，优先通过开放接口查数，不要打开业务列表页面，不要修改任何数据' });
+  assert.equal(deptRead.editionRoute.action, 'flagship_openapi');
+  assert.equal(deptRead.editionRoute.indexPending, true);
+  assert.equal(deptRead.editionRoute.start.arguments.operation, 'flagship_api_catalog');
+  assert.equal(deptRead.editionRoute.candidates[0].apiId, 'dept-flat');
+  const formulaRead = await call('run_begin', { url, browserRole: 'configuration',
+    goal: '只读查询客户对象主键的 4 个字段，优先走最快的只读接口或公式方式，不要打开浏览器业务页面，禁止修改任何数据' });
+  assert.equal(formulaRead.editionRoute.action, 'flagship_openapi');
+  assert.equal(formulaRead.editionRoute.candidates[0].apiId, 'cust-newlist');
+  assert.equal(formulaRead.editionRoute.formulaExample.operation, 'flagship_formula_query');
+  const custBankRead = await call('run_begin', { url, browserRole: 'configuration',
+    goal: '在 ASP UAT（configuration 配置账号）只读查询一个已维护银行信息的客户，返回客户编码、客户名称。禁止修改、保存、删除或写入任何业务数据' });
+  assert.equal(custBankRead.editionRoute.action, 'flagship_openapi');
+  assert.equal(custBankRead.editionRoute.candidates[0].apiId, 'cust-newlist');
+  const releaseGoal = await call('run_begin', { url, goal: '单接口开放：把接口 dept-flat 授权给应用 test' });
+  assert.equal(releaseGoal.editionRoute.action, 'api_release');
+  assert.equal((await call('run_get', { runId, view: 'status' })).executionCount, 0);
+  assert.equal(calls.run.length, 0);
+});
+
 async function waitForExecution(client, runId, executionId) {
   for (let attempt = 0; attempt < 30; attempt++) {
     const response = await client.callTool({ name: 'run_get', arguments: { runId, executionId } });

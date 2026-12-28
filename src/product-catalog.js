@@ -8,11 +8,12 @@ const { supportsYonbuilder } = require('./yonbuilder-specialties');
 const { specialties } = require('./business-routing');
 const flagship = require('./flagship-catalog');
 const advanced = require('./advanced-catalog');
+const { readIntent, readRoute } = require('./flagship-read');
 
 const MISSING_EDITION = '当前是普通网页。使用产品工具时，用新的 requestId 调用 run_begin，在 domain_tag 指定产品版本，再用新的 runId 查询。';
 const invalid = message => Object.assign(new Error(message), { code: 'INVALID_ARGUMENT' });
 
-function editionRoute(run, yonbuilderActions = Object.keys(flagship.defaultGroups), lookupOnly = false) {
+function editionRoute(run, yonbuilderActions = Object.keys(flagship.defaultGroups), lookupOnly = false, service) {
   const edition = run?.domain_tag;
   if (!edition) return { edition: null, editionRequired: true, recommendedDefault: DEFAULT_EDITION,
     productToolActions: [], next: '普通网页直接用 browser_run.web。' + MISSING_EDITION };
@@ -21,6 +22,9 @@ function editionRoute(run, yonbuilderActions = Object.keys(flagship.defaultGroup
     if (flagship.actionFor(run.goal || '') === 'api_release')
       return { edition: productEdition(edition), productToolActions: yonbuilderActions,
         action: 'api_release', next: require('./openapi-release').guidance };
+    const target = !lookupOnly && !run.criteria?.length && readIntent(run.scriptContext?.intent || run.goal || '');
+    if (target) return { edition: productEdition(edition), productToolActions: yonbuilderActions,
+      ...readRoute(run, target, service) };
     return { edition: productEdition(edition), productToolActions: yonbuilderActions,
       next: '用 product_tools 传本次 runId 和 action。字段入口查 fields；同一 PC 模板的多个字段用 config_sync/snapshot 一次传 select，修改先 preview 再 apply 并独立回读。' };
   }

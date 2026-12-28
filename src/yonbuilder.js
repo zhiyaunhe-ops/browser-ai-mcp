@@ -51,6 +51,54 @@ function fail(code, message, candidates) {
   throw Object.assign(new Error(message), { code, candidates });
 }
 
+// Only construct getValue reads. The lookup value is a parameter, never formula source.
+function registerFormula(operations, service, invoke = cli) {
+  const bound = createSessionRouter(service, invoke);
+  const runSessions = new Map();
+  const SESSION_TTL_MS = 5 * 60 * 1000;
+  const field = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+  const fieldPath = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/);
+  operations.set('flagship_formula_query', {
+    description: '业务接口缺字段且已知唯一键时，用已绑定身份批量读取 getValue。uri 为对象全名，key 为键字段，value 为键值，fields 支持普通字段与点号关联路径（如 merchantId.code），一次列齐。同 run 内复用已核验只读会话。',
+    schema: z.object({ runId: word, uri: z.string().regex(/^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+$/),
+      key: field, value: word, fields: z.array(fieldPath).min(1).max(12) }).strict(),
+    async method({ runId, uri, key, value, fields }) {
+      const started = performance.now();
+      const run = service.run(runId);
+      const cacheKey = `${runId}\0${run.accountProfileId || run.profileId || ''}`;
+      const cached = runSessions.get(cacheKey);
+      let selected = cached && cached.until > Date.now() ? cached.selected : null;
+      const reusedSession = Boolean(selected);
+      if (!selected) {
+        selected = await bound({ runId });
+        if (!selected) fail('CLI_PROFILE_REQUIRED', 'Use a run with a verified CLI identity.');
+        runSessions.set(cacheKey, { selected, until: Date.now() + SESSION_TTL_MS });
+      }
+      const ready = performance.now();
+      const unique = [...new Set(fields)];
+      const results = [];
+      try {
+        for (let i = 0; i < unique.length; i += 3) {
+          const batch = await Promise.all(unique.slice(i, i + 3).map(async name => {
+            const input = { uri, formula: `getValue('${uri}','${name}','${key}',lookupValue)`, params: { lookupValue: value } };
+            const before = performance.now();
+            const result = await invoke('bip-cli', ['formula', 'execute', '--input', JSON.stringify(input),
+              '--format', 'json', '--session-id', selected.sessionId], selected.dir);
+            return { field: name, result, cliMs: Math.round(performance.now() - before) };
+          }));
+          results.push(...batch);
+        }
+      } catch (error) {
+        runSessions.delete(cacheKey);
+        throw error;
+      }
+      const end = performance.now();
+      return { results, reusedSession, timings: { sessionMs: Math.round(ready - started),
+        cliMs: Math.round(end - ready), totalMs: Math.round(end - started) } };
+    }
+  });
+}
+
 function registerYonbuilder(register, service, invoke = cli) {
   const bound = createSessionRouter(service, invoke);
   async function session(a) {
@@ -316,4 +364,4 @@ function registerYonbuilderWorkflow(register, service, bound = createSessionRout
   });
 }
 
-module.exports = { registerYonbuilder, registerYonbuilderWorkflow };
+module.exports = { registerYonbuilder, registerYonbuilderWorkflow, registerFormula };

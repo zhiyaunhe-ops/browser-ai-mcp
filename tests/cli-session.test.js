@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const { mkdtemp, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { registerYonbuilder } = require('../src/yonbuilder');
+const { registerYonbuilder, registerFormula } = require('../src/yonbuilder');
 const { productCatalog } = require('../src/product-catalog');
 const { cliFailure } = require('../src/cli-error');
 const { managed } = require('../src/cli-session');
@@ -67,8 +67,41 @@ async function setup(t) {
   const catalog = productCatalog(() => {}, service, 'execution');
   const bound = registerYonbuilder(catalog.add, service, invoke);
   const call = (action, operation, args, runId = 'pinned') => catalog.read({ action, operation, args, runId });
-  return { state, call, bound };
+  const operations = new Map();
+  registerFormula(operations, service, invoke);
+  return { state, call, bound, formula: operations.get('flagship_formula_query') };
 }
+
+test('formula fields share one identity verification and keep lookup values out of expressions', async t => {
+  const { state, formula } = await setup(t);
+  state.verified = true;
+  const args = { runId: 'pinned', uri: 'demo.Customer', fields: ['name', 'code', 'name'], key: 'id', value: "A'B" };
+  const result = await formula.method(formula.schema.parse(args));
+  assert.equal(state.probes, 1);
+  assert.equal(state.calls.length, 2);
+  assert.equal(result.reusedSession, false);
+  assert.deepEqual(result.results.map(r => r.field), ['name', 'code']);
+  assert.ok(result.timings.totalMs >= result.timings.sessionMs);
+  const input = JSON.parse(state.calls[0][3]);
+  assert.equal(input.formula, "getValue('demo.Customer','name','id',lookupValue)");
+  assert.equal(input.params.lookupValue, args.value);
+  // Dotted relation paths are accepted, and a second call in the same run reuses the verified session.
+  assert.equal(formula.schema.safeParse({ ...args, fields: ['merchantDetails.stopstatus', 'merchantId.code'] }).success, true);
+  assert.equal(formula.schema.safeParse({ ...args, fields: ["merchantDetails.stopstatus','bad"] }).success, false);
+  assert.equal(formula.schema.safeParse({ ...args, key: "id','bad" }).success, false);
+  const reused = await formula.method({ ...args, fields: ['merchantDetails.stopstatus'] });
+  assert.equal(reused.reusedSession, true);
+  assert.equal(reused.timings.sessionMs, 0);
+  assert.equal(state.probes, 1);
+  state.businessError = true;
+  await assert.rejects(formula.method({ ...args, fields: ['a', 'b', 'c', 'd'] }), /401/);
+  assert.equal(state.calls.length, 6);
+  // Error evicts the cached session so the next call verifies identity again.
+  state.businessError = false;
+  const refreshed = await formula.method({ ...args, fields: ['code'] });
+  assert.equal(refreshed.reusedSession, false);
+  assert.equal(state.probes, 2);
+});
 
 test('all catalog CLI paths inherit the run identity, even when the default belongs to someone else', async t => {
   const { call, state, bound } = await setup(t);

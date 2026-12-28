@@ -245,6 +245,7 @@ function createMcpServer(service, toolset = 'execution', employeeRouteSnapshot =
     ...(yoncode ? { continueFromRunId: text.optional().describe('YonCode only. Continue a previous run in its retained Ego space in the same application.') } : {}),
     improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
   }, async ({ catalog: group, designQuery, employeeRoute, ...args }) => {
+    const started = performance.now();
     const generated = args.requestId === undefined ? { requestId: 'begin-' + randomUUID() } : {};
     Object.assign(args, generated);
     if (!args.url) {
@@ -278,9 +279,12 @@ function createMcpServer(service, toolset = 'execution', employeeRouteSnapshot =
       args.browserRole = await employeeRouteRole(JSON.parse(clientEnv().BROWSER_AI_CLI_LOGIN_BINDING));
     }
     const request = route ? { ...args, employeeRoute: route.target } : args;
+    const roleStart = performance.now();
     const resolved = args.browserRole && !service.request('run_begin', null, request).previous
       ? await require('./uat-route').resolveRole(service, request) : undefined;
+    const beginStart = performance.now();
     const run = service.begin(request, undefined, resolved);
+    const beginEnd = performance.now();
     Object.assign(run, generated);
     if (!group && !designQuery && !isAdvancedEdition(run.domain_tag) && clientEnv().BROWSER_AI_CLI_LOGIN_BINDING) {
       const binding = JSON.parse(clientEnv().BROWSER_AI_CLI_LOGIN_BINDING);
@@ -312,7 +316,14 @@ function createMcpServer(service, toolset = 'execution', employeeRouteSnapshot =
     const actions = catalog.yonbuilderActions();
     const { runId, domain_tag: edition } = run;
     const lookup = catalogLookup(run, actions);
-    const edRoute = editionRoute(run, actions, !!lookup || !!group);
+    const routeStart = performance.now();
+    const edRoute = editionRoute(run, actions, !!lookup || !!group || !!designQuery, service);
+    if (edRoute.action === 'flagship_openapi' && !lookup && !group && !designQuery) {
+      const end = performance.now();
+      run.timings = { roleMs: Math.round(beginStart - roleStart), beginMs: Math.round(beginEnd - beginStart),
+        routeMs: Math.round(end - routeStart), totalMs: Math.round(end - started) };
+      if (edRoute.start) run.scriptCache = { ...run.scriptCache, productDiscovery: edRoute.start };
+    }
     if (group && edRoute.productToolActions.includes(group)) {
       const lookupResult = await catalog.read({ runId, action: group });
       return { ...generated, runId, edition, lookupResult };
