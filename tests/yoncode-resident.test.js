@@ -215,3 +215,54 @@ test('disconnect retains pending round, parks only its own space and never repla
   assert.equal(b.run(other.runId).cleanup.state, 'not_requested');
   b.close();
 });
+
+test('registered native stdio handoff rejects a failed readback and verifies a later matching receipt', {
+  skip: process.platform !== 'win32' || (!process.env.BROWSER_AI_TEST_STDIO && !existsSync(binary)),
+  timeout: 30000
+}, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'browser-acceptance-native-'));
+  const env = { ...process.env, BROWSER_AI_DATA_DIR: directory, BROWSER_AI_PROCEDURES_DIR: '' };
+  const client = new Client({ name: 'acceptance-fixture', version: '1' });
+  const control = action => JSON.parse(execFileSync(process.execPath,
+    [require.resolve('../src/yoncode-resident'), action], { env, timeout: 5000, windowsHide: true }));
+  let connected = false;
+  t.after(async () => {
+    if (connected) {
+      await client.close();
+      if (control('--stop-idle').draining) rmSync(directory, { recursive: true, force: true, maxRetries: 4 });
+    } else rmSync(directory, { recursive: true, force: true });
+  });
+
+  // Seed only the independent, local test DB. No Ego page is opened or accessed.
+  const fixture = createService({ dataDir: directory, waitMs: 1000, egoAdapter: {
+    async run(execution) { return { state: 'succeeded', executionStopped: true, result: execution.args }; }
+  } });
+  const record = { id: 'toy-1', saved: true };
+  const { runId } = fixture.begin({ requestId: 'native-fixture', url: 'https://example.test', goal: 'Verify record',
+    criteria: [{ id: 'verified-save', path: 'record', equals: record }] });
+  try {
+    await fixture.browserRun({ runId, requestId: 'toy-write', purpose: 'execute', code: 'return input;', args: { banner: 'saved' } });
+    const denied = await fixture.browserRun({ runId, requestId: 'toy-denied', purpose: 'observe',
+      code: 'return input;', args: { ok: false, error: 'readback_failed', record } });
+    assert.equal(denied.observationId, undefined);
+    // Legacy persisted records still cannot certify the readback.
+    fixture.store.put('observation', 'legacy-failure', { observationId: 'legacy-failure', runId,
+      sequence: denied.sequence, executionId: denied.executionId, observedAt: 10, value: denied.result });
+    const recovered = await fixture.browserRun({ runId, requestId: 'toy-recovered', purpose: 'observe',
+      code: 'return input;', args: { ok: true, record } });
+    assert.ok(recovered.observationId);
+    await client.connect(new StdioClientTransport({ command: binary,
+      args: [process.execPath, require.resolve('../src/stdio-setup'), '--tools', 'execution', '--yoncode'], env }));
+    connected = true;
+    const finish = (requestId, observationId) => client.callTool({ name: 'run_finish', arguments: {
+      runId, requestId, outcome: 'succeeded', verification: [{ criterionId: 'verified-save', observationId }]
+    } });
+    const rejected = await finish('native-bad', 'legacy-failure');
+    assert.equal(rejected.isError, true);
+    assert.equal(rejected.structuredContent.data.code, 'VERIFICATION_REQUIRED');
+    const accepted = await finish('native-good', recovered.observationId);
+    assert.notEqual(accepted.isError, true, JSON.stringify(accepted));
+    assert.equal(accepted.structuredContent.data.outcome, 'succeeded');
+    assert.equal(accepted.structuredContent.data.state, 'completed');
+  } finally { fixture.close(); }
+});

@@ -1,6 +1,6 @@
 'use strict';
 
-const { acceptanceProgress, valueAt, fresh, matchesValue } = require('./acceptance-progress');
+const { acceptanceProgress, valueAt, fresh, matchesValue, readbackUsable } = require('./acceptance-progress');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -280,7 +280,7 @@ class BrowserService {
         expected: criterion.check === 'nonEmptyArray' ? { check: criterion.check } : small(criterion.equals) };
       const ref = verification.find(v => v.criterionId === criterion.id);
       const observation = ref && this.store.get('observation', ref.observationId);
-      if (!observation || observation.runId !== run.runId) return { ...target, found: false };
+      if (!observation || observation.runId !== run.runId || !readbackUsable(observation.value)) return { ...target, found: false };
       const { found, value } = valueAt(observation.value, criterion.path);
       return { ...target, observationId: observation.observationId, executionId: observation.executionId,
         observedAt: observation.observedAt, found, afterLastWrite: fresh(observation.sequence, step, run.lastWriteSequence),
@@ -717,7 +717,7 @@ class BrowserService {
         const execution = previous.find(e => e.executionId === resolution.executionId);
         const observation = this.store.get('observation', resolution.observationId);
         if (!execution || execution.state !== 'outcome_unknown' || !execution.executionStopped ||
-          !observation || observation.runId !== run.runId || observation.sequence <= execution.sequence) throw problem('INVALID_RESOLUTION', 'Resolve a stopped unknown execution using a later same-run observation');
+          !observation || observation.runId !== run.runId || !readbackUsable(observation.value) || observation.sequence <= execution.sequence) throw problem('INVALID_RESOLUTION', 'Resolve a stopped unknown execution using a later same-run observation');
         required(resolution.note, 'resolution.note');
         const value = { observationId: resolution.observationId, note: resolution.note };
         if (execution.resolution && !isDeepStrictEqual(execution.resolution, value)) throw problem('REQUEST_CONFLICT', 'The unknown execution already has a different resolution');
@@ -989,7 +989,7 @@ class BrowserService {
           execution.memoPageLabel = result.pageContext.pageLabel || execution.pageLabel;
         }
       }
-      if (result.state === 'succeeded' && execution.purpose === 'observe' && !execution.observationId) {
+      if (result.state === 'succeeded' && execution.purpose === 'observe' && !execution.observationId && readbackUsable(result.result)) {
         const observationId = this.id();
         execution.observationId = observationId;
         const observation = { observationId, runId: run.runId, executionId,
@@ -1234,8 +1234,9 @@ class BrowserService {
       if (args.partialHandoff) {
         if (args.outcome !== 'unknown') throw problem('INVALID_ARGUMENT', 'partialHandoff requires outcome unknown');
         for (const step of args.partialHandoff.observedSteps) {
-          if (this.store.get('observation', step.observationId)?.runId !== run.runId) {
-            throw problem('INVALID_ARGUMENT', 'Each observed step must reference an observation from this run');
+          const observation = this.store.get('observation', step.observationId);
+          if (observation?.runId !== run.runId || !readbackUsable(observation.value)) {
+            throw problem('INVALID_ARGUMENT', 'Each observed step must reference a successful observation from this run');
           }
         }
       }
