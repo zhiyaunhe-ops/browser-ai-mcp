@@ -17,6 +17,16 @@ test('join grants by stable ID, retaining alternate groups and grant-only entrie
   assert.equal(find({ items }, { application: 'One', keyword: 'orders' }).matched, 1);
   assert.equal(find({ items }, { granted: false }).items[0].apiId, 'b');
   assert.equal(find({ items }, { granted: true, offset: 1 }).items[0].apiId, 'c');
+  // Bilingual and multi-word search finds English APIs from Chinese queries and ranks non-_copy first.
+  const biItems = [
+    { apiId: 'd1', name: 'Department List_copy', groups: [], grants: [{ application: 'One', path: '/dept/list', published: true }] },
+    { apiId: 'd2', name: 'Department Condition Query', groups: [], grants: [{ application: 'One', path: '/basedoc/dept/list', published: true }] },
+    { apiId: 'w1', name: 'Batch Modification of Role Status', groups: [], grants: [{ application: 'One', path: '/role/hiden', published: true }] }
+  ];
+  const deptHit = find({ items: biItems }, { keyword: '部门 列表', granted: true });
+  assert.equal(deptHit.matched, 2);
+  assert.equal(deptHit.items[0].apiId, 'd2');
+  assert.equal(find({ items: biItems }, { keyword: '角色 状态', granted: true }).items[0].apiId, 'w1');
 });
 
 test('keep sparse rows across the flagship recordList envelope', () => {

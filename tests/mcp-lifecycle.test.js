@@ -215,25 +215,38 @@ test('flagship data discovery uses the verified account index, not a page or ano
   const ambiguous = await call('run_begin', { url, goal, browserRole: 'configuration' });
   assert.equal(ambiguous.editionRoute.start, undefined);
   assert.equal(ambiguous.editionRoute.candidates.length, 2);
-  for (const goal of ['在页面查客户银行信息', '查询客户并修改银行账号', '查询没有银行信息的客户', '查员工审批流']) {
+  for (const goal of ['在页面查客户银行信息', '查询没有银行信息的客户', '查员工审批流']) {
     assert.notEqual((await call('run_begin', { url, goal })).editionRoute.action, 'flagship_openapi');
   }
-  // Real ASP UAT unindexed grants, negated browser/write phrases, formula read wording, and "通过开放接口" reads.
+  // Write/update intents also route to flagship_openapi Tier 1, but never auto-execute.
+  const writeUnbound = await call('run_begin', { url, goal: '查询客户并修改银行账号' });
+  assert.equal(writeUnbound.editionRoute.action, 'flagship_openapi');
+  assert.equal(writeUnbound.editionRoute.intentKind, 'write');
+  assert.equal(writeUnbound.editionRoute.requires, 'browserRole');
+  assert.equal(writeUnbound.editionRoute.executeExample.operation, 'flagship_api_execute');
+  // Real ASP UAT unindexed grants, negated browser/write phrases, formula read wording, write candidates, and "通过开放接口" reads.
   const deptGrant = { application: 'test', path: '/yonbip/digitalModel/basedoc/dept/list', published: true };
   const custGrant = { application: 'test', path: '/yonbip/digitalModel/merchant/newlist', published: true };
+  const rejectGrant = { application: 'test', path: '/yonbip/digitalModel/openapi/runtime/ext/procesInstances/reject', published: true };
+  const approveGrant = { application: 'test', path: '/yonbip/digitalModel/openapi/runtime/ext/tasks/batch', published: true };
+  const roleStatusGrant = { application: 'test', path: '/yonbip/digitalModel/role/hiden', published: true };
   fs.writeFileSync(path.join(dir, 'fixture_reader.json'), JSON.stringify({
-    summary: { asOf: 'fixture', granted: 2 },
+    summary: { asOf: 'fixture-v85', granted: 5 },
     items: [
       { apiId: 'dept-flat', name: 'Department Condition Query - Flat Display', groups: [], grants: [deptGrant] },
       { apiId: 'cust-newlist', name: 'Customer File List Query', groups: [], grants: [custGrant] },
-      { apiId: 'cust-del', name: 'Delete customer address', groups: [], grants: [{ ...custGrant, path: '/yonbip/merchant/delete' }] }
+      { apiId: 'cust-del', name: 'Delete customer address', groups: [], grants: [{ ...custGrant, path: '/yonbip/merchant/delete' }] },
+      { apiId: 'wf-reject', name: 'Return the pending task to the specified stage (including the opening state)', groups: [], grants: [rejectGrant] },
+      { apiId: 'wf-approve', name: 'Batch Approve', groups: [], grants: [approveGrant] },
+      { apiId: 'role-status', name: 'Batch Modification of Role Status', groups: [], grants: [roleStatusGrant] }
     ]
   }));
   const deptRead = await call('run_begin', { url, browserRole: 'configuration',
     goal: '只读查询部门列表前 5 条，优先通过开放接口查数，不要打开业务列表页面，不要修改任何数据' });
   assert.equal(deptRead.editionRoute.action, 'flagship_openapi');
+  assert.equal(deptRead.editionRoute.intentKind, 'read');
   assert.equal(deptRead.editionRoute.indexPending, true);
-  assert.equal(deptRead.editionRoute.start.arguments.operation, 'flagship_api_catalog');
+  assert.equal(deptRead.editionRoute.start.arguments.operation, 'flagship_api_describe');
   assert.equal(deptRead.editionRoute.candidates[0].apiId, 'dept-flat');
   const formulaRead = await call('run_begin', { url, browserRole: 'configuration',
     goal: '只读查询客户对象主键的 4 个字段，优先走最快的只读接口或公式方式，不要打开浏览器业务页面，禁止修改任何数据' });
@@ -244,6 +257,19 @@ test('flagship data discovery uses the verified account index, not a page or ano
     goal: '在 ASP UAT（configuration 配置账号）只读查询一个已维护银行信息的客户，返回客户编码、客户名称。禁止修改、保存、删除或写入任何业务数据' });
   assert.equal(custBankRead.editionRoute.action, 'flagship_openapi');
   assert.equal(custBankRead.editionRoute.candidates[0].apiId, 'cust-newlist');
+  // Harvested real write/update cases: batch approve, return pending bill, update role status.
+  const wfApprove = await call('run_begin', { url, browserRole: 'configuration',
+    goal: '把报账系统在途审批任务批量审批通过' });
+  assert.equal(wfApprove.editionRoute.action, 'flagship_openapi');
+  assert.equal(wfApprove.editionRoute.intentKind, 'write');
+  assert.equal(wfApprove.editionRoute.candidates[0].apiId, 'wf-approve');
+  assert.equal(wfApprove.editionRoute.start.arguments.operation, 'flagship_api_describe');
+  const roleStatus = await call('run_begin', { url, browserRole: 'configuration',
+    goal: '准备修改角色状态（启用或停用角色）：请先定位对应的已授权开放接口' });
+  assert.equal(roleStatus.editionRoute.action, 'flagship_openapi');
+  assert.equal(roleStatus.editionRoute.intentKind, 'write');
+  assert.equal(roleStatus.editionRoute.candidates[0].apiId, 'role-status');
+  assert.equal(roleStatus.editionRoute.start.arguments.operation, 'flagship_api_describe');
   const releaseGoal = await call('run_begin', { url, goal: '单接口开放：把接口 dept-flat 授权给应用 test' });
   assert.equal(releaseGoal.editionRoute.action, 'api_release');
   assert.equal((await call('run_get', { runId, view: 'status' })).executionCount, 0);

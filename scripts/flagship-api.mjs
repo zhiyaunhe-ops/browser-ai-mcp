@@ -15,7 +15,21 @@ async function until(page, probe, label, arg, timeout = 16000) {
 }
 
 async function workbench(page, binding, service) {
-  await page.goto(binding.origin || 'https://global.yonyoucloud.com/', { waitUntil: 'domcontentloaded' });
+  const origin = (binding.origin || 'https://global.yonyoucloud.com').replace(/\/+$/, '');
+  const fast = await page.evaluate(async ({ origin, tenantId, userId, service }) => {
+    if (location.origin !== origin || !window.diworkContext) return false;
+    if (service && (!window.handlers?.openService || !document.querySelector('button'))) return false;
+    const ctx = await window.diworkContext();
+    if (!ctx?.userid) return false;
+    if (ctx.userid !== userId || ctx.tenantid !== tenantId) throw Error('Identity mismatch');
+    if (service) window.handlers.openService({ serviceCode: service, type: { needSkipFilter: true } });
+    return true;
+  }, { origin, tenantId: binding.tenantId, userId: binding.userId, service }).catch(err => {
+    if (String(err?.message || '').includes('Identity mismatch')) throw err;
+    return false;
+  });
+  if (fast) return;
+  await page.goto(origin + '/', { waitUntil: 'domcontentloaded' });
   await until(page, async ({ tenantId, userId, service }) => {
     if (!window.diworkContext || !window.handlers?.openService || !document.querySelector("button")) return false;
     const ctx = await window.diworkContext();
@@ -172,11 +186,17 @@ async function indexContracts(page, catalog, file) {
 // Sign only the official selfAppAuth challenge. Never return a key, secret or
 // reusable session to the caller or write one to an execution artifact.
 export async function prepare(page, { binding, application, apiId, path, publicKey }) {
+  if (!publicKey) {
+    // Token is already cached; only verify the bound workbench session and live API definition.
+    await workbench(page, binding);
+    const [def] = await definitions(page, [apiId]);
+    if (def.path !== path || !def.published) throw Error('Publication or path changed');
+    return { definition: def };
+  }
   const names = await apps(page, binding);
   if (names.filter(n => n === application).length !== 1) throw Error('Enabled application not unique');
   const [def] = await definitions(page, [apiId]);
   if (def.path !== path || !def.published) throw Error('Publication or path changed');
-  if (!publicKey) return { definition: def };
   await page.evaluate(name => {
     const link = [...document.querySelectorAll('a[title]')].find(a => a.offsetWidth && a.innerText === name);
     link.click();
@@ -217,19 +237,22 @@ export async function prepare(page, { binding, application, apiId, path, publicK
 }
 
 export async function perform(page, input) {
-  const { binding, action, apiId, file } = input;
+  const { binding, action, apiId, apiIds, file } = input;
   if (action === 'sync') return sync(page, input);
   const catalog = JSON.parse(await fs.readFile(file, 'utf8'));
   if (action === 'index') {
     await workbench(page, binding);
     return indexContracts(page, catalog, file);
   }
-  const item = catalog.items.find(row => row.apiId === apiId);
-  if (!item) throw Error('API not in catalog');
   if (action === 'describe') {
+    const ids = apiIds?.length ? [...new Set(apiIds)] : [apiId];
+    for (const id of ids) {
+      if (!catalog.items.some(row => row.apiId === id)) throw Error('API not in catalog: ' + id);
+    }
     await workbench(page, binding);
-    const [def] = await definitions(page, [apiId], true);
-    return { ...def, ...contract(def) };
+    const defs = await definitions(page, ids, true);
+    const enriched = defs.map(def => ({ ...def, ...contract(def) }));
+    return apiIds?.length ? { definitions: enriched } : enriched[0];
   }
   throw Error('Unknown portal operation');
 }
