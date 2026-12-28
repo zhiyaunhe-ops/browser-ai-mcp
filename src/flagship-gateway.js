@@ -1,6 +1,6 @@
 'use strict';
 
-const { generateKeyPairSync, privateDecrypt, randomUUID } = require('node:crypto');
+const { createHmac, generateKeyPairSync, privateDecrypt, randomUUID } = require('node:crypto');
 const { project } = require('./query-projection');
 
 const origin = 'https://global.yonyoucloud.com';
@@ -35,7 +35,11 @@ async function request(url, init) {
 
 async function authenticate(proof, privateKey) {
   const signed = privateDecrypt({ key: privateKey, oaepHash: 'sha256' }, Buffer.from(proof, 'base64'));
-  const params = new URLSearchParams(JSON.parse(signed.toString('utf8')));
+  return exchange(JSON.parse(signed.toString('utf8')));
+}
+
+async function exchange(fields) {
+  const params = new URLSearchParams(fields);
   const { data, code } = await request(origin + '/iuap-api-auth/open-auth/selfAppAuth/base/v1/getAccessToken?' + params);
   if (!['00000', '200'].includes(code) || !data?.access_token) throw Error('Application authentication failed: ' + safeCode(code));
   const seconds = Math.min(Number(data.expire) || 600, 3600);
@@ -63,8 +67,21 @@ function checkNumbers(value) {
   if (value && typeof value === 'object') Object.values(value).forEach(checkNumbers);
 }
 
+function rememberDefinition({ binding, application, revision, apiId, path }, definition) {
+  try {
+    const def = contract(definition);
+    if (!def.published || def.path !== path || def.operation !== 'flagship_api_query') return false;
+    const key = JSON.stringify([binding.tenantId, binding.userId, application]);
+    const target = JSON.stringify([key, revision, apiId, path]);
+    verified.set(target, def);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function query(service, context, args, grant, send = request) {
-  const { runId, binding, profileId, moduleUrl, revision } = context;
+  const { runId, binding, profileId, moduleUrl, revision, indexedContract } = context;
   const { apiId, data, requestId, resolutions } = args;
   const write = context.write === true;
   const started = context.started ?? performance.now();
@@ -79,6 +96,9 @@ async function query(service, context, args, grant, send = request) {
     requestId: randomUUID(), purpose: 'observe', timeoutMs: 60000, args: input });
   let session = tokens.get(key);
   const cached = session?.until > Date.now();
+  if (!write && cached && !verified.has(target) && indexedContract) {
+    rememberDefinition({ binding, application: grant.application, revision, apiId, path: grant.path }, indexedContract);
+  }
   if (write || !cached || !verified.has(target)) {
     // Only an ephemeral public key enters the workbench. A signed proof is single-use
     // here; the application secret stays in the authorized portal.
@@ -154,4 +174,23 @@ async function query(service, context, args, grant, send = request) {
   return service.browserRun(round(tool, { ...args, application: grant.application }), { waitMs: 35000, read });
 }
 
-module.exports = { resolveGrant, query };
+// A provisioned application can read a pinned, published query without a portal session.
+async function applicationReader(definition, appKey, appSecret) {
+  const def = contract(definition);
+  const billList = def.method === 'POST' && def.contentType === 'application/json' &&
+    /^\/yonbip\/znbz\/rbsm\/api\/bill\/(expensebill|travelexpbill|loanbill|returnbill)\/list$/.test(def.path);
+  if (def.operation !== 'flagship_api_query' || !(def.method === 'GET' || billList))
+    throw Error('Expected published GET or bill list query');
+  const timestamp = String(Date.now());
+  const signature = createHmac('sha256', appSecret).update('appKey' + appKey + 'timestamp' + timestamp).digest('base64');
+  const session = await exchange({ appKey, timestamp, signature });
+  return async data => {
+    const { url, init } = buildRequest(def, { data });
+    url.searchParams.set('access_token', session.token);
+    const reply = await request(url, init);
+    if (reply.code !== '200') throw Error('Gateway query failed: ' + safeCode(reply.code));
+    return reply.data;
+  };
+}
+
+module.exports = { resolveGrant, query, applicationReader, rememberDefinition };

@@ -3,7 +3,7 @@
 const { isAdvancedEdition } = require('./product-edition');
 const { z } = require('zod');
 const { specialties, specialistBrief } = require('./business-routing');
-const { readIntent } = require('./flagship-read');
+const { apiIntent } = require('./flagship-read');
 
 const release = require('./openapi-release');
 
@@ -40,7 +40,7 @@ function actionFor(intent) {
   if (/(?:字段.{0,16}(?:必填|预演|修改|读取)|(?:读取|查看|预演|修改).{0,6}字段)/.test(intent)) return 'fields';
   if (/通用申请单|工作台节点|模板列表|查询企业级模板/.test(intent)) return 'workbench';
   if (/设计器|原生动作/.test(intent)) return 'designer';
-  if (readIntent(intent)) return 'flagship_openapi';
+  if (apiIntent(intent)) return 'flagship_openapi';
 }
 
 function create(register, service, toolset, readProductTools) {

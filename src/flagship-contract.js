@@ -5,7 +5,7 @@
 function classify(def) {
   const title = (def.name || '').replaceAll('_', ' ');
   const read = /\b(query|inquiry|retrieve|lookup|search|obtain|details?|polling|pagination|fetch|get)\b|查询|获取|详情|列表查询|读取/i.test(title);
-  const change = /\b(preserv\w*|sav\w*|delet\w*|creat\w*|updat\w*|add|insert|edit|chang\w*|submit\w*|submission|withdraw\w*|issue|accession|activat\w*|disable\w*|enable\w*|deactivat\w*|import|upload|send|push|sync\w*|review|approve|audit|cancel|modify|execute|set|remove|clear|generate|trigger|post)\b|新增|保存|修改|删除|更新|提交|审批|审核|作废|写入|上传|下发|同步|生成|推送|启用|停用|设置/i.test(title);
+  const change = /\b(preserv\w*|sav\w*|delet\w*|creat\w*|updat\w*|add|insert|edit|chang\w*|submit\w*|submission|withdraw\w*|issue|accession|activat\w*|disable\w*|enable\w*|deactivat\w*|import|upload|send|push|sync\w*|review|approve|audit|cancel|modif\w*|reject\w*|return\w*|execute|set|remove|clear|generate|trigger|post)\b|新增|保存|修改|删除|更新|提交|审批|审核|退回|驳回|作废|写入|上传|下发|同步|生成|推送|启用|停用|设置/i.test(title);
   if ([4, 5, 6, 7].includes(def.apiType)) return 'write';
   if (/delet\w* (record|progress|result).*query|删除结果查询/i.test(title)) return 'query';
   if (change) return 'write';
