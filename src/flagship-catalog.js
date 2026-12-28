@@ -31,7 +31,7 @@ const guidance = {
 
 function actionFor(intent) {
   if (release.matches(intent)) return 'api_release';
-  if (/openapi|开放平台/i.test(intent)) return 'flagship_openapi';
+  if (/openapi|开放平台|开放接口/i.test(intent)) return 'flagship_openapi';
   if (/交互规则/.test(intent)) return 'rule';
   if (/模板/.test(intent) && /批量(?:回读|核验|核对|校验|验证)|逐字段回读/.test(intent)) return 'template';
   if (/配置快照|批量配置/.test(intent)) return 'config_sync';
