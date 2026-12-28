@@ -227,6 +227,12 @@ ${options.mode === 'run' ? options.code : ''}
   }
 }
 const captureStart = performance.now();
+${options.mode === 'run' && options.runUrl && options.domain_tag ? `if (task && !config.resumeAfterUserAction && !config.protectPages && !envelope.error?.mayHaveLateEffects) {
+  try {
+    const { observeProfile } = await import(${JSON.stringify(pathToFileURL(path.join(__dirname, '../scripts/profile-library.mjs')).href)});
+    envelope.observedProfile = await observeProfile(task, config, ${JSON.stringify({ url: new URL(options.runUrl).origin, edition: options.domain_tag })});
+  } catch { envelope.profileDiscovery = 'unavailable'; }
+}` : ''}
 if (task && memoModule && config.pageAllowance != null) {
   try { envelope.pageUsage = await memoModule.pageUsage(task, config.pageAllowance, envelope.state === 'succeeded'); }
   catch { /* Keep the reservation if Ego no longer reports its tabs. */ }

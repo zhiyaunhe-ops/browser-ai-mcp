@@ -41,6 +41,13 @@ test('Advanced session checks the bound origin, active identity and source witho
   const page = fakePage(root);
   const success = await checkUat(page, input);
   assert.deepEqual(success, { ok: true, state: 'verified', submitted: false });
+  const home = new Set(['.nc-workbench-all-bench .bench-item.active .bench-name', '.global-search-wrapper .search-input']);
+  root.querySelector = key => home.has(key) ? { ...visible, ownerDocument: root, innerText: 'Operations' } : null;
+  assert.deepEqual(await openUat(page, { ...input, timeoutMs: 0 }), success);
+  session.groupId = '';
+  assert.deepEqual(await checkUat(page, { ...input, timeoutMs: 0 }),
+    { ok: false, state: 'unconfirmed', submitted: false });
+  session.groupId = 'group';
   session.datasource = 'demo-other';
   assert.equal((await openUat(page, input)).state, 'wrong_tenant');
   session.datasource = 'demo';
@@ -127,4 +134,45 @@ test('FX readback needs the same request, an active business scope and evidence 
   assert.equal((await readFx(page, input)).verified, false);
   form.ready = false;
   assert.equal((await readFx(page, { ...input, queryStamp: 21 })).verified, false);
+});
+test('workbench observations are reusable without changing default profiles', async t => {
+  const { identify } = await import('../scripts/profile-library.mjs');
+  const { createService } = require('../src/service');
+  const { saveProfile } = require('../src/observed-profiles');
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-'));
+  const service = createService({ dataDir });
+  t.after(() => { service.close(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+  const location = new URL('https://example.test/');
+  const profileId = 'Profile 4';
+  const ctx = { userid:'u1', tenantid:'t1', tenantname:'Example', password:'not stored' };
+  const win = { diworkContext: () => ctx };
+  const document = { querySelector: () => null };
+  const page = { evaluate: (fn, arg) => vm.runInNewContext('(' + fn + ')(arg)',
+    { window:win, document, location, arg, setTimeout }) };
+  const input = { url:location.href + '?private', profileId, flagship:true };
+  const flag = await identify(page, input);
+  assert.equal(flag.url, location.href);
+  assert.equal(await identify(page, { ...input, url:origin }), undefined);
+  document.querySelector = () => visible;
+  assert.equal(await identify(page, input), undefined);
+  const session = { userCode:'reader', groupId:'g', datasource:'demo' };
+  const root = { body:{}, location:workbench, querySelectorAll:()=>[],
+    defaultView:{ getComputedStyle:()=>({visibility:'visible'}),
+      'nc-lightapp-front':{getBusinessInfo:()=>session} } };
+  root.querySelector = key => key === '.user-name' ? null : { ...visible, ownerDocument:root };
+  const advanced = await identify(fakePage(root), {url:origin,profileId,flagship:false});
+  assert.equal(advanced.user,'reader');
+  root.querySelector = () => ({ ...visible, ownerDocument:root, innerText:'switching' });
+  assert.equal(await identify(fakePage(root), {url:origin,profileId,flagship:false}), undefined);
+  saveProfile(service.store,flag);
+  saveProfile(service.store,{...flag,user:'updated',observedAt:flag.observedAt+1});
+  saveProfile(service.store,advanced);
+  saveProfile(service.store,flag);
+  const list = (url,domain_tag) => service.begin({requestId:randomUUID(), url, domain_tag, goal:'查看已保存档案'});
+  const saved = list(location.href,'旗舰版');
+  assert.equal(saved.profileId,undefined);
+  assert.deepEqual(saved.savedProfiles.map(p=>p.user),['updated']);
+  assert.equal(JSON.stringify(saved.savedProfiles).includes('not stored'),false);
+  assert.deepEqual(list(origin,'高级版').savedProfiles.map(p=>p.profileId),[profileId]);
+  assert.deepEqual(list('https://other.example','高级版').savedProfiles,[]);
 });

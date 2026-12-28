@@ -4,6 +4,8 @@
 
 ## 从这里开始
 
+查看当前站点的档案：用 `run_begin` 传 `goal:"查看已保存档案"`，高级版另传 `domain_tag:"高级版"`。工作台确认身份后，Browser AI 在本地按工作区、版本、站点、Profile、租户和账号更新记录。要复用某个档案，在新任务指定 `savedProfiles` 中的 `profileId` 并重新核对当前身份。记录不包含密码，不修改默认绑定。
+
 - 旗舰版/超级版（主力）：[配置快车道：读取模板、预演与应用批量变更](config-sync.md)
 - 高级版 / NC Cloud：[分级查找 OpenAPI、查询和修改业务数据、核对网页配置](ncc-fastpath.md)
 
