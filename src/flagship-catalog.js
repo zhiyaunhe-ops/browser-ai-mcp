@@ -25,13 +25,14 @@ const defaultGroups = {
 
 const guidance = {
   api_release: release.guidance,
-  flagship_openapi: 'Use a dedicated verified role run. Sync once per identity; catalog lists grants, describe reads live definitions. Index all grants after sync. Use query for reads, execute with requestId for authorized mutations. Check unclassified contracts before executing.',
+  flagship_openapi: 'Use a dedicated verified role run. Sync once per identity; catalog lists grants, describe reads live definitions. Describe the best matches together; full indexing is optional. For one known record, query with select and formulaFallback to read absent fields only. Use query for reads, execute with requestId for authorized mutations. Check unclassified contracts before executing.',
   config_sync: 'snapshot reads template fields. Preview exact changes before apply. Use a unique requestId per batch. Never replay an uncertain write. UDFs use the profile-bound designer.',
 };
 
 function actionFor(intent) {
   if (release.matches(intent)) return 'api_release';
   if (/openapi|开放平台|开放接口/i.test(intent)) return 'flagship_openapi';
+  if (/公式(?:补查|取数|查数|查字段)|getValue\b/i.test(intent)) return 'cli';
   if (/交互规则/.test(intent)) return 'rule';
   if (/模板/.test(intent) && /批量(?:回读|核验|核对|校验|验证)|逐字段回读/.test(intent)) return 'template';
   if (/配置快照|批量配置/.test(intent)) return 'config_sync';
@@ -40,7 +41,7 @@ function actionFor(intent) {
   if (/(?:字段.{0,16}(?:必填|预演|修改|读取)|(?:读取|查看|预演|修改).{0,6}字段)/.test(intent)) return 'fields';
   if (/通用申请单|工作台节点|模板列表|查询企业级模板/.test(intent)) return 'workbench';
   if (/设计器|原生动作/.test(intent)) return 'designer';
-  if (apiIntent(intent)) return 'flagship_openapi';
+  if (apiIntent(intent) || (/(?:列表|详情|明细|状态)$/.test(intent) && apiIntent('查询' + intent))) return 'flagship_openapi';
 }
 
 function create(register, service, toolset, readProductTools) {
@@ -48,8 +49,8 @@ function create(register, service, toolset, readProductTools) {
   if (service?.clientContext?.role === 'dsh') delete groups.workflow;
   const operations = new Map();
   release.register(operations, service, 'flagship');
-  require('./flagship-openapi').register(operations, service);
-  require('./yonbuilder').registerFormula(operations, service);
+  const formula = require('./yonbuilder').registerFormula(operations, service);
+  require('./flagship-openapi').register(operations, service, formula);
   require('./config-sync').registerSync(operations, service, readProductTools);
 
   function overview(run, specialist) {

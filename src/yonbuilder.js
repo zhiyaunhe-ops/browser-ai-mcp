@@ -76,27 +76,35 @@ function registerFormula(operations, service, invoke = cli) {
       }
       const ready = performance.now();
       const unique = [...new Set(fields)];
-      const results = [];
-      try {
-        for (let i = 0; i < unique.length; i += 3) {
-          const batch = await Promise.all(unique.slice(i, i + 3).map(async name => {
-            const input = { uri, formula: `getValue('${uri}','${name}','${key}',lookupValue)`, params: { lookupValue: value } };
-            const before = performance.now();
+      const results = new Array(unique.length);
+      let cursor = 0, failure;
+      // Refill each of the three slots as it finishes. On failure, drain only in-flight reads.
+      async function worker() {
+        while (!failure && cursor < unique.length) {
+          const index = cursor++;
+          const name = unique[index];
+          const input = { uri, formula: `getValue('${uri}','${name}','${key}',lookupValue)`, params: { lookupValue: value } };
+          const before = performance.now();
+          try {
             const result = await invoke('bip-cli', ['formula', 'execute', '--input', JSON.stringify(input),
               '--format', 'json', '--session-id', selected.sessionId], selected.dir);
-            return { field: name, result, cliMs: Math.round(performance.now() - before) };
-          }));
-          results.push(...batch);
+            results[index] = { field: name, result, cliMs: Math.round(performance.now() - before) };
+          } catch (error) {
+            failure ??= error;
+            runSessions.delete(cacheKey);
+          }
         }
-      } catch (error) {
-        runSessions.delete(cacheKey);
-        throw error;
       }
+      await Promise.all(Array.from({ length: Math.min(3, unique.length) }, worker));
+      if (failure) throw failure;
       const end = performance.now();
-      return { results, reusedSession, timings: { sessionMs: Math.round(ready - started),
-        cliMs: Math.round(end - ready), totalMs: Math.round(end - started) } };
+      return { results, reusedSession,
+        next: '逐项看 results 的原始返回。已覆盖所问就答复，只核对仍有缺口的字段；空值不能证明记录不存在。',
+        timings: { sessionMs: Math.round(ready - started),
+          cliMs: Math.round(end - ready), totalMs: Math.round(end - started) } };
     }
   });
+  return operations.get('flagship_formula_query');
 }
 
 function registerYonbuilder(register, service, invoke = cli) {
@@ -176,7 +184,7 @@ function registerYonbuilder(register, service, invoke = cli) {
     const id = randomUUID();
     try {
       const r = await service.ego.run({ runId: id, executionId: id, name: 'YonBuilder navigation ' + id,
-        directory, runUrl: url || (a.runId && service.run(a.runId).url), spaceId: a.spaceId, profileId: profileFor(a, service), pageLabel: a.pageLabel || 'p1', args: { url, close: a.keep === false },
+        directory, runUrl: url || (a.runId && service.run(a.runId).url), spaceId: a.spaceId, profileId: profileFor(a, service), accountProfileId: a.runId && service.run(a.runId).accountProfileId, pageLabel: a.pageLabel || 'p1', args: { url, close: a.keep === false },
         timeoutMs: 90000, code: `
 if (input.url) await page.goto(input.url);
 const info = { spaceId: task.spaceId, url: await page.url(), title: await page.title(), page: page.label,
@@ -320,7 +328,7 @@ return info;` });
       let url = a.url;
       if (a.kind !== 'url') {
         const s = await session(a);
-        if (s.profileId) a = { ...a, profileId: s.profileId };
+        if (s.profileId) a = { ...a, profileId: profileFor(a, service) || s.profileId };
         if (a.kind === 'service') url = new URL('/#/service/' + encodeURIComponent(a.serviceCode || 'ybbase'), s.baseUrl).href;
         else if (a.kind === 'app') {
           const item = await app(a, s);

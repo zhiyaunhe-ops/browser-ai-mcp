@@ -29,6 +29,26 @@ test('join grants by stable ID, retaining alternate groups and grant-only entrie
   assert.equal(find({ items: biItems }, { keyword: '角色 状态', granted: true }).items[0].apiId, 'w1');
 });
 
+test('compact catalog searches intersect concepts and keep application paths and snapshots isolated', () => {
+  const entry = (apiId, name, path, group) => ({ apiId, name, groups: [[group]], grants: [{ application: 'A', path }] });
+  const flat = entry('flat', 'Department Condition Query', '/dept/list');
+  const tree = entry('tree', 'Department Tree Query', '/admindept/tree');
+  const catalog = { items: [tree, entry('other', 'Employee List', '/employee/list'),
+    entry('save', 'Department Save', '/dept/save'), flat, entry('vendor', 'Supplier Profile Detail Inquiry', '/vendor/detail'),
+    entry('status', 'Batch Modification of Role Status', '/role/hiden')] };
+  flat.grants.push({ application: 'B', path: '/b/private' });
+  const ids = (keyword, extra) => find(catalog, { keyword, ...extra }).items.map(row => row.apiId);
+  assert.deepEqual(ids('部门列表'), ['flat', 'tree']);
+  assert.deepEqual(ids('部门 列表'), ids('部门列表'));
+  assert.deepEqual(ids('部门树'), ['tree']);
+  assert.deepEqual(ids('部门列表', { offset: 1, limit: 1 }), ['tree']);
+  assert.deepEqual(ids('供应商详情'), ['vendor']);
+  assert.deepEqual(ids('角色状态'), ['status']);
+  assert.deepEqual(ids('部门 private', { application: 'A' }), []);
+  assert.deepEqual(ids('部门 private', { application: 'B' }), ['flat']);
+  assert.deepEqual(find({ items: [tree] }, { keyword: '部门列表' }).items, [tree]);
+});
+
 test('keep sparse rows across the flagship recordList envelope', () => {
   const data = { recordList: [{ id: 1 }, { id: 2, contact: { value: 'x' } }] };
   const page = project(data, { rowsAt: 'recordList', select: ['id', 'contact.value'] });
@@ -193,4 +213,57 @@ test('a GET mutation is never dispatched as a read; execute uses native write id
       return true;
     });
   }
+});
+
+test('single-record query supplements only absent fields and keeps original gateway and formula evidence', async t => {
+  const { publicEncrypt } = require('node:crypto');
+  const grant = { application: 'supplement', path: '/fixture/detail' };
+  const args = { apiId: 'by-id', data: { id: '17' }, limit: 1,
+    select: ['name', 'enabled', 'qty', 'alias', 'org.code', 'org.code'],
+    formulaFallback: { uri: 'demo.Customer', key: 'id', value: '17' } };
+  const row = { id: 17, name: 'fixture', enabled: false, qty: 0, alias: null };
+  const calls = [];
+  const context = { runId: 'original', binding: { tenantId: 'fixture', userId: 'reader' }, revision: 'v1',
+    async readFormula(input) {
+      calls.push(input);
+      return { results: [{ field: 'org.code', result: { data: 'A' } }] };
+    } };
+  t.mock.method(global, 'fetch', async () => ({ ok: true,
+    text: async () => JSON.stringify({ code: '200', data: { access_token: 'fixture' } }) }));
+  const service = { async browserRun(round, { read }) {
+    if (read) {
+      assert.equal(round.purpose, 'observe');
+      assert.equal(round.runId, 'original');
+      return read();
+    }
+    const key = Buffer.from(round.args.publicKey, 'base64');
+    const proof = publicEncrypt({ key, format: 'der', type: 'spki', oaepHash: 'sha256' }, Buffer.from('{}'));
+    return { state: 'succeeded', result: { proof: proof.toString('base64'),
+      definition: { path: grant.path, method: 'GET', published: true, name: 'Customer Detail' } } };
+  } };
+  const run = (recordList, code = '200', input = args) =>
+    query(service, context, input, grant, async url => {
+      assert.equal(url.searchParams.has('formulaFallback'), false);
+      return { code, data: { recordList } };
+    });
+  const result = await run([row]);
+  assert.deepEqual(result.rows, [{ name: 'fixture', enabled: false, qty: 0, alias: null }]);
+  assert.deepEqual(result.apiMissing, ['org.code']);
+  assert.equal(result.formula.results[0].result.data, 'A');
+  assert.deepEqual(calls, [{ runId: 'original', ...args.formulaFallback, fields: ['org.code'] }]);
+  const full = await run([{ ...row, org: { code: null } }]);
+  assert.equal(full.formula, undefined);
+  assert.equal(full.rows[0]['org.code'], null);
+  assert.equal((await run([])).count, 0);
+  for (const rows of [[row, row], [{ id: '18' }], [{}]]) {
+    await assert.rejects(run(rows), { code: 'FORMULA_RECORD_MISMATCH' });
+  }
+  await assert.rejects(run([row], '200', { ...args, formulaFallback: undefined }), { code: 'NCC_API_FIELD_NOT_FOUND' });
+  for (const code of ['403', '500', '401']) await assert.rejects(run([row], code), /Gateway operation failed/);
+  assert.equal(calls.length, 1);
+  context.readFormula = async () => { throw Object.assign(Error('Identity mismatch'), { code: 'CLI_IDENTITY_MISMATCH' }); };
+  const partial = await run([row]);
+  assert.equal(partial.ok, false);
+  assert.equal(partial.formula.error.code, 'CLI_IDENTITY_MISMATCH');
+  assert.deepEqual(partial.rows, result.rows);
 });

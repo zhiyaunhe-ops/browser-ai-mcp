@@ -69,4 +69,4 @@ function buildRequest(def, { data, pathParams = {}, queryParams = {}, files = []
   return { url, init };
 }
 
-module.exports = { contract, buildRequest };
+module.exports = { classify, contract, buildRequest };

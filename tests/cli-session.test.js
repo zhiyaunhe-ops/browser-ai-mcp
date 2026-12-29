@@ -31,7 +31,8 @@ async function setup(t) {
   });
   const state = { verified: false, logins: 0, calls: [], browser: [], identity: 'a' };
   const service = { yoncodeCleanup: true, run: id => ({ domain_tag: '超级版和旗舰版', url: baseUrl + '/app',
-    profileId: id === 'pinned' ? 'Profile 4' : undefined }), ego: { async run(input) {
+    ...(id === 'routed' ? { profileId: 'Profile 2', accountProfileId: 'Profile 4' } :
+      { profileId: id === 'pinned' ? 'Profile 4' : undefined }) }), ego: { async run(input) {
     state.browser.push(input.profileId);
     return { state: 'succeeded', result: { spaceId: 8 } };
   } } };
@@ -58,6 +59,7 @@ async function setup(t) {
     assert.match(store, /Profile%204$/);
     state.calls.push(args);
     if (state.businessError) throw cliFailure(entry, args, { stderr: 'HTTP 401' });
+    if (args[0] === 'formula' && state.onFormula) return state.onFormula(JSON.parse(args[3]));
     if (args[0] === 'workflow') return { errcode: 0, data: [{ name: 'review' }] };
     if (args[2] === 'get') return { app: { id: 'a', appCode: 'code', appDomain: 'domain' } };
     if (args[2] === 'set-prop') return { success: true, microserviceCode: 'm', billNo: 'b', tplId: 't', field: 'f',
@@ -101,6 +103,31 @@ test('formula fields share one identity verification and keep lookup values out 
   const refreshed = await formula.method({ ...args, fields: ['code'] });
   assert.equal(refreshed.reusedSession, false);
   assert.equal(state.probes, 2);
+});
+
+test('formula refills a free slot without waiting for the slowest field and retains the routed identity', async t => {
+  const { state, formula } = await setup(t);
+  state.verified = true;
+  const started = [];
+  const releases = [];
+  state.onFormula = input => new Promise(resolve => {
+    started.push(input.formula);
+    releases.push(resolve);
+  });
+  const pending = formula.method({ runId: 'routed', uri: 'demo.Customer', key: 'id', value: '7',
+    fields: ['a', 'b', 'c', 'd', 'a'] });
+  await new Promise(setImmediate);
+  assert.equal(started.length, 3);
+  releases[1](false);
+  await new Promise(setImmediate);
+  assert.equal(started.length, 4);
+  releases[3](null);
+  releases[2](0);
+  releases[0]('first');
+  const { results } = await pending;
+  assert.deepEqual(results.map(r => r.field), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(results.map(r => r.result), ['first', false, 0, null]);
+  assert.equal(state.probes, 1);
 });
 
 test('all catalog CLI paths inherit the run identity, even when the default belongs to someone else', async t => {

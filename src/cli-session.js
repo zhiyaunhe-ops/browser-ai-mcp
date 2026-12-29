@@ -87,7 +87,8 @@ function createSessionRouter(service, invoke, env = clientEnv()) {
   }
 
   async function bound(a) {
-    const profile = profileFor(a, service);
+    const physical = profileFor(a, service);
+    const profile = (a.runId && service.run(a.runId).accountProfileId) || physical;
     const binding = JSON.parse(env.BROWSER_AI_CLI_LOGIN_BINDING || '{}');
     if (!binding.profiles) {
       if (profile) throw problem('CLI_PROFILE_REQUIRED', '该客户端未配置 Profile 与 CLI 账号的对应关系。');

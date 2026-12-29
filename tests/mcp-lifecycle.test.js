@@ -70,6 +70,14 @@ test('query toolset describes both editions without a run store or a business li
     for (const id of ['runId', 'executionId', 'observationId']) assert.ok(!Object.hasOwn(data, id));
     return data;
   };
+  const lookup = await query({ goal: '部门列表' });
+  assert.equal(lookup.action, 'flagship_openapi');
+  const operation = name => lookup.operations.find(op => op.operation === name).inputSchema.properties;
+  assert.ok(operation('flagship_api_query').formulaFallback);
+  assert.ok(operation('flagship_api_describe').responseFields);
+  assert.ok(!operation('flagship_api_execute').formulaFallback);
+  assert.ok(!operation('flagship_api_batch').formulaFallback);
+  assert.equal((await query({ goal: '公式补查' })).action, 'cli');
   const forecast = await query({ goal: '旗舰版审批预测' });
   assert.equal(forecast.action, 'workflow');
   const batch = await query({ goal: '批量核对已保存的 PC 模板字段' });
@@ -274,6 +282,64 @@ test('flagship data discovery uses the verified account index, not a page or ano
   assert.equal(releaseGoal.editionRoute.action, 'api_release');
   assert.equal((await call('run_get', { runId, view: 'status' })).executionCount, 0);
   assert.equal(calls.run.length, 0);
+});
+
+test('flagship detail discovery compares response paths without replacing the full definition', async t => {
+  const url = 'https://global.yonyoucloud.com/';
+  const dataDir = temporaryDirectory();
+  const env = { BROWSER_AI_CONFIG_PROFILE: 'Profile 4', BROWSER_AI_CLI_LOGIN_BINDING: JSON.stringify({
+    baseUrl: new URL(url).origin, tenantId: 'detail', userKeys: ['config'],
+    profiles: { 'Profile 4': { userId: 'reader', userKey: 'config', browserRenew: true } }
+  }) };
+  const detail = { apiId: 'detail', name: 'Customer Details Query', method: 'GET', path: '/merchant/detail',
+    published: true, request: [{ name: 'id', required: true }],
+    response: [{ name: 'data', children: [{ name: 'recordList', children: [
+      { name: 'code' }, { name: 'org', children: [{ name: 'id' }] }
+    ] }] }] };
+  const { adapter, calls } = makeAdapter({ async run(options) {
+    calls.run.push(options);
+    assert.equal(options.businessTool, 'flagship_api_describe');
+    return { state: 'succeeded', result: detail, executionStopped: true };
+  } });
+  const service = createService({ dataDir, egoAdapter: adapter, clientContext: { env } });
+  const key = JSON.stringify([2, 'detail', [{ id: 'Profile 4', userId: 'reader' }]]);
+  service.store.put('uatDirectory', key, { at: Date.now(), runId: 'fixture-role',
+    assignments: [{ profileId: 'Profile 4', accountProfileId: 'Profile 4' }], signedOut: [] });
+  const dir = path.join(dataDir, 'flagship-openapi');
+  fs.mkdirSync(dir);
+  const item = (apiId, name, path) => ({ apiId, name, groups: [],
+    grants: [{ application: 'fixture', path, published: true }] });
+  fs.writeFileSync(path.join(dir, 'detail_reader.json'), JSON.stringify({
+    summary: { asOf: 'test-detail' }, items: [item('list', 'Customer List Query', '/merchant/newlist'),
+      item('delete', 'Delete Customer Detail', '/merchant/delete'), item(detail.apiId, detail.name, detail.path)]
+  }));
+  const client = await withMcp(t, service);
+  const call = async (name, args) => {
+    const reply = await client.callTool({ name, arguments: args });
+    assert.ok(!reply.isError, reply.structuredContent.data.message);
+    return reply.structuredContent.data;
+  };
+  const { runId, editionRoute } = await call('run_begin', { url, browserRole: 'configuration', goal: '按主键查客户详情' });
+  assert.deepEqual(editionRoute.start.arguments, { runId, operation: 'flagship_api_describe', args: { apiId: 'detail' } });
+  const describe = args => call('product_tools', { runId, operation: 'flagship_api_describe', args });
+  const responseFields = ['code', 'org.id', 'id'];
+  const compact = await describe({ apiId: 'detail', responseFields });
+  assert.deepEqual(compact.result.coverage, { root: 'data.recordList', declared: ['code', 'org.id'], notDeclared: ['id'] });
+  assert.deepEqual(compact.result.request, detail.request);
+  assert.equal(compact.result.response, undefined);
+  const batch = await describe({ apiIds: ['detail'], responseFields: ['other'] });
+  assert.deepEqual(batch.definitions[0].coverage.notDeclared, ['other']);
+  const full = await describe({ apiId: 'detail' });
+  assert.deepEqual(full.response, detail.response);
+  assert.equal(full.cached, true);
+  const formulaFallback = { uri: 'demo.Customer', key: 'id', value: '17' };
+  for (const extra of [{}, { select: ['bad()'] }, { select: ['code'], groupBy: 'code' },
+    { select: ['code'], formulaFallback: { ...formulaFallback, runId: 'other' } }]) {
+    const reply = await client.callTool({ name: 'product_tools', arguments: { runId, operation: 'flagship_api_query',
+      args: { apiId: 'detail', data: { id: '17' }, formulaFallback, ...extra } } });
+    assert.ok(reply.isError);
+  }
+  assert.equal(calls.run.length, 1);
 });
 
 async function waitForExecution(client, runId, executionId) {

@@ -6,6 +6,7 @@ const { pathToFileURL } = require('node:url');
 const { randomUUID } = require('node:crypto');
 const { z } = require('zod');
 const gateway = require('./flagship-gateway');
+const { find } = require('./flagship-search');
 const { clientEnv } = require('./client-context');
 const { browserBinding } = require('./uat-browser-session');
 
@@ -39,78 +40,24 @@ function loadCatalog(file) {
   return data;
 }
 
-const BILINGUAL_ALIASES = [
-  ['客户', ['customer', 'merchant']],
-  ['供应商', ['supplier', 'vendor']],
-  ['员工', ['employee', 'staff']],
-  ['部门', ['department', 'dept', 'admindept']],
-  ['物料', ['material', 'product']],
-  ['报销', ['expense', 'rbsm', 'reimburse', 'billmanage']],
-  ['差旅', ['travel']],
-  ['借款', ['loan']],
-  ['还款', ['return', 'refund']],
-  ['付款', ['pay', 'payment']],
-  ['收款', ['rec', 'receipt']],
-  ['应收', ['receivable', 'ar']],
-  ['应付', ['payable', 'ap']],
-  ['审批', ['approve', 'audit', 'task', 'workflow', 'proc']],
-  ['审核', ['audit', 'approve']],
-  ['退回', ['reject', 'return', 'withdraw']],
-  ['驳回', ['reject', 'return']],
-  ['状态', ['status', 'state', 'stop', 'enable', 'disable', 'hiden']],
-  ['修改', ['update', 'modify', 'change', 'save', 'edit']],
-  ['更新', ['update', 'modify', 'save']],
-  ['启用', ['enable', 'unstop', 'activate']],
-  ['停用', ['disable', 'stop', 'deactivate']],
-  ['删除', ['delete', 'remove']],
-  ['银行', ['bank', 'financial']],
-  ['角色', ['role']],
-  ['业务单元', ['orgunit', 'funcorg']],
-  ['组织', ['org', 'orgunit', 'dept']],
-  ['费用项目', ['expenseitem']],
-  ['单据', ['bill', 'document', 'billmanage']],
-  ['历史', ['historic', 'history']],
-  ['预测', ['forecast', 'predict']],
-  ['批量', ['batch', 'bulk']],
-  ['列表', ['list', 'page', 'query']],
-  ['查询', ['query', 'inquiry', 'list', 'get', 'search']]
-];
-
-function tokenVariants(token) {
-  const lower = token.toLowerCase();
-  const variants = new Set([lower]);
-  for (const [zh, enList] of BILINGUAL_ALIASES) {
-    if (lower.includes(zh)) {
-      for (const en of enList) variants.add(en);
+// Describe stays a definition lookup. Project only the returned copy, never
+// the cached definition used by later callers or the gateway.
+function describeFields(def, fields) {
+  if (!fields) return def;
+  const { response = [], ...metadata } = def;
+  const data = response.find(field => field.name === 'data')?.children;
+  const list = data?.find(field => field.name === 'recordList')?.children;
+  const root = list ?? data;
+  const declared = [], notDeclared = [];
+  for (const path of new Set(fields)) {
+    let children = root, field;
+    for (const name of path.split('.')) {
+      field = children?.find(child => child.name === name);
+      children = field?.children;
     }
+    (field ? declared : notDeclared).push(path);
   }
-  return [...variants];
-}
-
-function find(catalog, { keyword = '', granted, application, apiId, kind, method, published, offset = 0, limit = 20 }) {
-  const requireGrant = granted ?? (application ? true : undefined);
-  const tokens = keyword.trim() ? keyword.trim().split(/\s+/).map(tokenVariants) : [];
-  const items = catalog.items.filter(row => {
-    if (kind && row.contract?.kind !== kind) return false;
-    if (method && row.contract?.method !== method) return false;
-    if (published !== undefined && row.contract?.published !== published) return false;
-    if (apiId && row.apiId !== apiId) return false;
-    const grants = row.grants.filter(g => !application || g.application === application);
-    if (requireGrant !== undefined && Boolean(grants.length) !== requireGrant) return false;
-    if (!tokens.length) return true;
-    const haystack = [row.name, row.apiId, ...row.groups.flat(), ...grants.map(g => g.path)]
-      .filter(Boolean).join(' ').toLowerCase();
-    return tokens.every(variants => variants.some(v => haystack.includes(v)));
-  });
-  items.sort((a, b) => {
-    const aCopy = /_copy\b/i.test(a.name || '') ? 1 : 0;
-    const bCopy = /_copy\b/i.test(b.name || '') ? 1 : 0;
-    if (aCopy !== bCopy) return aCopy - bCopy;
-    const aGranted = a.grants?.length ? 0 : 1;
-    const bGranted = b.grants?.length ? 0 : 1;
-    return aGranted - bGranted;
-  });
-  return { ...catalog.summary, matched: items.length, offset, items: items.slice(offset, offset + limit) };
+  return { ...metadata, coverage: { root: list ? 'data.recordList' : 'data', declared, notDeclared } };
 }
 
 function apiScope(service, run) {
@@ -121,7 +68,7 @@ function apiScope(service, run) {
   return { binding, file };
 }
 
-function register(operations, service) {
+function register(operations, service, formula) {
   const text = z.string().min(1);
   const optional = text.optional();
   const range = { offset: z.number().int().nonnegative().optional(), limit: z.number().int().min(0).max(500).optional() };
@@ -150,12 +97,17 @@ function register(operations, service) {
         if (action !== 'sync' && !fs.existsSync(file)) throw Error('Run flagship_api_sync for this tenant and identity first.');
         if (action === 'catalog') return find(loadCatalog(file), args);
         if (action === 'query' || action === 'batch' || action === 'execute') {
+          if (args.formulaFallback && (!formula.schema.shape.fields.safeParse(args.select).success ||
+              args.groupBy || args.bankInfo || args.offset || args.limit === 0 || !args.formulaFallback.value.trim())) {
+            throw Object.assign(Error('公式补查仅用于单条明细，需非空键值和 1–12 个普通或点号字段，不支持分组、筛选、偏移或结构预览。'),
+              { code: 'INVALID_ARGUMENT' });
+          }
           const started = performance.now();
           const catalog = loadCatalog(file);
           const item = catalog.items.find(row => row.apiId === args.apiId);
           const grant = gateway.resolveGrant(catalog, args);
           return gateway.query(service, { started, write: action === 'execute', runId, binding, moduleUrl, profileId: run.profileId,
-            revision: catalog.summary.index?.at ?? catalog.summary.asOf, indexedContract: item?.contract }, args, grant);
+            readFormula: formula.method, revision: catalog.summary.index?.at ?? catalog.summary.asOf, indexedContract: item?.contract }, args, grant);
         }
         if (action === 'describe') {
           const started = performance.now();
@@ -172,13 +124,15 @@ function register(operations, service) {
             if (entry && entry.until > now) hits.set(id, entry.def);
             else missing.push(id);
           }
+          function describeResult(cached) {
+            const definitions = ids.filter(id => hits.has(id)).map(id => describeFields(hits.get(id), args.responseFields));
+            const payload = args.apiIds?.length ? { definitions } : definitions[0];
+            return { ...payload, cached, timings: { cached, totalMs: Math.round(performance.now() - started) } };
+          }
           if (!missing.length) {
             const defs = ids.map(id => hits.get(id));
             primeDescribed(catalog, binding, revision, defs);
-            const totalMs = Math.round(performance.now() - started);
-            return args.apiIds?.length
-              ? { definitions: defs, cached: true, timings: { cached: true, totalMs } }
-              : { ...defs[0], cached: true, timings: { cached: true, totalMs } };
+            return describeResult(true);
           }
           const code = 'const api = await import(' + JSON.stringify(moduleUrl) +
             '); return api.perform(page, input);';
@@ -197,11 +151,7 @@ function register(operations, service) {
               }
             }
             primeDescribed(catalog, binding, revision, fetched);
-            const ordered = ids.map(id => hits.get(id)).filter(Boolean);
-            const totalMs = Math.round(performance.now() - started);
-            return args.apiIds?.length
-              ? { ...reply, result: { definitions: ordered, cached: false, timings: { cached: false, totalMs } } }
-              : { ...reply, result: { ...ordered[0], cached: false, timings: { cached: false, totalMs } } };
+            return { ...reply, result: describeResult(false) };
           }
           return reply;
         }
@@ -214,19 +164,25 @@ function register(operations, service) {
     });
   }
   add('sync', 'Refresh the document tree and enabled application grants in a dedicated workbench.', {});
-  add('catalog', 'Search synced documentation and actual grants by name, group, path or ID. Supports multi-word and Chinese-to-English keyword matching.',
+  add('catalog', 'Search synced documentation and actual grants by name, group, path or ID. Combine object and action, e.g. 客户详情 or 部门 列表. Compare candidates with describe({apiIds,responseFields}).',
     { keyword: optional, application: optional, granted: z.boolean().optional(), apiId: optional,
       kind: z.enum(['query', 'write', 'unclassified']).optional(), method: z.enum(['GET', 'POST']).optional(),
       published: z.boolean().optional(), ...range });
   add('describe', 'Read live API definition(s) and nested parameters. Pass apiId for one API or apiIds (1-6) to inspect multiple candidates in parallel; caches definitions and primes read queries.',
-    { apiId: optional, apiIds: z.array(text).min(1).max(6).optional() });
+    { apiId: optional, apiIds: z.array(text).min(1).max(6).optional(),
+      responseFields: z.array(text).min(1).max(50).optional().describe(
+        '只对比目标字段时传相对 data.recordList 或 data 的路径，返回 coverage 而非完整响应树。未声明不等于实际不返回。') });
   add('index', 'Load live method, body type and operation metadata for every granted API.', {});
   const params = { apiId: text, application: optional, data: z.union([z.record(z.unknown()), z.array(z.unknown())]),
     pathParams: z.record(text).optional(), queryParams: z.record(z.unknown()).optional(),
     files: z.array(z.object({ field: text, name: text, type: text, base64: text }).strict()).optional() };
   const view = { rowsAt: optional, select: z.array(text).min(1).max(50).optional(), groupBy: optional,
     bankInfo: z.boolean().optional().describe('在当前返回页中筛选含非空银行名称或账号的记录，再应用 offset、limit 和 select。'), ...range };
-  add('query', 'Read a published query. Put server paging in data; select all needed fields together.', { ...params, ...view });
+  add('query', 'Read a published query. Put server paging in data; select all needed fields together.', {
+    ...params, ...view,
+    formulaFallback: formula.schema.pick({ uri: true, key: true, value: true }).optional().describe(
+      '单条明细已知对象全名、唯一键及值时可选。仅对匹配记录补查 select 中未返回的字段（1–12 个同名字段或点号路径）。rows 为接口值，formula.results 为公式原始回执。')
+  });
   add('batch', '同一查询接口的 1–4 组独立 data（如多页），一次核验，按输入顺序返回各组结果。', {
     apiId: text, application: optional, requests: z.array(z.object({
       data: params.data, pathParams: params.pathParams, queryParams: params.queryParams

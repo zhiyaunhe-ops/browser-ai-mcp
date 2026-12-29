@@ -1,7 +1,7 @@
 'use strict';
 
 const { createHmac, generateKeyPairSync, privateDecrypt, randomUUID } = require('node:crypto');
-const { project } = require('./query-projection');
+const { project, recordsAt, at } = require('./query-projection');
 
 const origin = 'https://global.yonyoucloud.com';
 const tokens = new Map();
@@ -80,6 +80,23 @@ function rememberDefinition({ binding, application, revision, apiId, path }, def
   }
 }
 
+// Match the unpaged response, never infer a unique key from limit:1 or an input filter.
+function projectRecord(payload, rowsAt, { select, formulaFallback: lookup }) {
+  const records = recordsAt(payload, rowsAt);
+  if (!records.length) return project(records, { select });
+  const key = at(records[0], lookup.key);
+  if (records.length !== 1 || !(typeof key === 'string' || Number.isSafeInteger(key)) || String(key) !== lookup.value) {
+    throw Object.assign(Error('公式补查需要接口原始结果只有一条，且返回的唯一键与指定值一致。'), { code: 'FORMULA_RECORD_MISMATCH' });
+  }
+  const missing = [], present = [];
+  for (const field of new Set(select)) {
+    (at(records[0], field) === undefined ? missing : present).push(field);
+  }
+  const page = project(records, { select: present });
+  if (missing.length) page.apiMissing = missing;
+  return page;
+}
+
 async function query(service, context, args, grant, send = request) {
   const { runId, binding, profileId, moduleUrl, revision, indexedContract } = context;
   const { apiId, data, requestId, resolutions } = args;
@@ -150,9 +167,19 @@ async function query(service, context, args, grant, send = request) {
       if (reply.data?.[field] != null) pagination[field] = reply.data[field];
     }
     const projectStart = performance.now();
-    const page = project(payload, { ...args, rowsAt });
+    const page = args.formulaFallback ? projectRecord(payload, rowsAt, args) : project(payload, { ...args, rowsAt });
+    const projectMs = Math.round(performance.now() - projectStart);
+    if (page.apiMissing) {
+      // Keep the CLI evidence separate: its raw result is not an OpenAPI column.
+      try {
+        page.formula = await context.readFormula({ runId, ...args.formulaFallback, fields: page.apiMissing });
+      } catch (error) {
+        page.ok = false;
+        page.formula = { error: { code: error.code || 'FORMULA_READ_FAILED', message: error.message } };
+      }
+    }
     return { apiId, transport: 'gateway', reusedToken: Boolean(cached), responseMs, pagination, ...page,
-      timings: { ...timings(), responseMs, projectMs: Math.round(performance.now() - projectStart) } };
+      timings: { ...timings(), responseMs, projectMs } };
   };
   if (write) {
     const dispatch = round('flagship_api_execute', { apiId, application: grant.application, method: def.method, path: def.path });
