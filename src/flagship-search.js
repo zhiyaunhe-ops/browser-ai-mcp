@@ -1,5 +1,7 @@
 'use strict';
 
+const { classify } = require('./flagship-contract');
+
 // Match business objects, not arbitrary occurrences of "query" in a design task.
 const objects = [
   ['客户', 'Customer', ['customer', 'merchant']],
@@ -67,68 +69,81 @@ const indexes = new WeakMap();
 
 // Snapshots are replaced, not mutated, on sync/index. Cache postings only for
 // the bounded vocabulary, never arbitrary user keywords or business values.
-function indexFor(catalog) {
+function indexFor(catalog, granted) {
   let index = indexes.get(catalog);
-  if (index) return index;
-  const entries = catalog.items.map(row => ({
-    row, title: normalize(row.name || ''), id: String(row.apiId).toLowerCase(),
-    groups: normalize(row.groups.flat().join('|')),
-    paths: row.grants.map(g => normalize(g.path || '')),
-    copy: /_copy\b/i.test(row.name || '')
-  }));
-  index = { entries, postings: new Map() };
-  indexes.set(catalog, index);
-  return index;
+  if (!index) {
+    index = {};
+    indexes.set(catalog, index);
+  }
+  // Most lookups require a grant. Leave the larger documentation-only
+  // partition cold until a caller asks to include it.
+  if (!index[granted]) {
+    const entries = [];
+    for (const row of catalog.items) {
+      if (Boolean(row.grants.length) !== granted) continue;
+      entries.push({ row, title: normalize(row.name || ''), id: String(row.apiId).toLowerCase(),
+        groups: normalize(row.groups.flat().join('|')),
+        paths: row.grants.map(g => normalize(g.path || '')),
+        copy: /_copy\b/i.test(row.name || '') });
+    }
+    index[granted] = { entries, postings: new Map() };
+  }
+  return index[granted];
 }
 
-function matches(entry, variants, application) {
-  // A title or route hit is stronger than membership in a broad group.
-  const has = text => variants.some(word => text.includes(word));
-  const title = has(entry.title);
-  const path = entry.paths.some((value, i) =>
-    (!application || entry.row.grants[i].application === application) && has(value));
-  if (title || path) return 2 * Number(title) + 2 * Number(path);
-  return has(entry.groups) || has(entry.id) ? 1 : 0;
+function posting({ entries, postings }, word, application) {
+  const aliases = terms.get(word);
+  if (!application && postings.has(word)) return postings.get(word);
+  const variants = aliases ? [...new Set([word, ...aliases.map(normalize)])] : [word];
+  const hits = new Map();
+  for (const entry of entries) {
+    // A complete /vendor/ segment is stronger than /vendorclassification/.
+    let title = 0, route = 0;
+    for (const variant of variants) {
+      if (entry.title.includes(variant)) title = 2;
+      for (let i = 0; i < entry.paths.length && route < 3; i++) {
+        if (application && entry.row.grants[i].application !== application) continue;
+        const path = entry.paths[i];
+        if (path.includes(variant)) route = (path + '/').includes('/' + variant + '/') ? 3 : 2;
+      }
+    }
+    if (title || route) hits.set(entry, title + route);
+    else if (variants.some(v => entry.groups.includes(v) || entry.id.includes(v))) hits.set(entry, 1);
+  }
+  if (aliases && !application) postings.set(word, hits);
+  return hits;
 }
 
 function find(catalog, { keyword = '', granted, application, apiId, kind, method, published, offset = 0, limit = 20 }) {
   const requireGrant = granted ?? (application ? true : undefined);
-  const { entries, postings } = indexFor(catalog);
-  const words = new Set(keyword.toLowerCase().split(/\s+/).flatMap(word => word.split(splitTerm)).filter(Boolean));
-  const lists = [];
-  for (const word of words) {
-    const aliases = terms.get(word);
-    const variants = aliases ? [word, ...aliases.map(normalize)] : [word];
-    let hits = !application && postings.get(word);
-    if (!hits) {
-      hits = new Map();
-      for (const entry of entries) {
-        const score = matches(entry, variants, application);
-        if (score) hits.set(entry, score);
-      }
-      if (aliases && !application) postings.set(word, hits);
-    }
-    if (!hits.size) return { ...catalog.summary, matched: 0, offset, items: [] };
-    lists.push(hits);
-  }
-  lists.sort((a, b) => a.size - b.size);
-  const items = [];
+  const words = [...new Set(keyword.toLowerCase().split(/\s+/).flatMap(word => word.split(splitTerm)).filter(Boolean))];
   const exact = normalize(keyword);
-  for (const entry of lists.length ? lists[0].keys() : entries) {
-    const { row } = entry;
-    if (apiId && row.apiId !== apiId) continue;
-    if (kind && row.contract?.kind !== kind) continue;
-    if (method && row.contract?.method !== method) continue;
-    if (published !== undefined && row.contract?.published !== published) continue;
-    if (!lists.every(list => list.has(entry))) continue;
-    const grants = application ? row.grants.filter(g => g.application === application) : row.grants;
-    if (requireGrant !== undefined && Boolean(grants.length) !== requireGrant) continue;
-    const priority = Number(Boolean(exact) && (exact === entry.id || exact === entry.title || entry.paths.some(
-      (path, i) => path === exact && (!application || row.grants[i].application === application))));
-    const score = lists.reduce((sum, list) => sum + list.get(entry), 0);
-    items.push({ row, priority, score, copy: entry.copy, granted: grants.length > 0 });
+  // A read-oriented search should not suggest deleting the object ahead
+  // of a query, even when the only matching query is a copy.
+  const preferReads = !kind && /银行|列表|查询|详情|明细|bank|detail|list|query/.test(exact) &&
+    !/删除|保存|修改|更新|新增|启用|停用|审批|退回|delete|save|update|approve/.test(exact);
+  const items = [];
+  const partitions = requireGrant === undefined || (application && !requireGrant) ? [true, false] : [requireGrant];
+  for (const hasGrant of partitions) {
+    const index = indexFor(catalog, hasGrant);
+    const lists = words.map(word => posting(index, word, application)).sort((a, b) => a.size - b.size);
+    for (const entry of lists.length ? lists[0].keys() : index.entries) {
+      const { row } = entry;
+      if (apiId && row.apiId !== apiId) continue;
+      if (kind && row.contract?.kind !== kind) continue;
+      if (method && row.contract?.method !== method) continue;
+      if (published !== undefined && row.contract?.published !== published) continue;
+      if (!lists.every(list => list.has(entry))) continue;
+      if (application && row.grants.some(g => g.application === application) !== requireGrant) continue;
+      const priority = exact && (exact === entry.id || exact === entry.title || entry.paths.some(
+        (path, i) => path === exact && (!application || row.grants[i].application === application)));
+      const score = lists.reduce((sum, list) => sum + list.get(entry), 0);
+      const mutation = preferReads && (row.contract?.kind ?? classify(row)) === 'write';
+      items.push({ row, priority, mutation, score, copy: entry.copy, hasGrant });
+    }
   }
-  items.sort((a, b) => b.priority - a.priority || a.copy - b.copy || b.granted - a.granted || b.score - a.score);
+  items.sort((a, b) => b.priority - a.priority || a.mutation - b.mutation ||
+    a.copy - b.copy || b.hasGrant - a.hasGrant || b.score - a.score);
   return { ...catalog.summary, matched: items.length, offset, items: items.slice(offset, offset + limit).map(hit => hit.row) };
 }
 

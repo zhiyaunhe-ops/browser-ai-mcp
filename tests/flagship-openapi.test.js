@@ -34,7 +34,11 @@ test('compact catalog searches intersect concepts and keep application paths and
   const flat = entry('flat', 'Department Condition Query', '/dept/list');
   const tree = entry('tree', 'Department Tree Query', '/admindept/tree');
   const catalog = { items: [tree, entry('other', 'Employee List', '/employee/list'),
-    entry('save', 'Department Save', '/dept/save'), flat, entry('vendor', 'Supplier Profile Detail Inquiry', '/vendor/detail'),
+    entry('save', 'Department Save', '/dept/save'), flat,
+    entry('classification', 'Supplier Classification Detail Inquiry', '/vendorclassification/detail'),
+    entry('vendor', 'Supplier Profile Detail Inquiry', '/vendor/detail'),
+    entry('del', 'Delete Customer Bank', '/merchant/deleteBank'),
+    entry('financial', 'Customer Detail Inquiry_copy', '/merchant/financial/list'),
     entry('status', 'Batch Modification of Role Status', '/role/hiden')] };
   flat.grants.push({ application: 'B', path: '/b/private' });
   const ids = (keyword, extra) => find(catalog, { keyword, ...extra }).items.map(row => row.apiId);
@@ -42,7 +46,9 @@ test('compact catalog searches intersect concepts and keep application paths and
   assert.deepEqual(ids('部门 列表'), ids('部门列表'));
   assert.deepEqual(ids('部门树'), ['tree']);
   assert.deepEqual(ids('部门列表', { offset: 1, limit: 1 }), ['tree']);
-  assert.deepEqual(ids('供应商详情'), ['vendor']);
+  assert.deepEqual(ids('供应商详情'), ['vendor', 'classification']);
+  assert.deepEqual(ids('客户银行'), ['financial', 'del']);
+  assert.deepEqual(ids('删除客户银行'), ['del']);
   assert.deepEqual(ids('角色状态'), ['status']);
   assert.deepEqual(ids('部门 private', { application: 'A' }), []);
   assert.deepEqual(ids('部门 private', { application: 'B' }), ['flat']);
