@@ -7,7 +7,7 @@ const { randomUUID } = require('node:crypto');
 const { z } = require('zod');
 const gateway = require('./flagship-gateway');
 const { find } = require('./flagship-search');
-const { readFields, formulaHint, readProjection } = require('./flagship-plan');
+const { readFields, formulaHint } = require('./flagship-plan');
 const { clientEnv } = require('./client-context');
 const { browserBinding } = require('./uat-browser-session');
 
@@ -117,10 +117,9 @@ function register(operations, service, formula) {
           if (action === 'read' && item.deprecated) throw Error('API is deprecated.');
           const hint = action === 'read' && !args.formulaUri && Object.keys(args.where || {}).length &&
             formulaHint(run.scriptContext?.intent || run.goal);
-          const plan = action === 'read' ? { ...args, ...(hint && { hint: { ...hint, runId } }) } : undefined;
-          const reply = await gateway.query(service, { started, plan, write: action === 'execute', runId, binding, moduleUrl, profileId: run.profileId,
+          const plan = action === 'read' ? { ...args, runId, application: grant.application, hint } : undefined;
+          return gateway.query(service, { started, plan, write: action === 'execute', runId, binding, moduleUrl, profileId: run.profileId,
             readFormula: formula.method, revision: catalog.summary.index?.at ?? catalog.summary.asOf, indexedContract: item?.contract }, args, grant);
-          return plan ? readProjection(reply, service.store) : reply;
         }
         if (action === 'describe') {
           if (args.requestOnly && args.responseFields) throw Error('Choose requestOnly or responseFields.');

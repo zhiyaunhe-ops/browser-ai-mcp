@@ -14,7 +14,7 @@ const { readNext, suggestedRead, recoverProjection } = require('./flagship-plan'
 const MISSING_EDITION = '当前是普通网页。使用产品工具时，用新的 requestId 调用 run_begin，在 domain_tag 指定产品版本，再用新的 runId 查询。';
 const invalid = message => Object.assign(new Error(message), { code: 'INVALID_ARGUMENT' });
 
-function editionRoute(run, yonbuilderActions = Object.keys(flagship.defaultGroups), lookupOnly = false, service) {
+function editionRoute(run, yonbuilderActions = Object.keys(flagship.defaultGroups), lookupOnly = false, service, view) {
   const edition = run?.domain_tag;
   if (!edition) return { edition: null, editionRequired: true, recommendedDefault: DEFAULT_EDITION,
     productToolActions: [], next: '普通网页直接用 browser_run.web。' + MISSING_EDITION };
@@ -23,7 +23,7 @@ function editionRoute(run, yonbuilderActions = Object.keys(flagship.defaultGroup
     if (flagship.actionFor(run.goal || '') === 'api_release')
       return { edition: productEdition(edition), productToolActions: yonbuilderActions,
         action: 'api_release', next: require('./openapi-release').guidance };
-    const target = !lookupOnly && !run.criteria?.length && apiIntent(run.scriptContext?.intent || run.goal || '');
+    const target = !lookupOnly && !run.criteria?.length && apiIntent(run.scriptContext?.intent || run.goal || '', view);
     if (target) return { edition: productEdition(edition), productToolActions: yonbuilderActions,
       ...readRoute(run, target, service) };
     return { edition: productEdition(edition), productToolActions: yonbuilderActions,

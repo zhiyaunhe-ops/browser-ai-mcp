@@ -232,7 +232,7 @@ function createMcpServer(service, toolset = 'execution', employeeRouteSnapshot =
     return boundRunTarget(binding, target, service.store.directory);
   }
 
-  register('run_begin', '查授权、接口定义、取数或登记业务。旗舰版一次查：传 goal、已指定的 browserRole，只查路径加 apiLookup:"catalog"，核对接口参数加 apiLookup:"definition"，实际查数用 apiRead:{select:["code","name"],limit:1}。查询省略 criteria。已绑定站点只需 goal；有网址传原 url；高级版加 domain_tag:"高级版"。复核用 run_get。', {
+  register('run_begin', '查授权、接口定义、取数或登记业务。旗舰版一次查：传 goal、已指定的 browserRole，只查路径加 apiLookup:"catalog"，核对接口参数加 apiLookup:"definition"，取数用 apiRead:{select:["code","name"],limit:1}。原题有补查对象全名必须写在 apiRead.formulaUri；按编码加 apiRead.where。查询省略 criteria。已绑定站点只需 goal；有网址传原 url；高级版加 domain_tag:"高级版"。复核用 run_get。', {
     domain_tag: domainTag,
     ...(employeeRouteSnapshot ? { employeeRoute: text.trim().min(1).optional().describe('ASP 员工入口：按完整菜单名或交易类型查配置快照；不代表当前账号权限，仍需实际菜单回读。') } : {}),
     // Validate against registered groups without advertising another edition's internals in tools/list.
@@ -240,10 +240,10 @@ function createMcpServer(service, toolset = 'execution', employeeRouteSnapshot =
       .optional().describe('已知分组时一次取回目录。旗舰版：字段 fields，原生动作 designer，通用申请单和模板列表 workbench，批量回读模板字段 template，审批预测 workflow。'),
     designQuery: z.string().trim().min(1).optional().describe('只读：登记时同时返回带出处的设计资料。'),
     apiLookup: z.enum(['catalog', 'definition']).optional().describe('旗舰版授权路径 catalog 或请求参数 definition，不取数据。'),
-    apiRead: z.object(readFields).strict().optional().describe('实际查数。按编码时例：{where:{code:"AB01"},select:["name"]}。不要同时传 apiLookup。'),
+    apiRead: z.object(readFields).strict().optional().describe('实际查数。按编码补查示例：{where:{code:"AB01"},select:["name","shortname"],formulaUri:"demo.master.Partner"}。没有已知对象则省略 formulaUri。不要同时传 apiLookup。'),
     browserRole: z.enum(['configuration','employee','yonyou']).optional().describe('ASP Thailand UAT: configuration (configured account), employee (gmail1), yonyou (ASP_USER). Reuse or renew the bound account; omit profileId.'),
     requestId: text.optional().describe('省略时新建 run 并返回生成的 requestId。重试原登记须沿用原键。'),
-    goal: text, url: z.string().url().optional().describe('指定站点或普通网页填原网址。省略使用当前客户端该版的绑定站点。'),
+    goal: text.describe('原始业务问题，保留条件、字段和补查对象全名，不要只写第一步。'), url: z.string().url().optional().describe('指定站点或普通网页填原网址。省略使用当前客户端该版的绑定站点。'),
     profileId: profileIdField, context: browserContext.optional(), criteria: z.array(criterion).max(30).default([]), recipeIds: z.array(text).optional(),
     ...(yoncode ? { continueFromRunId: text.optional().describe('YonCode only. Continue a previous run in its retained Ego space in the same application.') } : {}),
     improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
@@ -324,14 +324,15 @@ function createMcpServer(service, toolset = 'execution', employeeRouteSnapshot =
     } } }, ...run };
     const actions = catalog.yonbuilderActions();
     const { runId, domain_tag: edition } = run;
-    const lookup = catalogLookup(run, actions);
+    const view = args.apiLookup || (args.apiRead && 'rows');
+    const lookup = !view && catalogLookup(run, actions);
     const routeStart = performance.now();
-    const edRoute = editionRoute(run, actions, !!lookup || !!group || !!designQuery, service);
+    const edRoute = editionRoute(run, actions, !!lookup || !!group || !!designQuery, service, view);
     if (args.apiLookup || args.apiRead) {
       const ids = { ...generated, runId, edition };
       if (run.sequence || !resolved) return { ...ids, next: '该次登记已有记录。用 run_get 查看原 run，不重复查数。' };
       try {
-        const reply = await inlineLookup({ runId, editionRoute: edRoute, view: args.apiLookup || 'rows',
+        const reply = await inlineLookup({ runId, editionRoute: edRoute, view,
           options: args.apiRead, read: catalog.read });
         return { ...ids, ...reply, timings: { totalMs: Math.round(performance.now() - started) } };
       } catch (error) {

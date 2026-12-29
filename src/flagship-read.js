@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const { apiScope, loadCatalog } = require('./flagship-openapi');
 const { classify } = require('./flagship-contract');
 const { objects, normalizeObject, readCandidates } = require('./flagship-search');
+const { keyedStart } = require('./flagship-plan');
 
 const WRITE_ACTION_MAP = [
   [/退回|驳回|打回|\b(reject|return)\b/i, ['reject', 'return', 'procesinstances/reject']],
@@ -26,7 +27,7 @@ function stripNegations(goal) {
 
 const EXCLUDE_UI_OR_CONFIG = /页面|网页|浏览器|工作台|菜单|验收|登录|权限|配置|模板|设计|规则|联动|元数据|快照|入口|工具目录|预演|审批流|流程模型|流程版本|\b(page|screen)\b/i;
 const EXCLUDE_FORMULA_CONFIG = /(?:配置|定义|编写|修改|校验|计算|联动)公式|公式(?:规则|配置|语法|文档)/;
-const READ_VERBS = /查|找|搜|列出|取数|读取|获取|有没有|多少|核对|核查|\b(find|list|search|lookup|get|query)\b/i;
+const READ_VERBS = /查|找|搜|列出|取数|读取|获取|有没有|多少|核对|核查|核实|检索|\b(find|list|search|lookup|get|query)\b/i;
 const WRITE_VERBS = /新增|新建|创建|修改|更新|保存|写入|删除|提交|启用|停用|禁用|退回|驳回|打回|审批通过|批量审批|通过流程|审核|作废|改状态|\b(create|change|update|modify|delete|save|submit|approve|audit|reject|enable|disable)\b/i;
 
 function matchObjects(intent) {
@@ -45,15 +46,15 @@ function matchObjects(intent) {
   return matches;
 }
 
-function apiIntent(goal) {
+function apiIntent(goal, view) {
   const intent = normalizeObject(stripNegations(goal));
   if (EXCLUDE_UI_OR_CONFIG.test(intent) || EXCLUDE_FORMULA_CONFIG.test(intent)) return;
-  const definition = /接口定义|请求|入参|必填|声明|定位参数|查定义|按.{0,6}单号.{0,10}直查/.test(intent);
-  const paths = !definition && /授权目录|只查目录|接口名|查询路径|接口路径|目录标题|已授权.{0,18}(?:路径|标题)/.test(intent);
+  const definition = view === 'definition' || /接口定义|请求|入参|必填|声明|定位参数|查定义|接口.{0,12}参数|按.{0,6}单号.{0,10}直查/.test(intent);
+  const paths = !definition && (view === 'catalog' || /授权目录|只查目录|目录(?:查询|搜索|检索)|接口名|查询路径|接口路径|目录标题|已授权.{0,18}(?:路径|标题)/.test(intent));
   if (!definition && !paths && /目录|参数/.test(intent)) return;
   const verbs = intent.replace(/(?:是否|有无)(?:已)?(?:启用|停用|禁用)|(?:启用|停用|禁用)(?:状态|标志)/g, '状态');
   const isWrite = WRITE_VERBS.test(verbs) || /(?:编辑|变更|调整|设置).{0,12}(?:启用|停用|禁用)(?:状态|标志)/.test(intent);
-  const isRead = !isWrite && (READ_VERBS.test(intent) || /取.{0,16}(?:前|第).{0,4}条/.test(intent) || definition || paths);
+  const isRead = !isWrite && (view === 'rows' || READ_VERBS.test(intent) || /取.{0,16}(?:前|第).{0,4}条/.test(intent) || definition || paths);
   if (!isRead && !isWrite) return;
   const matches = matchObjects(intent);
   if (!matches.length || (matches.length > 1 && !definition && !paths)) return;
@@ -193,6 +194,11 @@ function readRoute(run, target, service) {
     const [api] = possible;
     route.api = api;
     if (target.keyed) route.requiresFilter = true;
+    if (api.shape === 'list' && byCode && !bankInfo) {
+      const proposed = keyedStart(target.subject, api);
+      if (proposed) return { ...route, start: call('flagship_api_read', proposed),
+        next: '核对 start 里的条件、字段和对象。原题已给补查对象名时保留 formulaUri，直接一次查数；不需要先查目录或重开 run。' };
+    }
     const firstRows = /(?:第一条|首条|首行|前\s*\d+\s*条)/.test(target.subject);
     if (firstRows && api.shape === 'list' && !bankInfo && !target.keyed &&
         /编码|名称|\bcode\b|\bname\b/i.test(target.subject)) {

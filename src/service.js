@@ -57,6 +57,13 @@ function required(value, field) {
   if (typeof value !== 'string' || !value.trim()) throw problem('INVALID_ARGUMENT', `${field} is required`);
   return value;
 }
+// A live tool response and run_get must show the same field evidence.
+function executionResult(execution) {
+  const view = small(execution.result);
+  if (!view?.truncated || execution.businessTool !== 'flagship_api_read' || !execution.result?.formula?.results) return view;
+  return small(require('./flagship-plan').readProjection(execution));
+}
+
 function small(value, limit = 14000) {
   const text = JSON.stringify(value);
   return text && text.length > limit ? { truncated: true, preview: text.slice(0, limit) } : value;
@@ -1028,15 +1035,15 @@ class BrowserService {
 
   executionView(execution) {
     const { code, args, result, pageMemoRead, mdfLookup, ...view } = execution;
-    const body = small(result);
+    const body = executionResult(execution);
     const decision = mdfLookup ? lookupView(execution, this.run(execution.runId), body) : {};
     return { ...view, ...decision, result: body,
       ...(execution.directory ? { resultArtifact: path.join(execution.directory, 'result.json') } : {}) };
   }
   executionStatus(execution, run) {
-    const { purpose, sequence, pageLabel, spaceId, result, observationId, error, recovery,
+    const { purpose, sequence, pageLabel, spaceId, observationId, error, recovery,
       pageMemos, networkCapture, programWarnings, directory } = execution;
-    const body = small(result);
+    const body = executionResult(execution);
     return { ...executionReference(execution), purpose, sequence, pageLabel, spaceId,
       ...lookupView(execution, run, body), result: body,
       observationId, error, recovery, pageMemos, networkCapture, programWarnings,

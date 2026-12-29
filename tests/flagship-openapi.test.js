@@ -6,7 +6,7 @@ const { mergeCatalog, find } = require('../src/flagship-openapi');
 const { project } = require('../src/query-projection');
 const { readCandidates } = require('../src/flagship-search');
 const { apiIntent } = require('../src/flagship-read');
-const { planRead, readPage, suggestedRead, formulaHint, recoverProjection, readProjection } = require('../src/flagship-plan');
+const { planRead, readPage, suggestedRead, formulaHint, recoverProjection, keyedStart, readNext } = require('../src/flagship-plan');
 
 test('read discovery separates action, business family, grant and module on an unindexed snapshot', () => {
   const row = (name, path, application = 'one') => ({ apiId: path, name, groups: [],
@@ -110,11 +110,15 @@ test('an oversized formula error cannot truncate the next result or modify the o
       { field: 'enabled', result: { isSuccess: false, errorMessage: 'absent', errorThrowable: 'x'.repeat(20000) } },
       { field: 'alias', result: { isSuccess: true, excuteResult: null } }
     ] } };
-  const preview = { state: 'succeeded', executionId: 'e', result: { truncated: true, preview: 'prefix' } };
-  const visible = readProjection(preview, { get(kind, id) {
-    assert.deepEqual([kind, id], ['execution', 'e']);
-    return { result: raw };
-  } });
+  const { createService } = require('../src/service');
+  const dir = require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'projected-read-'));
+  const service = createService({ dataDir: dir });
+  const execution = { state: 'succeeded', executionId: 'e', businessTool: 'flagship_api_read', result: raw };
+  const visible = service.executionView(execution);
+  assert.deepEqual(service.executionStatus(execution, {}).result, visible.result);
+  assert.equal(service.executionView({ ...execution, businessTool: 'other' }).result.truncated, true);
+  service.close();
+  require('node:fs').rmSync(dir, { recursive: true, force: true });
   assert.equal(visible.result.formula.rawExecutionId, 'e');
   assert.equal(visible.result.formula.results[1].result.excuteResult, null);
   assert.equal(visible.result.formula.results[0].result.isSuccess, false);
@@ -137,9 +141,24 @@ test('a failed raw projection can suggest the field-aware query without erasing 
   }
 });
 
+test('typed catalog intent and keyed reads do not require another round of tool discovery', () => {
+  assert.equal(apiIntent('部门详情', 'catalog').stage, 'catalog');
+  assert.equal(apiIntent('配置身份 目录搜索：部门详情单条查询接口').stage, 'catalog');
+  assert.equal(apiIntent('部门列表', 'rows').stage, 'rows');
+  assert.equal(apiIntent('更新部门', 'rows').mode, 'write');
+  assert.equal(apiIntent('只查目录：部门详情', 'rows').stage, 'catalog');
+  const api = { apiId: 'list', application: 'test' };
+  const args = keyedStart('按客户编码 AA-32 查询名称、是否启用和简称，补查对象全名 demo.customer.Merchant', api);
+  assert.deepEqual(args, { ...api, where: { code: 'AA-32' }, select: ['code', 'name', 'shortname', 'enabled'],
+    formulaUri: 'demo.customer.Merchant' });
+  const other = keyedStart('查询物料编码 A12，用业务对象 demo.goods.Material.weight 补查', api);
+  assert.deepEqual(other.select, ['code', 'weight']);
+  assert.equal(keyedStart('查询物料编码 A12 的名称', api), undefined);
+});
+
 test('the next formula uses the returned id and only explicitly named missing fields', async () => {
-  const hint = { ...formulaHint('按命中的内部 id 核实 demo.unit.Business.shortname'), runId: 'current' };
-  const params = { where: { code: 'A' }, select: ['enabled', 'shortname'], hint };
+  const hint = formulaHint('按命中的内部 id 核实 demo.unit.Business.shortname');
+  const params = { runId: 'current', where: { code: 'A' }, select: ['enabled', 'shortname'], hint };
   const row = { code: 'A', id: 'uid', stopStatus: false };
   const page = await readPage([row], {}, params, () => assert.fail('an inferred formula must not run'));
   assert.deepEqual(page.nextCall.arguments, { runId: 'current', operation: 'flagship_formula_query',
@@ -147,6 +166,25 @@ test('the next formula uses the returned id and only explicitly named missing fi
   assert.equal((await readPage([row, row], {}, params)).nextCall, undefined);
   assert.equal((await readPage([row], { recordCount: 2 }, params)).nextCall, undefined);
   assert.equal(formulaHint('补查 demo.unit.First 和 demo.unit.Second'), undefined);
+});
+
+test('missing object names offer a scoped fill-in template without guessing, re-querying or leaking a hidden id', async () => {
+  const row = { id: 'internal', code: 'A', stopStatus: false, weight: null };
+  const plan = { runId: 'r', apiId: 'list', application: 'app', where: { code: 'A' },
+    select: ['code', 'weight', 'enabled', 'unit'] };
+  const page = await readPage([row], {}, plan, () => assert.fail('no known object'));
+  assert.equal(page.nextCall, undefined);
+  assert.deepEqual(page.supplementTemplate.arguments, { runId: 'r', operation: 'flagship_api_read',
+    args: { apiId: 'list', application: 'app', where: { code: 'A' }, select: ['unit'] } });
+  assert.equal(JSON.stringify(page).includes('internal'), false);
+  assert.match(readNext({ result: page }), /args.formulaUri/);
+  const visible = await readPage([row], {}, { ...plan, select: ['id', 'unit'] });
+  assert.deepEqual(visible.supplementTemplate.arguments, { runId: 'r', operation: 'flagship_formula_query',
+    args: { key: 'id', value: 'internal', fields: ['unit'] } });
+  assert.match(readNext({ result: visible }), /args.uri/);
+  assert.equal((await readPage([row, row], {}, plan)).supplementTemplate, undefined);
+  assert.equal((await readPage([row], {}, { ...plan, where: {} })).supplementTemplate, undefined);
+  assert.equal((await readPage([row], {}, { ...plan, select: ['weight'] })).supplementTemplate, undefined);
 });
 
 test('definition suggests a code read only from a unique explicit condition and declared fields', () => {
