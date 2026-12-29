@@ -259,6 +259,17 @@ test('flagship data discovery uses the verified account index, not a page or ano
   assert.equal(deptRead.editionRoute.indexPending, true);
   assert.equal(deptRead.editionRoute.start.arguments.operation, 'flagship_api_describe');
   assert.equal(deptRead.editionRoute.candidates[0].apiId, 'dept-flat');
+  const goalWithConstraints = '查部门平铺列表默认顺序第一条的部门编码 code 和名称 name，不要部门树。配置身份。' +
+    '本次仅查事实，不是正式验收，不加步骤、不登记验收条件或手动交接。';
+  const constrained = await call('run_begin', { url, browserRole: 'configuration', goal: goalWithConstraints });
+  assert.equal(constrained.goal, goalWithConstraints);
+  assert.equal(constrained.editionRoute.intentKind, 'read');
+  const start = constrained.editionRoute.start.arguments;
+  assert.equal(start.operation, 'flagship_api_read');
+  assert.equal(start.args.apiId, 'dept-flat');
+  assert.equal(start.args.limit, 1);
+  assert.deepEqual(start.args.select, ['code', 'name']);
+  assert.equal(constrained.executionId, undefined);
   const formulaRead = await call('run_begin', { url, browserRole: 'configuration',
     goal: '只读查询客户对象主键的 4 个字段，优先走最快的只读接口或公式方式，不要打开浏览器业务页面，禁止修改任何数据' });
   assert.equal(formulaRead.editionRoute.action, 'flagship_openapi');

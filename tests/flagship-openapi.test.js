@@ -179,6 +179,32 @@ test('typed catalog intent and keyed reads do not require another round of tool 
   assert.equal(keyedStart('查询物料编码 A12 的名称', api), undefined);
 });
 
+test('negative process instructions do not request acceptance, a mutation or bank filtering', () => {
+  const goal = '只读核对应收结算单明细的请求参数；不得取业务数据、不得写入。';
+  assert.equal(apiIntent(goal).stage, 'definition');
+  const query = apiIntent('在旗舰版配置环境，按费用项目编码 AA 查名称，无需正式验收。');
+  assert.equal(query.stage, 'rows');
+  assert.equal(query.keyed, true);
+  assert.equal(apiIntent('查客户编码 A 的名称，不查银行或联系方式。').bankInfo, false);
+  assert.equal(apiIntent('查看有银行信息的供应商，禁止写入').bankInfo, true);
+  assert.equal(apiIntent('查询没有银行信息的供应商'), undefined);
+  assert.equal(apiIntent('查询未验收的客户'), undefined);
+  assert.equal(apiIntent('查询客户后进行正式验收'), undefined);
+  assert.equal(apiIntent('查客户并修改名称，不做验收').mode, 'write');
+  assert.equal(apiIntent('只查目录：客户详情，不做验收', 'rows').stage, 'catalog');
+});
+
+test('projection aliases are not key values or commands', () => {
+  const first = apiIntent('只读查询部门列表第一条的部门编码 code 和名称 name，不做任何写入。', 'rows');
+  assert.equal(first.keyed, false);
+  assert.equal(first.mode, 'read');
+  assert.equal(apiIntent('按客户编码 code=AB 查询名称 name').keyed, true);
+  assert.equal(apiIntent('查客户编码 AA 的是否启用 enable、简称，字段 code/name/enable/shortname').mode, 'read');
+  assert.equal(apiIntent('只读查询客户的 code、name、enable、shortname').mode, 'read');
+  assert.equal(apiIntent('query customer name, enable customer').mode, 'write');
+  assert.equal(apiIntent('按客户编码 AB 查询名称并启用').mode, 'write');
+});
+
 test('the next formula uses the returned id and only explicitly named missing fields', async () => {
   const hint = formulaHint('按命中的内部 id 核实 demo.unit.Business.shortname');
   const params = { runId: 'current', where: { code: 'A' }, select: ['enabled', 'shortname'], hint };

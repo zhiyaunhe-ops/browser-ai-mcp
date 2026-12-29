@@ -17,12 +17,25 @@ const WRITE_ACTION_MAP = [
   [/新增|新建|创建|保存|写入|提交|\b(create|add|save|submit|insert)\b/i, ['save', 'add', 'create', 'submit', 'batchsave']]
 ];
 
+// Parse the requested action, not the process instructions that a client
+// may append to the question. Never strip a negative data predicate such
+// as “没有银行信息的客户”, or alter the stored goal or acceptance criteria.
+const denial = /(?:严禁|禁止|不得|不要|请勿|勿|别|不需(?:要)?|不用|无需|不必|不)/;
+const denied = action => new RegExp(denial.source + action.source, 'g');
+const excludedActions = [
+  denied(/(?:打开|开|走|进入|访问|使用|用)[^，。；,;]{0,10}(?:页面|网页|浏览器|工作台|列表页)/),
+  denied(/(?:是|属于|做|进行|进入|登记|设置|添加|发起|要求)?(?:正式|业务|页面)?验收(?:条件|流程|步骤|任务|标准)?(?=[、,，。;；\s或及和]|$)/),
+  denied(/(?:查(?:询|看)?|读(?:取)?|获取|返回|展示|输出)(?:银行(?:信息|账号|账户|卡|资料)?|开户行)(?=[、,，。;；\s或及和]|$)/),
+  denied(/(?:进行|执行|做)?(?:任何)?(?:业务)?(?:(?:修改|更新|保存|写入|删除|提交|新增|新建|创建)(?:[、,，/或及和与]\s*)?)+(?:任何)?(?:业务)?(?:数据|记录|配置)?/)
+];
+
 function stripNegations(goal) {
-  return goal
+  let subject = goal
     .replace(/配置(?:账号|身份|角色)/g, '')
-    .replace(/(?:不要|勿|别|禁止|不需(?:要)?|不用|无需|不)(?:打开|开|走|进入|访问|使用|用)[^，。；,;]{0,10}(?:页面|网页|浏览器|工作台|列表页)/g, '')
-    .replace(/(?:不要|不含|排除)(?:部门树|部门平铺列表|供应商分类|批量接口|报账模块|财务模块|列表)(?:[、或](?:列表|批量接口))*/g, '')
-    .replace(/(?:禁止|不要|勿|别|不)(?:任何)?(?:(?:修改|更新|保存|写入|删除|提交|新增|新建|创建)(?:[、,，/或及和与]\s*)?)+(?:任何)?(?:业务)?(?:数据|记录|配置)?/g, '');
+    .replace(/(?:UAT|旗舰版)\s*配置环境(?=[，,。；;\s]|$)/gi, '')
+    .replace(/(?:不要|不含|排除)(?:部门树|部门平铺列表|供应商分类|批量接口|报账模块|财务模块|列表)(?:[、或](?:列表|批量接口))*/g, '');
+  for (const pattern of excludedActions) subject = subject.replace(pattern, '');
+  return subject;
 }
 
 const EXCLUDE_UI_OR_CONFIG = /页面|网页|浏览器|工作台|菜单|验收|登录|权限|配置|模板|设计|规则|联动|元数据|快照|入口|工具目录|预演|审批流|流程模型|流程版本|\b(page|screen)\b/i;
@@ -46,13 +59,22 @@ function matchObjects(intent) {
   return matches;
 }
 
+// Bilingual column labels describe the projection, not a condition or a
+// command. Keep the original subject for field suggestions and routing.
+function actionWords(subject) {
+  return subject
+    .replace(/(编码|编号|单号)\s*(?:code|billNo)\b(?=\s*(?:[、,，/。;；]|和|及|与|字段|$))/gi, '$1')
+    .replace(/(?:(?:是否|有无)(?:已)?(?:启用|停用|禁用)|(?:启用|停用|禁用)(?:状态|标志))(?:\s*(?:enable|disable)\b(?=\s*(?:[、,，/。;；]|字段|$)))?/gi, '状态')
+    .replace(/\b(?:id|code|name)\s*[/、,，]\s*(?:enable|disable)\b(?=\s*(?:[/、,，]|字段|$))/gi, '字段');
+}
+
 function apiIntent(goal, view) {
   const intent = normalizeObject(stripNegations(goal));
   if (EXCLUDE_UI_OR_CONFIG.test(intent) || EXCLUDE_FORMULA_CONFIG.test(intent)) return;
   const definition = view === 'definition' || /接口定义|请求|入参|必填|声明|定位参数|查定义|接口.{0,12}参数|按.{0,6}单号.{0,10}直查/.test(intent);
   const paths = !definition && (view === 'catalog' || /授权目录|只查目录|目录(?:查询|搜索|检索)|接口名|查询路径|接口路径|目录标题|已授权.{0,18}(?:路径|标题)/.test(intent));
   if (!definition && !paths && /目录|参数/.test(intent)) return;
-  const verbs = intent.replace(/(?:是否|有无)(?:已)?(?:启用|停用|禁用)|(?:启用|停用|禁用)(?:状态|标志)/g, '状态');
+  const verbs = actionWords(intent);
   const isWrite = WRITE_VERBS.test(verbs) || /(?:编辑|变更|调整|设置).{0,12}(?:启用|停用|禁用)(?:状态|标志)/.test(intent);
   const isRead = !isWrite && (view === 'rows' || READ_VERBS.test(intent) || /取.{0,16}(?:前|第).{0,4}条/.test(intent) || definition || paths);
   if (!isRead && !isWrite) return;
@@ -65,7 +87,7 @@ function apiIntent(goal, view) {
     if (bankInfo && /(?:没有|无|未|缺|不含|为空|空白)|\b(without|missing|no)\b/i.test(intent)) return;
     const detail = /详情|明细|单条详情|\bdetails?\b/i.test(intent);
     const list = /列表|平铺|分页|前\s*\d+\s*条/.test(intent);
-    const keyed = /主键|按(?:内部)?(?:ID|编码|编号)|(?:编码|编号|单号)\s*[:：=]?\s*[A-Za-z0-9]|\b(?:primary key|by (?:id|code)|billNo)\b|\b(?:id|code)\s*[:：=]\s*\w/i.test(intent);
+    const keyed = /主键|按(?:内部)?(?:ID|编码|编号)|(?:编码|编号|单号)\s*[:：=]?\s*[A-Za-z0-9]|\b(?:primary key|by (?:id|code)|billNo)\b|\b(?:id|code)\s*[:：=]\s*\w/i.test(verbs);
     const shapes = bankInfo ? ['list'] : /部门树|树形|\btree\b/i.test(intent) ? ['tree'] :
       /批量(?:明细|详情)|\bbatch detail/i.test(intent) ? ['batchDetail'] :
       detail && !list ? ['detail'] : list && !detail ? ['list'] :

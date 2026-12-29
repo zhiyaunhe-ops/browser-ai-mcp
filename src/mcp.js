@@ -243,7 +243,7 @@ function createMcpServer(service, toolset = 'execution', employeeRouteSnapshot =
     apiRead: z.object(readFields).strict().optional().describe('实际查数。按编码补查示例：{where:{code:"AB01"},select:["name","shortname"],formulaUri:"demo.master.Partner"}。没有已知对象则省略 formulaUri。不要同时传 apiLookup。'),
     browserRole: z.enum(['configuration','employee','yonyou']).optional().describe('ASP Thailand UAT: configuration (configured account), employee (gmail1), yonyou (ASP_USER). Reuse or renew the bound account; omit profileId.'),
     requestId: text.optional().describe('省略时新建 run 并返回生成的 requestId。重试原登记须沿用原键。'),
-    goal: text.describe('原始业务问题，保留条件、字段和补查对象全名，不要只写第一步。'), url: z.string().url().optional().describe('指定站点或普通网页填原网址。省略使用当前客户端该版的绑定站点。'),
+    goal: text.describe('保留原问题的对象、动作、条件、排除项、字段和补查对象全名，不用复述派发流程。'), url: z.string().url().optional().describe('指定站点或普通网页填原网址。省略使用当前客户端该版的绑定站点。'),
     profileId: profileIdField, context: browserContext.optional(), criteria: z.array(criterion).max(30).default([]), recipeIds: z.array(text).optional(),
     ...(yoncode ? { continueFromRunId: text.optional().describe('YonCode only. Continue a previous run in its retained Ego space in the same application.') } : {}),
     improvement: improvementLink.optional(), reviewMemory: reviewMemorySchema.optional(), sessionSource: sessionSource.optional().describe("Original local JSONL log, session ID and optional first relevant line for the reviewer.")
