@@ -39,6 +39,20 @@ Windows 下运行 `node src/yoncode-resident.js --status`，用 `sessions` 查�
 
 ## 旗舰版 OpenAPI
 
+在已绑定的站点，用 `run_begin` 一次返回本次查询需要的证据。`browserRole` 换成已授权的身份；`goal` 写明对象和动作。只查路径用 `apiLookup:"catalog"`，只核对入参用 `apiLookup:"definition"`，取数才用 `apiRead:{select:[…]}`。
+
+```json
+{"goal":"核对个人借款单明细的必填参数","browserRole":"configuration","apiLookup":"definition"}
+```
+
+```json
+{"goal":"查询费用项目列表第一条的编码和名称","browserRole":"configuration","apiRead":{"select":["code","name"],"limit":1}}
+```
+
+- `candidates` 列出实际授权的应用和路径；`lookupResult` 返回请求定义或数据。同名接口有歧义时先核对业务模块。列表、树、单条明细与批量明细分开匹配。
+- 有 run 和明确的接口 ID 时，直接用 `product_tools` 的 `flagship_api_read`，把 `apiId`、`application`、`select`、`limit` 和精确条件（如 `where: {code:"A01"}`）放在 `args`。服务按定义填入请求层级、分页和字段清单，返回前再核对条件。复杂请求仍用 `flagship_api_query`。
+- 已确认业务对象全名时可加 `formulaUri`。只有精确条件唯一命中且返回了 `id` 时，才按该 ID 补查 `apiMissing`。`rows` 和 `formula.results` 保留独立来源。只读查完直接答复；正式验收另按 `criteria` 回读，不因查询返回就声明通过。
+
 例如，`run_begin` 的目标写“查询一个有银行信息的客户”。指定已授权的 `browserRole` 后，若该身份的索引唯一匹配已发布的客户列表查询，直接把 `editionRoute.start.arguments` 传给 `product_tools`。登记本身不查客户数据。未指定角色时先看 `editionRoute.example`；有多个授权时按 `candidates` 确认应用。
 
 - `bankInfo:true` 在网关返回的当前页内先按非空银行名称或账号筛选，再按 `select` 选列和 `limit` 限行。默认示例只取编码和名称。结果的 `bankInfo` 给出扫描行数和命中字段路径。`bank_fields_not_returned` 表示未识别到银行字段；`no_match_on_page` 只表示本页未命中。

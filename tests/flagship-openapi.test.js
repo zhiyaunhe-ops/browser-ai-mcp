@@ -4,6 +4,86 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { mergeCatalog, find } = require('../src/flagship-openapi');
 const { project } = require('../src/query-projection');
+const { readCandidates } = require('../src/flagship-search');
+const { apiIntent } = require('../src/flagship-read');
+const { planRead, readPage } = require('../src/flagship-plan');
+
+test('read discovery separates action, business family, grant and module on an unindexed snapshot', () => {
+  const row = (name, path, application = 'one') => ({ apiId: path, name, groups: [],
+    grants: [{ path, application, published: true }] });
+  const items = [
+    row('Receipt details inquiry', '/EFI/collection/detail'), row('收款详情查询', '/fi/receivebill/detail'),
+    row('Receipt list query', '/EFI/collection/list'), row('Delete Receipt Detail', '/bad/collection/detail'),
+    row('Supplier Classification Detail Inquiry', '/vendorclassification/detail'),
+    row('Supplier Profile Detail Inquiry', '/vendor/detail'), row('Department Tree Query', '/admindept/tree'),
+    row('Department Condition Query', '/basedoc/dept/list'), row('Expense Item Inquiry', '/fi/bd/v1/querydata'),
+    row('Payment application detail query', '/EFI/paymentApply/detail'),
+    row('Outstanding payment application detail inquiry', '/RBSM/bill/paymentapply/detail'),
+    row('Customer List Query', '/merchant/newlist'), row('Customer batch detail query', '/merchant/newBatchDetail'),
+    row('Accounts Receivable Settlement List Detail Inquiry', '/EFI/receivable/detail'),
+    row('Accounts Receivable Settlement List Query', '/EFI/receivable/list')
+  ];
+  const catalog = { items };
+  const paths = goal => readCandidates(catalog, apiIntent(goal)).map(c => c.path);
+  assert.deepEqual(paths('只查授权目录，供应商详情，不要供应商分类、列表或批量接口。'), ['/vendor/detail']);
+  assert.deepEqual(paths('查收款单明细 Receipt details inquiry 的必填参数'), ['/EFI/collection/detail']);
+  assert.deepEqual(paths('查收款单明细'), ['/EFI/collection/detail', '/fi/receivebill/detail']);
+  assert.deepEqual(paths('核对财务 EFI 付款申请单明细，列出请求参数'), ['/EFI/paymentApply/detail']);
+  assert.deepEqual(paths('查应收结算单明细，code 是否必填'), ['/EFI/receivable/detail']);
+  assert.deepEqual(paths('查部门平铺列表，不要部门树'), ['/basedoc/dept/list']);
+  assert.deepEqual(paths('只查部门树接口路径'), ['/admindept/tree']);
+  assert.deepEqual(paths('查费用项目第一条'), ['/fi/bd/v1/querydata']);
+  assert.deepEqual(paths('查客户详情'), []);
+  assert.equal(apiIntent('查询客户编码 AB 是否启用').mode, 'read');
+  assert.equal(apiIntent('将客户调整为停用状态').mode, 'write');
+  assert.equal(apiIntent('按客户编码 AB 查询停用标志').mode, 'read');
+  assert.equal(apiIntent('设置客户停用标志').mode, 'write');
+  assert.equal(apiIntent('页面核对客户编码和状态'), undefined);
+  assert.equal(apiIntent('只查工具目录的客户必填参数'), undefined);
+  assert.deepEqual(readCandidates({ items: [] }, apiIntent('查收款单明细')), []);
+});
+
+test('read plan builds only declared filters, pagination and wrappers; reports unsupported input before a request', () => {
+  const def = { method: 'POST', path: '/demo/list', name: 'Item Query', published: true,
+    request: [{ name: 'data', required: true, children: [{ name: 'code', array: true }] }] };
+  const select = ['code', 'name'];
+  assert.deepEqual(planRead(def, { select, limit: 1 }), { data: { data: {} }, select, limit: 1 });
+  assert.deepEqual(planRead(def, { where: { code: 'A' }, select }).data, { data: { code: ['A'] } });
+  assert.throws(() => planRead(def, { where: { id: 'x' }, select }), /id/);
+  assert.throws(() => planRead({ ...def, name: 'Update Item' }, { select }), /查询/);
+  assert.throws(() => planRead({ ...def, path: '/demo/detail' }, { select }), /定位/);
+  assert.throws(() => planRead({ ...def, request: [{ name: 'company', required: true }] }, { select }), /company/);
+  const paged = { ...def, request: [{ name: 'fields', required: true, type: 'string' },
+    { name: 'pageIndex' }, { name: 'pageSize' }], query: [{ name: 'code' }] };
+  assert.deepEqual(planRead(paged, { select: ['name'], where: { code: 'A' }, limit: 1, formulaUri: 'demo.Item' }),
+    { data: { fields: 'code,name,id', pageIndex: 1, pageSize: 2 }, queryParams: { code: 'A' }, select: ['name'], limit: 1 });
+});
+
+test('planned reads preserve known values and supplement only an exact, unique, unpaged match', async () => {
+  const row = { code: 'A', id: '987654321098765432', active: false, qty: 0, alias: null, text: '' };
+  const plan = { select: ['active', 'qty', 'alias', 'text', 'org.name'], limit: 1,
+    where: { code: 'A' }, formulaUri: 'demo.Item' };
+  const calls = [];
+  const read = (rows, page = {}) => readPage(rows, page, plan, async args => {
+    calls.push(args);
+    return { results: [{ field: 'org.name', result: { isSuccess: true, excuteResult: null } }] };
+  });
+  const result = await read([row]);
+  assert.deepEqual(result.rows, [{ active: false, qty: 0, alias: null, text: '' }]);
+  assert.deepEqual(result.apiMissing, ['org.name']);
+  assert.equal(result.formula.results[0].result.excuteResult, null);
+  assert.deepEqual((await read([{ ...row, code: 'B' }])).rows, []);
+  assert.equal((await read([row], { recordCount: 2 })).ok, false);
+  assert.equal((await read([row, row])).ok, false);
+  assert.equal((await read([{ ...row, id: null }])).ok, false);
+  assert.equal((await read([])).count, 0);
+  await assert.rejects(read(['not rows']), { code: 'INVALID_QUERY_ROWS' });
+  const absent = await readPage([row], {}, plan, async () => ({
+    results: [{ field: 'org.name', result: { isSuccess: true } }]
+  }));
+  assert.equal(absent.ok, false);
+  assert.deepEqual(calls, [{ uri: 'demo.Item', key: 'id', value: row.id, fields: ['org.name'] }]);
+});
 
 test('join grants by stable ID, retaining alternate groups and grant-only entries', () => {
   const docs = [{ apiId: 'a', name: 'List', group: 'Sales' }, { apiId: 'a', name: 'List', group: 'Other' },
@@ -166,6 +246,48 @@ test('gateway signs once per application, sends native POST reads and drops reje
   assert.equal(signed, 2);
   grant.application = 'other';
   assert.equal((await run()).reusedToken, false);
+});
+
+test('a cold read gets request metadata during preparation; only one complete successful row set is accepted', async t => {
+  const { publicEncrypt } = require('node:crypto');
+  t.mock.method(global, 'fetch', async () => ({ ok: true,
+    text: async () => JSON.stringify({ code: '200', data: { access_token: 'fixture' } }) }));
+  const plan = { select: ['id', 'name'], limit: 1 };
+  const grant = { path: '/demo/dept/list', application: 'smart-read' };
+  const context = { plan, binding: { tenantId: 'demo', userId: 'reader' }, revision: '1' };
+  const args = { apiId: 'flat', ...plan };
+  let prepares = 0;
+  const service = { async browserRun(round, { read }) {
+    if (read) {
+      assert.equal(round.businessTool, 'flagship_api_read');
+      return read();
+    }
+    prepares++;
+    assert.equal(round.businessTool, 'flagship_gateway_prepare');
+    assert.equal(round.args.withRequest, true);
+    const key = Buffer.from(round.args.publicKey, 'base64');
+    const proof = publicEncrypt({ key, format: 'der', type: 'spki', oaepHash: 'sha256' }, Buffer.from('{}'));
+    const definition = { apiId: args.apiId, path: grant.path, published: true, method: 'POST',
+      name: 'Department Query', request: [{ name: 'data', children: [{ name: 'code', array: true }] }] };
+    return { state: 'succeeded', result: { definition, proof: proof.toString('base64') } };
+  } };
+  const send = data => query(service, context, args, grant, async (_, init) => {
+    assert.deepEqual(JSON.parse(init.body), { data: {} });
+    return { code: '200', data };
+  });
+  const rows = '[{"id":90071992547409931,"name":"a}{b"},{"id":2,"name":"two"}]';
+  const receipt = JSON.stringify({ code: 200, message: 'OK', data: 'a"}{b' });
+  const list = '{"code":"200","data":' + rows + '}';
+  const page = await send(receipt + list);
+  assert.equal(page.envelopeCount, 2);
+  assert.equal(page.count, 2);
+  assert.deepEqual(page.rows, [{ id: '90071992547409931', name: 'a}{b' }]);
+  assert.deepEqual((await send(rows)).rows, page.rows);
+  await assert.rejects(send('{"code":403,"data":"no"}' + list), { code: 'GATEWAY_FRAME_FAILED' });
+  for (const invalid of [list + list, receipt + list.slice(0, -1), receipt + list + 'trailing']) {
+    await assert.rejects(send(invalid), { code: 'INVALID_QUERY_ROWS' });
+  }
+  assert.equal(prepares, 1);
 });
 
 test('a GET mutation is never dispatched as a read; execute uses native write identity and separates body', async t => {

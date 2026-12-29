@@ -13,6 +13,8 @@ description: 用友旗舰版、高级版（NC Cloud）业务 MCP：用 product_q
 
 ## 查本版工具和业务流程
 
+**旗舰版查授权和取数**：用 `run_begin` 传原始 `goal`、已指定的 `browserRole`，只查路径加 `apiLookup:"catalog"`，只查接口参数加 `apiLookup:"definition"`；取数用 `apiRead:{select:["code","name"],limit:1}`，按编码时加 `where:{code:"实际编码"}`。已知对象全名可加 `formulaUri`，只补唯一记录缺项。按 `candidates` 或 `lookupResult` 答复，只读不用 `run_finish`，不追加验收步骤。
+
 只查工具入口用 `product_query({goal:"通用申请单"})`。已知分组可传 `action:"workbench"`，已知操作可传 `operation:"asp_workbench_query_general_applications"`。从 `operations` 读取参数、从 `example` 取只读示例。这项查询没有运行编号，不执行操作或验证页面现状。查设计资料可直接用纯查询入口的 `yonbuilder_design_knowledge`。
 
 在 `query-direct` 配置中，目录工具是按业务命名的 `lookup_*` 和 `search`。例如 `lookup_workbench({})` 或 `search({query:"通用申请单"})`，操作的参数分为 `required` 与 `optional`。

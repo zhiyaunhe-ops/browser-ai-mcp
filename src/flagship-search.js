@@ -14,6 +14,7 @@ const objects = [
   ['应收单', 'Receivable Bill', ['receivablebill']],
   ['应付单', 'Payable Bill', ['payablebill']],
   ['付款单', 'Payment Bill', ['paymentbill']],
+  ['付款申请单', 'Payment Application', ['paymentapply']],
   ['收款单', 'Receipt Bill', ['receiptbill']],
   ['差旅报销单', 'Travel Expense Bill', ['travelexpensebill']],
   ['费用报销单', 'Expense Bill', ['expensebill']],
@@ -27,9 +28,21 @@ const objects = [
   ['单据', 'Document', ['billmanage', 'rbsm/api/bill']]
 ];
 
+// Short paths are specific to read discovery: substring matching "payment"
+// on a mutation would also pick up paymentApply.
+const readNames = new Map([
+  ['应付单', ['payable']], ['应收单', ['receivable']], ['付款单', ['payment']],
+  ['收款单', ['collection', 'receivebill']], ['差旅报销单', ['travelexpbill']],
+  ['物料', ['product']]
+]);
+const readAliases = (name, paths) => [...paths, ...(readNames.get(name) || [])];
+function normalizeObject(text) {
+  return text.replace(/(应收|应付)结算单/g, '$1单').replace(/一般报销单/g, '费用报销单');
+}
+
 // The same business vocabulary drives run discovery and local catalog search.
 const terms = new Map([
-  ...objects.map(([name, keyword, paths]) => [name, [keyword, ...paths]]),
+  ...objects.map(([name, keyword, paths]) => [name, [keyword, ...readAliases(name, paths)]]),
   ['物料', ['material', 'product']],
   ['单据', ['bill', 'document', 'billmanage']],
   ['报销单', ['expense', 'rbsm', 'reimburse', 'billmanage']],
@@ -60,12 +73,72 @@ const terms = new Map([
   ['明细', ['detail', '详情']],
   ['树', ['tree']],
   ['启停', ['enable', 'disable', 'hiden', 'status']],
-  ['列表', ['list', 'page', 'query']],
+  ['列表', ['list', 'page', 'query', 'inquiry']],
   ['查询', ['query', 'inquiry', 'list', 'get', 'search']]
 ]);
 const splitTerm = new RegExp('(' + [...terms.keys()].sort((a, b) => b.length - a.length).join('|') + ')');
 const normalize = value => value.toLowerCase().replace(/\s+/g, '');
 const indexes = new WeakMap();
+const routes = new WeakMap();
+
+// Build the action index once for the immutable, identity-scoped snapshot.
+// A keyword hit is not permission to substitute a list, tree or batch detail.
+const owners = new Map();
+for (const [name, , paths] of objects) {
+  for (const alias of readAliases(name, paths)) {
+    const key = alias.toLowerCase();
+    if (!owners.has(key)) owners.set(key, []);
+    owners.get(key).push(name);
+  }
+}
+
+function readIndex(catalog) {
+  if (routes.has(catalog)) return routes.get(catalog);
+  const byObject = new Map();
+  for (const { apiId, name, deprecated, contract, grants } of catalog.items) {
+    if (deprecated || (contract && (!contract.published || contract.kind !== 'query'))) continue;
+    for (const g of grants) {
+      if (!g.published || g.discarded || !g.path || g.path.includes('{') || (contract && contract.path !== g.path)) continue;
+      const title = name || g.name || '';
+      if (!contract && classify({ name: title }) !== 'query') continue;
+      const path = g.path.replace(/\/v\d+(?=\/|$)/ig, '');
+      const [, family, owner, action] = path.match(/^(.*\/([^/]+))\/([^/]+)$/) || [];
+      if (!action) continue;
+      let names = owners.get(owner.toLowerCase());
+      let shape;
+      if (/^(detail|getbyid|querybyid)$/i.test(action)) shape = 'detail';
+      else if (/^(new)?batchdetail(new)?$/i.test(action)) shape = 'batchDetail';
+      else if (/^(tree|querytree)$/i.test(action)) shape = 'tree';
+      else if (/^(newlist|list(?:v\d+)?|page|querybypage|listproductbycondition|querydata|historic-process-instances)$/i.test(action)) {
+        shape = 'list';
+        // Generic data routes have no object segment. Accept a full object
+        // title, never a group name or substring such as vendorclassification.
+        if (!names && /^querydata$/i.test(action)) {
+          const noun = normalize(title).replace(/(?:list)?(?:query|inquiry|查询)$/, '');
+          names = objects.filter(([cn, en]) => noun === cn || noun === normalize(en)).map(([cn]) => cn);
+        }
+      }
+      if (!shape || !names) continue;
+      for (const object of names) {
+        if (!byObject.has(object)) byObject.set(object, []);
+        byObject.get(object).push({ object, shape, family, apiId, name: title, application: g.application,
+          path: g.path, ...(contract && { method: contract.method }) });
+      }
+    }
+  }
+  routes.set(catalog, byObject);
+  return byObject;
+}
+
+function readCandidates(catalog, { name, shapes, subject, module }) {
+  let rows = (readIndex(catalog).get(name) || []).filter(row =>
+    shapes.includes(row.shape) && (!module || row.family.toLowerCase().split('/').includes(module)));
+  const exact = rows.filter(row => row.name && normalize(subject).includes(normalize(row.name)));
+  if (exact.length) rows = exact;
+  // Prefer an original to its named copy, never choose between applications.
+  return rows.filter(row => !/_copy\b/i.test(row.name) || !rows.some(other =>
+    row.application === other.application && row.shape === other.shape && !/_copy\b/i.test(other.name)));
+}
 
 // Snapshots are replaced, not mutated, on sync/index. Cache postings only for
 // the bounded vocabulary, never arbitrary user keywords or business values.
@@ -116,7 +189,7 @@ function posting({ entries, postings }, word, application) {
 
 function find(catalog, { keyword = '', granted, application, apiId, kind, method, published, offset = 0, limit = 20 }) {
   const requireGrant = granted ?? (application ? true : undefined);
-  const words = [...new Set(keyword.toLowerCase().split(/\s+/).flatMap(word => word.split(splitTerm)).filter(Boolean))];
+  const words = [...new Set(normalizeObject(keyword).toLowerCase().split(/\s+/).flatMap(word => word.split(splitTerm)).filter(Boolean))];
   const exact = normalize(keyword);
   // A read-oriented search should not suggest deleting the object ahead
   // of a query, even when the only matching query is a copy.
@@ -147,4 +220,4 @@ function find(catalog, { keyword = '', granted, application, apiId, kind, method
   return { ...catalog.summary, matched: items.length, offset, items: items.slice(offset, offset + limit).map(hit => hit.row) };
 }
 
-module.exports = { objects, find };
+module.exports = { objects, normalizeObject, readCandidates, find };

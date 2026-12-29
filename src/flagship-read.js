@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const { apiScope, loadCatalog } = require('./flagship-openapi');
 const { classify } = require('./flagship-contract');
-const { objects, find } = require('./flagship-search');
+const { objects, normalizeObject, readCandidates } = require('./flagship-search');
 
 const WRITE_ACTION_MAP = [
   [/退回|驳回|打回|\b(reject|return)\b/i, ['reject', 'return', 'procesinstances/reject']],
@@ -19,46 +19,60 @@ const WRITE_ACTION_MAP = [
 function stripNegations(goal) {
   return goal
     .replace(/配置账号/g, '')
-    .replace(/(?:不要|勿|别|禁止|不需(?:要)?|不用|无需|不)(?:打开|走|进入|访问|使用|用).{0,10}(?:页面|网页|浏览器|工作台|列表页)/g, '')
+    .replace(/(?:不要|勿|别|禁止|不需(?:要)?|不用|无需|不)(?:打开|开|走|进入|访问|使用|用)[^，。；,;]{0,10}(?:页面|网页|浏览器|工作台|列表页)/g, '')
+    .replace(/(?:不要|不含|排除)(?:部门树|部门平铺列表|供应商分类|批量接口|报账模块|财务模块|列表)(?:[、或](?:列表|批量接口))*/g, '')
     .replace(/(?:禁止|不要|勿|别|不)(?:任何)?(?:(?:修改|更新|保存|写入|删除|提交|新增|新建|创建)(?:[、,，/或及和与]\s*)?)+(?:任何)?(?:业务)?(?:数据|记录|配置)?/g, '');
 }
 
-const EXCLUDE_UI_OR_CONFIG = /页面|网页|浏览器|工作台|菜单|验收|登录|权限|配置|模板|设计|规则|联动|元数据|快照|入口|目录|接口定义|参数|必填|预演|审批流|流程模型|流程版本|\b(page|screen)\b/i;
+const EXCLUDE_UI_OR_CONFIG = /页面|网页|浏览器|工作台|菜单|验收|登录|权限|配置|模板|设计|规则|联动|元数据|快照|入口|工具目录|预演|审批流|流程模型|流程版本|\b(page|screen)\b/i;
 const EXCLUDE_FORMULA_CONFIG = /(?:配置|定义|编写|修改|校验|计算|联动)公式|公式(?:规则|配置|语法|文档)/;
 const READ_VERBS = /查|找|搜|列出|取数|读取|获取|有没有|多少|核对|核查|\b(find|list|search|lookup|get|query)\b/i;
 const WRITE_VERBS = /新增|新建|创建|修改|更新|保存|写入|删除|提交|启用|停用|禁用|退回|驳回|打回|审批通过|批量审批|通过流程|审核|作废|改状态|\b(create|change|update|modify|delete|save|submit|approve|audit|reject|enable|disable)\b/i;
 
-function matchObject(intent) {
+function matchObjects(intent) {
   const matches = objects.filter(([name, keyword]) => {
     let text = intent;
     if (name === '报销单') text = text.replace(/(?:差旅|费用)报销单/g, '');
     if (name === '单据') text = text.replace(/(?:报销|借款|还款|付款|收款|应收|应付|销售订|采购订)单/g, '');
     if (keyword === 'Expense Bill') text = text.replace(/\btravel expense bills?\b/ig, '');
+    if (name === '报销单') return text.includes(name);
     return text.includes(name) || new RegExp('\\b' + keyword + 's?\\b', 'i').test(text);
   });
-  if (matches.length === 1) return matches[0];
   // If workflow/approval action verbs appear without another specific object, map to Approval Task.
   if (!matches.length && /审批通过|批量审批|通过流程|退回.{0,8}(?:制单人|节点|草稿)|待办任务|审批历史|未来审批人/.test(intent)) {
-    return objects.find(([name]) => name === '审批任务');
+    return objects.filter(([name]) => name === '审批任务');
   }
-  return null;
+  return matches;
 }
 
 function apiIntent(goal) {
-  const intent = stripNegations(goal);
+  const intent = normalizeObject(stripNegations(goal));
   if (EXCLUDE_UI_OR_CONFIG.test(intent) || EXCLUDE_FORMULA_CONFIG.test(intent)) return;
-  const isWrite = WRITE_VERBS.test(intent);
-  const isRead = !isWrite && READ_VERBS.test(intent);
+  const definition = /接口定义|请求|入参|必填|声明|定位参数|查定义|按.{0,6}单号.{0,10}直查/.test(intent);
+  const paths = !definition && /授权目录|只查目录|接口名|查询路径|接口路径|目录标题|已授权.{0,18}(?:路径|标题)/.test(intent);
+  if (!definition && !paths && /目录|参数/.test(intent)) return;
+  const verbs = intent.replace(/(?:是否|有无)(?:已)?(?:启用|停用|禁用)|(?:启用|停用|禁用)(?:状态|标志)/g, '状态');
+  const isWrite = WRITE_VERBS.test(verbs) || /(?:编辑|变更|调整|设置).{0,12}(?:启用|停用|禁用)(?:状态|标志)/.test(intent);
+  const isRead = !isWrite && (READ_VERBS.test(intent) || /取.{0,16}(?:前|第).{0,4}条/.test(intent) || definition || paths);
   if (!isRead && !isWrite) return;
-  const matched = matchObject(intent);
-  if (!matched) return;
-  const [name, keyword, aliases] = matched;
+  const matches = matchObjects(intent);
+  if (!matches.length || (matches.length > 1 && !definition && !paths)) return;
+  const [name, keyword, aliases] = matches[0];
   if (isRead) {
     const partner = name === '客户' || name === '供应商';
     const bankInfo = partner && /银行|开户行|银行卡|\bbank(?:ing)?\b/i.test(intent);
     if (bankInfo && /(?:没有|无|未|缺|不含|为空|空白)|\b(without|missing|no)\b/i.test(intent)) return;
-    const detail = !bankInfo && /主键|详情|按(?:编码|编号|ID)|\b(?:detail|details|primary key|by id)\b/i.test(intent);
-    return { mode: 'read', name, keyword, aliases, bankInfo, detail, one: /一[个条家位笔张]|(?<!\d)1[个条家位笔张]|\b(one|a|an)\b/i.test(intent) };
+    const detail = /详情|明细|单条详情|\bdetails?\b/i.test(intent);
+    const list = /列表|平铺|分页|前\s*\d+\s*条/.test(intent);
+    const keyed = /主键|按(?:内部)?(?:ID|编码|编号)|(?:编码|编号|单号)\s*[:：=]?\s*[A-Za-z0-9]|\b(?:primary key|by id|billNo)\b/i.test(intent);
+    const shapes = bankInfo ? ['list'] : /部门树|树形|\btree\b/i.test(intent) ? ['tree'] :
+      /批量(?:明细|详情)|\bbatch detail/i.test(intent) ? ['batchDetail'] :
+      detail && !list ? ['detail'] : list && !detail ? ['list'] :
+      detail || keyed || definition || paths ? ['detail', 'list'] : ['list'];
+    const module = intent.match(/\b(EFI|RBSM|FI|PFC)\b/i)?.[1].toLowerCase();
+    return { mode: 'read', name, keyword, bankInfo, detail, keyed, shapes, module, subject: intent,
+      stage: definition ? 'definition' : paths ? 'catalog' : 'rows', objects: matches.map(([object]) => object),
+      one: /一[个条家位笔张]|(?<!\d)1[个条家位笔张]|\b(one|a|an)\b/i.test(intent) };
   }
   const actionHints = [...new Set(WRITE_ACTION_MAP.flatMap(([re, hints]) => re.test(intent) ? hints : []))];
   return { mode: 'write', name, keyword, aliases, actionHints };
@@ -67,49 +81,6 @@ function apiIntent(goal) {
 function readIntent(goal) {
   const parsed = apiIntent(goal);
   return parsed?.mode === 'read' ? parsed : undefined;
-}
-
-function listMatchers(target) {
-  const noun = target.keyword.replaceAll(' ', '');
-  const pathAlts = (target.aliases || [noun.toLowerCase()]).join('|');
-  const listPath = new RegExp('/(?:' + pathAlts + ')s?/(?:v\\d+/)?(?:newlist|list(?:V\\d+)?|page|queryByPage|tree|querydata|historic-process-instances)$', 'i');
-  const listTitle = new RegExp('^(?:查询|query|get|search|custom|bulk)?(?:' + target.name + '|' + noun +
-    ')(?:档案|基本信息|资料|信息|条件|archive|masterdata|information|info|file|profile|profiles|condition)?(?:分页列表|分页|列表|扁平|树|list|page|pagination|tree|inquiry)(?:查询|query|search|inquiry)?$', 'i');
-  return { listPath, listTitle };
-}
-
-function candidates(items, target) {
-  const { listPath, listTitle } = listMatchers(target);
-  return items.flatMap(({ apiId, name, deprecated, contract: c, grants }) => {
-    if (deprecated || !c?.published || c.kind !== 'query' || c.path.includes('{')) return [];
-    const title = (c.name || name).replace(/[\s_-]/g, '');
-    if (!listTitle.test(title) && !listPath.test(c.path)) return [];
-    return grants.filter(g => g.published && !g.discarded && g.path === c.path)
-      .map(({ application }) => ({ apiId, name, application, method: c.method, path: c.path }));
-  });
-}
-
-function unindexedCandidates(items, target) {
-  const { listPath, listTitle } = listMatchers(target);
-  const unsafe = /delete|deletelog|save|update|create|add|remove|sync|disable|enable|audit|preservation|reject|approve|删除|保存|修改|新增|停用|启用|审核|同步|退回/i;
-  return items.flatMap(({ apiId, name, deprecated, grants }) => {
-    if (deprecated || !grants?.length || unsafe.test(name || '')) return [];
-    const title = (name || '').replace(/[\s_-]/g, '');
-    return grants
-      .filter(g => g.published && !g.discarded && g.path && !g.path.includes('{') && !unsafe.test(g.path) &&
-        (listTitle.test(title) || listPath.test(g.path)))
-      .map(({ application, path }) => ({ apiId, name, application, path }));
-  }).sort((a, b) => Number(/_copy\b/i.test(a.name || '')) - Number(/_copy\b/i.test(b.name || '')));
-}
-
-function detailCandidates(catalog, target) {
-  const { items } = find(catalog, { keyword: target.name + '详情', granted: true, limit: catalog.items.length });
-  return items.flatMap(({ apiId, name, deprecated, contract: c, grants }) => {
-    if (deprecated || (c && (!c.published || c.kind !== 'query'))) return [];
-    return grants.filter(g => g.published && !g.discarded && g.path &&
-      (c ? g.path === c.path : classify({ name: name || g.name }) === 'query'))
-      .map(({ application, path }) => ({ apiId, name, application, path }));
-  });
 }
 
 function writeCandidates(items, target) {
@@ -177,50 +148,69 @@ function readRoute(run, target, service) {
     };
   }
 
-  const { bankInfo, one } = target;
-  const details = catalog && target.detail ? detailCandidates(catalog, target) : [];
-  const matches = !details.length && catalog?.summary.index ? candidates(catalog.items, target) : [];
+  const { bankInfo, one, stage, objects } = target;
+  const route = { action: 'flagship_openapi', intentKind: 'read', object: name, keyword, stage,
+    order: ['flagship_api_query', 'flagship_formula_query', 'browser_run'] };
   const query = { data: { pageIndex: 1, pageSize: 100 }, select: ['code', 'name'],
     ...(bankInfo ? { bankInfo: true } : {}), limit: one ? 1 : 10 };
-  const route = { action: 'flagship_openapi', intentKind: 'read', object: name, keyword,
-    order: ['flagship_api_query', 'flagship_formula_query', 'browser_run'],
-    guidance: '同页字段合并到 select，多页用 flagship_api_batch。已知单条记录的对象全名与唯一键时，query 可带 formulaFallback:{uri,key,value} 只补未返回的同名字段。已知接口不覆盖时直接批量用公式。身份或授权失败就停止。',
-    formulaExample: { operation: 'flagship_formula_query',
-      args: { uri: '<对象全名>', key: 'id', value: '<已知主键>', fields: ['code', 'name'] } },
-    ...(bankInfo ? { filter: 'bankInfo 在返回页内按非空银行名称或账号筛选，先筛选再限行。未返回银行字段或本页未命中，均不能判定全库没有。' } : {}) };
-  if (matches.length === 1) {
-    const [api] = matches;
-    return { ...route, api, next: '用 start 查首批记录；按目标补充业务条件和 select。继续取数递增 data.pageIndex，offset 只在当前页内生效。',
+  if (stage === 'rows') {
+    route.formulaExample = { operation: 'flagship_formula_query',
+      args: { uri: '<对象全名>', key: 'id', value: '<已知主键>', fields: ['code', 'name'] } };
+    if (bankInfo) route.filter = '仅筛选返回页；缺少银行字段或本页未命中均不能判断全库没有。';
+  }
+  if (!scope) return { ...route, requires: 'browserRole',
+    ...(stage === 'rows' && { example: { operation: 'flagship_api_query', args: { apiId: '<已授权列表 ID>', ...query } } }),
+    next: '需用已获授权的 browserRole 登记。未指定身份，不读取账号目录。' };
+  if (!catalog) return { ...route, start: call('flagship_api_sync', {}),
+    next: '当前身份没有授权目录。确认允许同步后再同步。' };
+
+  const candidates = objects.flatMap(object => readCandidates(catalog, { ...target, name: object }));
+  const missing = objects.filter(object => !candidates.some(row => row.object === object));
+  if (!catalog.summary.index) route.indexPending = true;
+  if (missing.length) route.unresolvedObjects = missing;
+  if (!candidates.length) return { ...route,
+    start: call('flagship_api_catalog', { keyword, granted: true }),
+    next: '未定位到指定对象与动作。只查同对象授权目录；列表不能代替明细，不必全量建索引。' };
+  route.candidates = candidates.slice(0, 10);
+  if (candidates.length > 10) route.candidateCount = candidates.length;
+  if (stage === 'catalog') return { ...route,
+    next: '已返回当前身份的已发布路径和标题。只问目录就直接回答，不查定义、数据或交接。多组候选分开列出。' };
+
+  const ids = [...new Set(candidates.map(row => row.apiId))];
+  const describe = ids.length === 1 ? { apiId: ids[0] } : { apiIds: ids.slice(0, 6) };
+  if (stage === 'definition') return { ...route,
+    start: call('flagship_api_describe', { ...describe, requestOnly: true }),
+    ...(ids.length > 6 && { remainingApiIds: ids.slice(6) }),
+    next: '按 start 查看请求定义，按应用和完整路径分组。只问定义则直接回答，不查业务数据。' };
+
+  // A key in the goal is not proof of uniqueness. When a detail does not
+  // support it, a list from the same business family can serve as a locator.
+  const byCode = /(?:编码|编号|单号|\bcode\b)/i.test(target.subject) && !target.detail;
+  const choices = candidates.filter(row => row.shape === (byCode ? 'list' : 'detail'));
+  const possible = choices.length && target.keyed ? choices : candidates;
+  if (possible.length === 1) {
+    const [api] = possible;
+    route.api = api;
+    if (target.keyed) route.requiresFilter = true;
+    const firstRows = /(?:第一条|首条|首行|前\s*\d+\s*条)/.test(target.subject);
+    if (firstRows && api.shape === 'list' && !bankInfo && !target.keyed &&
+        /编码|名称|\bcode\b|\bname\b/i.test(target.subject)) {
+      const select = [];
+      if (/编码|\bcode\b/i.test(target.subject)) select.push('code');
+      if (/名称|\bname\b/i.test(target.subject)) select.push('name');
+      const limit = Number(target.subject.match(/前\s*(\d+)\s*条/)?.[1] || 1);
+      if (limit && limit <= 100) return { ...route, start: call('flagship_api_read',
+        { apiId: api.apiId, application: api.application, select, limit }),
+      next: '核对目标字段和过滤条件后直接用 start，自动处理请求层级和分页。只要本页结果就直接答复。' };
+    }
+    if (api.method && api.shape === 'list' && !target.keyed) return { ...route,
+      next: '用 start，按目标补充条件及 select；offset 只在当前页生效。',
       start: call('flagship_api_query', { apiId: api.apiId, application: api.application, ...query }) };
+  } else if (possible.every(row => row.method)) {
+    return { ...route, next: '有多个已发布接口或应用。先确认完整路径和应用，不自动换应用。' };
   }
-  if (!details.length) route.example = { operation: 'flagship_api_query', args: { apiId: '<已授权的' + name + '列表查询 ID>', ...query } };
-  if (!scope) {
-    return { ...route, requires: 'browserRole', next: '查询' + name + '档案需用已获授权的 browserRole 登记。未指定身份，不读取账号目录。' };
-  }
-  if (!catalog) {
-    return { ...route, start: call('flagship_api_sync', {}),
-      next: '当前身份尚无授权目录。先同步授权，随后按对象查已发布的查询接口。' };
-  }
-  if (details.length || !catalog.summary.index) {
-    const hints = details.length ? details : unindexedCandidates(catalog.items, target);
-    const describeIds = [...new Set(hints.map(h => h.apiId))].slice(0, 3);
-    return { ...route, ...(!catalog.summary.index ? { indexPending: true } : {}),
-      ...(hints.length ? { candidates: hints.slice(0, 10) } : {}),
-      start: describeIds.length > 1
-        ? call('flagship_api_describe', { apiIds: describeIds })
-        : describeIds.length === 1
-          ? call('flagship_api_describe', { apiId: describeIds[0] })
-          : call('flagship_api_catalog', { keyword, granted: true }),
-      next: details.length
-        ? '先核对明细接口入参。可在 start 的 args 带 responseFields 比较所需字段，确认后按唯一键查询。'
-        : hints.length
-          ? '用 start 一次查看 candidates 的实时入参，再调旗舰版查询，无需全量建索引。'
-          : '先从已授权目录定位查询接口并核对定义，必要时再全量建索引。' };
-  }
-  if (matches.length) return { ...route, candidates: matches.slice(0, 10),
-    next: '多个接口或应用匹配。选用已确认的 apiId 和 application，不自动换应用。' };
-  return { ...route, start: call('flagship_api_catalog', { keyword, kind: 'query', published: true, granted: true }),
-    next: '未唯一定位标准列表。核对已授权的同对象查询，必要时按 apiId 查 flagship_api_describe。' };
+  return { ...route, start: call('flagship_api_describe', describe),
+    next: '用 start 核对请求。按原始字段名传 where、select 给 flagship_api_read；无法直查时先用同应用同路径组列表定位，唯一命中后按主键补查。' };
 }
 
 module.exports = { readIntent, apiIntent, readRoute };

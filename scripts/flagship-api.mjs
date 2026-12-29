@@ -168,7 +168,7 @@ async function definitions(page, ids, full = false) {
     const fields = list => (list || []).map(p => ({ name: p.name, type: p.paramType, array: p.array,
       required: p.required, ...(p.children?.length ? { children: fields(p.children) } : {}) }));
     return { ...def, request: fields(data.paramDTOS), query: fields(data.queryParamDTOS),
-      response: fields(data.paramReturnDTOS) };
+      ...(full === true && { response: fields(data.paramReturnDTOS) }) };
   })), { ids, full });
 }
 
@@ -197,17 +197,17 @@ async function indexContracts(page, catalog, file) {
 
 // Sign only the official selfAppAuth challenge. Never return a key, secret or
 // reusable session to the caller or write one to an execution artifact.
-export async function prepare(page, { binding, application, apiId, path, publicKey }) {
+export async function prepare(page, { binding, application, apiId, path, publicKey, withRequest }) {
   if (!publicKey) {
     // Token is already cached; only verify the bound workbench session and live API definition.
     await workbench(page, binding);
-    const [def] = await definitions(page, [apiId]);
+    const [def] = await definitions(page, [apiId], withRequest ? 'request' : false);
     if (def.path !== path || !def.published) throw Error('Publication or path changed');
     return { definition: def };
   }
   const names = await apps(page, binding);
   if (names.filter(n => n === application).length !== 1) throw Error('Enabled application not unique');
-  const [def] = await definitions(page, [apiId]);
+  const [def] = await definitions(page, [apiId], withRequest ? 'request' : false);
   if (def.path !== path || !def.published) throw Error('Publication or path changed');
   await page.evaluate(name => {
     const link = [...document.querySelectorAll('a[title]')].find(a => a.offsetWidth && a.innerText === name);

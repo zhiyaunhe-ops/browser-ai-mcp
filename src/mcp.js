@@ -27,6 +27,7 @@ const { verifyTemplateBatch } = require('./asp-template-batch');
 const { workbenchScript, billQueryScript } = require('./asp-scripts');
 const { supportsYonbuilder } = require('./yonbuilder-specialties');
 const { productCatalog, catalogLookup, editionRoute } = require('./product-catalog');
+const { readFields, inlineLookup, readNext } = require('./flagship-plan');
 const { designKnowledge } = require('./design-knowledge');
 const { designerAction } = require('./designer-action');
 const { registerYonbuilder, registerYonbuilderWorkflow } = require('./yonbuilder');
@@ -87,7 +88,7 @@ function createMcpServer(service, toolset = 'execution', employeeRouteSnapshot =
   const instructions = {
     all: yoncode ? 'Browser AI provides YonBuilder queries, durable browser runs and evidence review.' :
       'Browser AI provides YonBuilder queries, ASP workbench operations, durable browser runs and evidence review.',
-    execution: '目录查询用 product_query。业务任务先 run_begin，已配置站点时只需 {goal}，默认旗舰版。提供了网址就传原 url；指定高级版用 domain_tag:"高级版"。按本次 editionRoute、catalogLookup 和回执选用工具，不猜地址和参数。只查入口或查数省略 criteria。设计器工具查 product_tools，不探测宿主 Copilot。复核已有 run 用 run_get；执行中传原 executionId、view:"status"、waitMs:4000，不重放。保存后独立回读并验收目标界面。',
+    execution: '只查工具用 product_query({goal:"业务词"})。查授权路径或定义、查数用 run_begin，旗舰版传 browserRole 后可用 apiLookup 查路径与定义，apiRead 取数。业务任务先 run_begin，已配置站点时只需 {goal}，默认旗舰版。提供了网址就传原 url；指定高级版用 domain_tag:"高级版"。按本次 editionRoute、catalogLookup 和回执选用工具，不猜地址和参数。只查入口或查数省略 criteria。设计器工具查 product_tools，不探测宿主 Copilot。复核已有 run 用 run_get；执行中传原 executionId、view:"status"、waitMs:4000，不重放。保存后独立回读并验收目标界面。',
     query: '用友操作目录和本地设计资料。',
     'query-direct': '用友操作目录和本地设计资料。',
     review: 'Review browser run evidence, submit assessments and track improvements.'
@@ -231,13 +232,15 @@ function createMcpServer(service, toolset = 'execution', employeeRouteSnapshot =
     return boundRunTarget(binding, target, service.store.directory);
   }
 
-  register('run_begin', '开始业务执行或验收。已绑定站点只需 {goal}，默认旗舰版；高级版加 domain_tag:"高级版"。有网址传原 url，不猜。查询省略 criteria，正式验收才传，例如 [{"id":"rows","path":"total","equals":3}]。复核已有 run 用 run_get。', {
+  register('run_begin', '查授权、接口定义、取数或登记业务。旗舰版一次查：传 goal、已指定的 browserRole，只查路径加 apiLookup:"catalog"，核对接口参数加 apiLookup:"definition"，实际查数用 apiRead:{select:["code","name"],limit:1}。查询省略 criteria。已绑定站点只需 goal；有网址传原 url；高级版加 domain_tag:"高级版"。复核用 run_get。', {
     domain_tag: domainTag,
     ...(employeeRouteSnapshot ? { employeeRoute: text.trim().min(1).optional().describe('ASP 员工入口：按完整菜单名或交易类型查配置快照；不代表当前账号权限，仍需实际菜单回读。') } : {}),
     // Validate against registered groups without advertising another edition's internals in tools/list.
     catalog: z.string().refine(group => catalog.actions.includes(group), '未知目录分组，请省略 catalog，按本版回执选择。')
       .optional().describe('已知分组时一次取回目录。旗舰版：字段 fields，原生动作 designer，通用申请单和模板列表 workbench，批量回读模板字段 template，审批预测 workflow。'),
     designQuery: z.string().trim().min(1).optional().describe('只读：登记时同时返回带出处的设计资料。'),
+    apiLookup: z.enum(['catalog', 'definition']).optional().describe('旗舰版授权路径 catalog 或请求参数 definition，不取数据。'),
+    apiRead: z.object(readFields).strict().optional().describe('实际查数。按编码时例：{where:{code:"AB01"},select:["name"]}。不要同时传 apiLookup。'),
     browserRole: z.enum(['configuration','employee','yonyou']).optional().describe('ASP Thailand UAT: configuration (configured account), employee (gmail1), yonyou (ASP_USER). Reuse or renew the bound account; omit profileId.'),
     requestId: text.optional().describe('省略时新建 run 并返回生成的 requestId。重试原登记须沿用原键。'),
     goal: text, url: z.string().url().optional().describe('指定站点或普通网页填原网址。省略使用当前客户端该版的绑定站点。'),
@@ -266,6 +269,12 @@ function createMcpServer(service, toolset = 'execution', employeeRouteSnapshot =
     }
     if ((group || designQuery) && (args.criteria.length || (group && designQuery))) {
       throw Object.assign(new Error('Choose one read-only lookup with criteria: [].'), { code: 'INVALID_ARGUMENT' });
+    }
+    if ((args.apiLookup || args.apiRead) && (!args.browserRole || args.criteria.length || group || designQuery ||
+        (args.apiLookup && args.apiRead) ||
+        employeeRoute || args.configSnapshot || args.profileId || args.continueFromRunId)) {
+      throw Object.assign(Error('apiLookup 或 apiRead 只配合 browserRole 和原始查询目标使用，不与其他查询或验收混用。'),
+        { code: 'INVALID_ARGUMENT' });
     }
     let route;
     if (employeeRoute) {
@@ -318,7 +327,22 @@ function createMcpServer(service, toolset = 'execution', employeeRouteSnapshot =
     const lookup = catalogLookup(run, actions);
     const routeStart = performance.now();
     const edRoute = editionRoute(run, actions, !!lookup || !!group || !!designQuery, service);
+    if (args.apiLookup || args.apiRead) {
+      const ids = { ...generated, runId, edition };
+      if (run.sequence || !resolved) return { ...ids, next: '该次登记已有记录。用 run_get 查看原 run，不重复查数。' };
+      try {
+        const reply = await inlineLookup({ runId, editionRoute: edRoute, view: args.apiLookup || 'rows',
+          options: args.apiRead, read: catalog.read });
+        return { ...ids, ...reply, timings: { totalMs: Math.round(performance.now() - started) } };
+      } catch (error) {
+        error.runId = runId;
+        throw error;
+      }
+    }
     if (edRoute.action === 'flagship_openapi' && !lookup && !group && !designQuery) {
+      if (edRoute.intentKind === 'read' && !run.criteria.length && run.sessionGuidance) {
+        run.sessionGuidance = '沿用本次身份，按 editionRoute 处理。' + readNext({});
+      }
       const end = performance.now();
       run.timings = { roleMs: Math.round(beginStart - roleStart), beginMs: Math.round(beginEnd - beginStart),
         routeMs: Math.round(end - routeStart), totalMs: Math.round(end - started) };
@@ -447,10 +471,12 @@ function createMcpServer(service, toolset = 'execution', employeeRouteSnapshot =
     waitMs: z.number().int().min(0).max(5000).optional().describe('With executionId, wait once for the original in-flight round (default 0). Use status for a result without an extra poll. Never relaunches work.'),
     ifChangedSince: text.optional().describe('Only for view:summary. Return notModified when the visible summary is unchanged.')
   }, args => service.get(args));
-  register('run_finish', 'Close a run with its outcome and criterion-to-observation references. Success requires matching independent readbacks after the last write. Tool execution success or a save banner is not business success; never claim success in the final answer when the target readback failed, was denied, is missing or mismatches. For unknown, partialHandoff records the primary reason, remaining work and observed steps. Returns a bounded acknowledgement with state, feedback, acceptance and a run_get locator; read the complete evidence with run_get instead of replaying finish.' +
+  register('run_finish', '正式交接须传 {runId,outcome}；只读查询无验收条件无需调用。outcome 取 succeeded、failed、unknown 或 cancelled。 Success requires matching independent readbacks after the last write. Tool execution success or a save banner is not business success; never claim success in the final answer when the target readback failed, was denied, is missing or mismatches. For unknown, partialHandoff records the primary reason, remaining work and observed steps. Returns a bounded acknowledgement with state, feedback, acceptance and a run_get locator; read the complete evidence with run_get instead of replaying finish.' +
     (yoncode ? ' In YonCode, omit keepPages for the normal handoff window. An explicit [] can release idle pages sooner.' : ''), {
     runId: idempotent.runId, requestId: text.optional().describe('同一执行轮次的相同交接自动去重。显式重试清理时须指定新键。'),
-    outcome: z.enum(['succeeded', 'failed', 'unknown', 'cancelled']),
+    outcome: z.enum(['succeeded', 'failed', 'unknown', 'cancelled'], {
+      required_error: '正式交接必须提供 outcome。无验收条件的只读查询不用交接。'
+    }),
     partialHandoff: partialHandoff.optional(),
     verification: z.array(z.object({ criterionId: text, observationId: text })).default([]),
     decision: z.enum(['confirmed', 'corrected', 'learned', 'no-change']).optional(),

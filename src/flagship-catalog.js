@@ -9,7 +9,7 @@ const release = require('./openapi-release');
 
 const defaultGroups = {
   api_release: [release.operation],
-  flagship_openapi: ['flagship_api_query', 'flagship_api_batch', 'flagship_api_catalog', 'flagship_api_describe',
+  flagship_openapi: ['flagship_api_read', 'flagship_api_query', 'flagship_api_batch', 'flagship_api_catalog', 'flagship_api_describe',
     'flagship_api_sync', 'flagship_api_index', 'flagship_api_execute'],
   config_sync: ['snapshot', 'preview', 'apply'],
   metadata: ['yonbuilder_app_list', 'yonbuilder_app_get', 'yonbuilder_bizobj_list', 'yonbuilder_page_list'],
@@ -25,7 +25,7 @@ const defaultGroups = {
 
 const guidance = {
   api_release: release.guidance,
-  flagship_openapi: 'Use a dedicated verified role run. Sync once per identity; catalog lists grants, describe reads live definitions. Describe the best matches together; full indexing is optional. For one known record, query with select and formulaFallback to read absent fields only. Use query for reads, execute with requestId for authorized mutations. Check unclassified contracts before executing.',
+  flagship_openapi: '只查授权路径用 catalog，核对入参用 describe({apiId,requestOnly:true})。普通取数用 read({apiId,select,where,limit})；复杂请求用 query({apiId,data,select})。仅获授权的写入用 execute 和唯一 requestId，并独立回读。',
   config_sync: 'snapshot reads template fields. Preview exact changes before apply. Use a unique requestId per batch. Never replay an uncertain write. UDFs use the profile-bound designer.',
 };
 
@@ -38,6 +38,7 @@ function actionFor(intent) {
   if (/配置快照|批量配置/.test(intent)) return 'config_sync';
   if (specialties.workflow.match.test(intent)) return 'workflow';
   if (/业务对象列表|应用列表|页面列表/.test(intent)) return 'metadata';
+  if (/工作台.{0,14}(?:查询|查找|按单号)|(?:查询|查找)通用申请单/.test(intent)) return 'workbench';
   if (/(?:字段.{0,16}(?:必填|预演|修改|读取)|(?:读取|查看|预演|修改).{0,6}字段)/.test(intent)) return 'fields';
   if (/通用申请单|工作台节点|模板列表|查询企业级模板/.test(intent)) return 'workbench';
   if (/设计器|原生动作/.test(intent)) return 'designer';

@@ -74,6 +74,7 @@ test('query toolset describes both editions without a run store or a business li
   assert.equal(lookup.action, 'flagship_openapi');
   const operation = name => lookup.operations.find(op => op.operation === name).inputSchema.properties;
   assert.ok(operation('flagship_api_query').formulaFallback);
+  assert.ok(operation('flagship_api_read').where);
   assert.ok(operation('flagship_api_describe').responseFields);
   assert.ok(!operation('flagship_api_execute').formulaFallback);
   assert.ok(!operation('flagship_api_batch').formulaFallback);
@@ -86,6 +87,8 @@ test('query toolset describes both editions without a run store or a business li
   assert.deepEqual(verify.inputSchema.properties.targets.items.required, ['templateId', 'designerUrl', 'field', 'expected']);
   assert.equal((await query({ goal: '批量配置 PC 模板字段' })).action, 'config_sync');
   const predict = forecast.operations.find(item => item.operation === 'workflow_bill_predict');
+  assert.equal((await query({ goal: '查旗舰版开放接口批量查询工具的参数' })).action, 'flagship_openapi');
+  assert.equal((await query({ goal: '工作台查询通用申请单，哪些字段是必填的？' })).action, 'workbench');
   assert.ok(predict.inputSchema.required.includes('billNo'));
   const exact = await query({ operation: predict.operation });
   assert.deepEqual(exact.operations, [predict]);
@@ -334,6 +337,31 @@ test('flagship detail discovery compares response paths without replacing the fu
   const full = await describe({ apiId: 'detail' });
   assert.deepEqual(full.response, detail.response);
   assert.equal(full.cached, true);
+  const binding = { url, browserRole: 'configuration' };
+  const pathLookup = await call('run_begin', { ...binding, goal: '只查授权目录：客户详情路径',
+    apiLookup: 'catalog' });
+  assert.deepEqual(pathLookup.candidates.map(c => c.path), ['/merchant/detail']);
+  const request = { ...binding, goal: '查客户明细的请求参数，哪些必填？', apiLookup: 'definition',
+    requestId: 'keyed-definition' };
+  const answer = await call('run_begin', request);
+  assert.equal(answer.lookupResult.path, '/merchant/detail');
+  assert.deepEqual(answer.lookupResult.required, ['id']);
+  assert.equal(answer.lookupResult.response, undefined);
+  assert.equal(answer.lookupResult.cached, true);
+  assert.match(answer.next, /不用 run_finish/);
+  assert.match((await call('run_begin', request)).next, /run_get/);
+  const wrongStage = await call('run_begin', { ...binding, goal: '只查客户明细的必填参数',
+    apiRead: { select: ['id'] } });
+  assert.match(wrongStage.next, /未查询业务数据/);
+  const mutation = await call('run_begin', { ...binding, goal: '查询客户并更新状态',
+    apiRead: { select: ['id'] } });
+  assert.equal(mutation.lookupResult, undefined);
+  for (const extra of [{ criteria: [{ id: 'a', path: 'x', equals: 1 }] }, { catalog: 'fields' },
+    { browserRole: undefined }, { domain_tag: '高级版' }, { apiRead: { select: ['id'] } }]) {
+    const mixed = await client.callTool({ name: 'run_begin', arguments: { ...request, requestId: 'no-mix', ...extra } });
+    assert.equal(mixed.isError, true);
+  }
+  assert.equal(calls.run.length, 1);
   const formulaFallback = { uri: 'demo.Customer', key: 'id', value: '17' };
   for (const extra of [{}, { select: ['bad()'] }, { select: ['code'], groupBy: 'code' },
     { select: ['code'], formulaFallback: { ...formulaFallback, runId: 'other' } }]) {

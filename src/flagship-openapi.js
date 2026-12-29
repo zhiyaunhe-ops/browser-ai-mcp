@@ -7,6 +7,7 @@ const { randomUUID } = require('node:crypto');
 const { z } = require('zod');
 const gateway = require('./flagship-gateway');
 const { find } = require('./flagship-search');
+const { readFields } = require('./flagship-plan');
 const { clientEnv } = require('./client-context');
 const { browserBinding } = require('./uat-browser-session');
 
@@ -42,7 +43,14 @@ function loadCatalog(file) {
 
 // Describe stays a definition lookup. Project only the returned copy, never
 // the cached definition used by later callers or the gateway.
-function describeFields(def, fields) {
+function describeFields(def, fields, requestOnly) {
+  if (requestOnly) {
+    const { response, ...metadata } = def;
+    const params = [...(def.request || []), ...(def.query || [])];
+    // Nested requirements apply only under their own request object.
+    const required = params.filter(p => p.required).map(p => p.name);
+    return { ...metadata, required };
+  }
   if (!fields) return def;
   const { response = [], ...metadata } = def;
   const data = response.find(field => field.name === 'data')?.children;
@@ -96,7 +104,7 @@ function register(operations, service, formula) {
         const { binding, file } = scope;
         if (action !== 'sync' && !fs.existsSync(file)) throw Error('Run flagship_api_sync for this tenant and identity first.');
         if (action === 'catalog') return find(loadCatalog(file), args);
-        if (action === 'query' || action === 'batch' || action === 'execute') {
+        if (action === 'query' || action === 'read' || action === 'batch' || action === 'execute') {
           if (args.formulaFallback && (!formula.schema.shape.fields.safeParse(args.select).success ||
               args.groupBy || args.bankInfo || args.offset || args.limit === 0 || !args.formulaFallback.value.trim())) {
             throw Object.assign(Error('公式补查仅用于单条明细，需非空键值和 1–12 个普通或点号字段，不支持分组、筛选、偏移或结构预览。'),
@@ -106,10 +114,13 @@ function register(operations, service, formula) {
           const catalog = loadCatalog(file);
           const item = catalog.items.find(row => row.apiId === args.apiId);
           const grant = gateway.resolveGrant(catalog, args);
-          return gateway.query(service, { started, write: action === 'execute', runId, binding, moduleUrl, profileId: run.profileId,
+          if (action === 'read' && item.deprecated) throw Error('API is deprecated.');
+          const plan = action === 'read' ? args : undefined;
+          return gateway.query(service, { started, plan, write: action === 'execute', runId, binding, moduleUrl, profileId: run.profileId,
             readFormula: formula.method, revision: catalog.summary.index?.at ?? catalog.summary.asOf, indexedContract: item?.contract }, args, grant);
         }
         if (action === 'describe') {
+          if (args.requestOnly && args.responseFields) throw Error('Choose requestOnly or responseFields.');
           const started = performance.now();
           const ids = args.apiIds?.length ? [...new Set(args.apiIds)] : args.apiId ? [args.apiId] : [];
           if (!ids.length) throw Error('Provide apiId or apiIds.');
@@ -125,7 +136,7 @@ function register(operations, service, formula) {
             else missing.push(id);
           }
           function describeResult(cached) {
-            const definitions = ids.map(id => describeFields(hits.get(id), args.responseFields));
+            const definitions = ids.map(id => describeFields(hits.get(id), args.responseFields, args.requestOnly));
             const payload = args.apiIds?.length ? { definitions } : definitions[0];
             return { ...payload, cached, timings: { cached, totalMs: Math.round(performance.now() - started) } };
           }
@@ -177,9 +188,13 @@ function register(operations, service, formula) {
       published: z.boolean().optional(), ...range });
   add('describe', 'Read live API definition(s) and nested parameters. Pass apiId for one API or apiIds (1-6) to inspect multiple candidates in parallel; caches definitions and primes read queries.',
     { apiId: optional, apiIds: z.array(text).min(1).max(6).optional(),
+      requestOnly: z.boolean().optional().describe('只问路径、入参和必填项时传 true，省略响应树。'),
       responseFields: z.array(text).min(1).max(50).optional().describe(
         '只对比目标字段时传相对 data.recordList 或 data 的路径，返回 coverage 而非完整响应树。未声明不等于实际不返回。') });
   add('index', 'Load live method, body type and operation metadata for every granted API.', {});
+  add('read', '按已授权的 apiId 一次查数。提供 select、精确 where 和 limit；自动核对定义、组装嵌套入参与分页。不要传 data。', {
+    apiId: text, application: optional, ...readFields
+  });
   const params = { apiId: text, application: optional, data: z.union([z.record(z.unknown()), z.array(z.unknown())]),
     pathParams: z.record(text).optional(), queryParams: z.record(z.unknown()).optional(),
     files: z.array(z.object({ field: text, name: text, type: text, base64: text }).strict()).optional() };
