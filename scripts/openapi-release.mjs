@@ -44,17 +44,11 @@ async function flagship(page, t) {
   const [def] = await definitions(page, [t.apiId]);
   if (typeof def.published !== 'boolean') throw Error('No publication state');
   if (!def.published) return plan(t, { path: def.path, name: def.name, published: false });
-  await authorize(page, t.application, true);
-  const granted = await until(page, id => {
-    const list = window.__grantPage;
-    if (!list) return false;
-    if (list.total !== list.rows.length || new Set(list.rows.map(r => r.apiId)).size !== list.total)
-      throw Error('Incomplete grant readback');
-    return { row: list.rows.find(r => r.apiId === id) || null };
-  }, 'API Authorization', t.apiId, 70000);
-  if (granted.row && (granted.row.path !== def.path || !granted.row.published || granted.row.discarded))
+  const rows = await authorize(page, t.application, true);
+  const grant = rows.find(row => row.apiId === t.apiId);
+  if (grant && (grant.path !== def.path || !grant.published || grant.discarded))
     throw Error('Definition conflicts with grant');
-  const result = plan(t, { path: def.path, name: def.name, published: true, granted: !!granted.row });
+  const result = plan(t, { path: def.path, name: def.name, published: true, granted: !!grant });
   if (result.action !== 'grant' || t.mode === 'verify') return result;
   await page.evaluate(() => {
     const add = [...document.querySelectorAll('button')].filter(e => e.offsetWidth && /^(Add|新增|添加)$/.test(e.innerText));

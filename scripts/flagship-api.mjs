@@ -90,10 +90,15 @@ async function authorize(page, name, collect) {
     const e = links[0].closest('.fixedDataTableRowLayout_body').querySelector('.uf-ellipsis');
     e.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
   }, name);
-  await until(page, collect => {
+  const captureId = collect ? randomUUID() : null;
+  await until(page, captureId => {
     const link = [...document.querySelectorAll('li')].find(e => e.offsetWidth && /^(API Authorization|API授权)$/.test(e.innerText));
     if (!link) return false;
-    if (collect) {
+    if (captureId) {
+      // Reopening a service may reuse the same document. Neither a prior
+      // list nor its late response can satisfy this application's read.
+      const capture = { id: captureId };
+      window.__grantCapture = capture;
       // Use the portal's own signed list request. Retain only non-secret metadata.
       const proto = XMLHttpRequest.prototype;
       const { open, send } = proto;
@@ -108,7 +113,7 @@ async function authorize(page, name, collect) {
           body = JSON.stringify({ ...JSON.parse(body), pageIndex: 1, pageSize: 2000 });
           this.addEventListener('load', () => {
             const { data } = JSON.parse(this.responseText);
-            window.__grantPage = { total: data.totalElements, rows: data.content.map(r => ({
+            capture.list = { total: data.totalElements, rows: data.content.map(r => ({
               apiId: r.apiId, name: r.apiName, path: r.completeProxyUrl?.split('?')[0],
               published: r.publishStatus, discarded: r.discarded
             })) };
@@ -119,7 +124,16 @@ async function authorize(page, name, collect) {
     }
     link.click();
     return true;
-  }, 'API Authorization', collect);
+  }, 'API Authorization', captureId);
+  if (!collect) return;
+  const { total, rows } = await until(page, id => {
+    const capture = window.__grantCapture;
+    if (capture?.id !== id || !capture.list) return false;
+    delete window.__grantCapture;
+    return capture.list;
+  }, 'grant list', captureId, 75000);
+  if (total !== rows.length || new Set(rows.map(r => r.apiId)).size !== total) throw Error('Incomplete grant list');
+  return rows;
 }
 
 async function sync(page, { binding, file }) {
@@ -128,9 +142,7 @@ async function sync(page, { binding, file }) {
   const applications = [];
   for (const application of names) {
     if (applications.length) await apps(page, binding);
-    await authorize(page, application, true);
-    const { total, rows } = await until(page, () => window.__grantPage, 'grant list', null, 75000);
-    if (total !== rows.length || new Set(rows.map(r => r.apiId)).size !== total) throw Error('Incomplete grant list');
+    const rows = await authorize(page, application, true);
     applications.push({ application, rows });
   }
   const items = mergeCatalog(docs, applications);

@@ -125,7 +125,7 @@ function register(operations, service, formula) {
             else missing.push(id);
           }
           function describeResult(cached) {
-            const definitions = ids.filter(id => hits.has(id)).map(id => describeFields(hits.get(id), args.responseFields));
+            const definitions = ids.map(id => describeFields(hits.get(id), args.responseFields));
             const payload = args.apiIds?.length ? { definitions } : definitions[0];
             return { ...payload, cached, timings: { cached, totalMs: Math.round(performance.now() - started) } };
           }
@@ -142,13 +142,20 @@ function register(operations, service, formula) {
           const reply = await service.browserRun({ runId, businessTool, profileId: run.profileId,
             requestId: randomUUID(), purpose: 'observe', timeoutMs: 120000, code, args: fetchArgs }, { waitMs: 30000 });
           if (reply?.state === 'succeeded' && reply.result) {
-            const fetched = Array.isArray(reply.result.definitions) ? reply.result.definitions : [reply.result];
+            // browserRun returns a 14k preview for large batches. Project the
+            // original observation before exposing or caching any definitions.
+            const result = reply.result.truncated
+              ? service.store.get('execution', reply.executionId).result
+              : reply.result;
+            const fetched = result.definitions ?? [result];
+            if (fetched.length !== missing.length || missing.some(id => !fetched.some(def => def.apiId === id))) {
+              throw Object.assign(Error('接口定义未返回完整，按原 executionId 核对：' + reply.executionId),
+                { code: 'INCOMPLETE_DEFINITIONS', runId });
+            }
             const until = Date.now() + DESCRIBE_TTL_MS;
             for (const def of fetched) {
-              if (def?.apiId) {
-                describeCache.set(keyOf(def.apiId), { def, until });
-                hits.set(def.apiId, def);
-              }
+              describeCache.set(keyOf(def.apiId), { def, until });
+              hits.set(def.apiId, def);
             }
             primeDescribed(catalog, binding, revision, fetched);
             return { ...reply, result: describeResult(false) };

@@ -294,6 +294,7 @@ test('flagship detail discovery compares response paths without replacing the fu
   const detail = { apiId: 'detail', name: 'Customer Details Query', method: 'GET', path: '/merchant/detail',
     published: true, request: [{ name: 'id', required: true }],
     response: [{ name: 'data', children: [{ name: 'recordList', children: [
+      ...Array.from({ length: 800 }, (_, i) => ({ name: 'extra' + i })),
       { name: 'code' }, { name: 'org', children: [{ name: 'id' }] }
     ] }] }] };
   const { adapter, calls } = makeAdapter({ async run(options) {
@@ -324,6 +325,7 @@ test('flagship detail discovery compares response paths without replacing the fu
   const describe = args => call('product_tools', { runId, operation: 'flagship_api_describe', args });
   const responseFields = ['code', 'org.id', 'id'];
   const compact = await describe({ apiId: 'detail', responseFields });
+  assert.ok(JSON.stringify(detail).length > 14000); // Exceed the public round preview.
   assert.deepEqual(compact.result.coverage, { root: 'data.recordList', declared: ['code', 'org.id'], notDeclared: ['id'] });
   assert.deepEqual(compact.result.request, detail.request);
   assert.equal(compact.result.response, undefined);

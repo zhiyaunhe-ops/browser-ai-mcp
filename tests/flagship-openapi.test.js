@@ -273,3 +273,32 @@ test('single-record query supplements only absent fields and keeps original gate
   assert.equal(partial.formula.error.code, 'CLI_IDENTITY_MISMATCH');
   assert.deepEqual(partial.rows, result.rows);
 });
+
+test('switching applications waits for the current authorization list even in a reused document', async () => {
+  const { authorize } = await import('../scripts/flagship-api.mjs');
+  const vm = require('node:vm');
+  let name, onload;
+  class Request {
+    open() {}
+    addEventListener(event, cb) { if (event === 'load') onload = cb; }
+    send(body) {
+      assert.equal(JSON.parse(body).pageSize, 2000);
+      this.responseText = JSON.stringify({ data: { totalElements: 1, content: [{ apiId: name }] } });
+      setImmediate(() => onload.call(this));
+    }
+  }
+  const link = { offsetWidth: 1, innerText: 'API Authorization', click() {
+    const request = new Request();
+    request.open('POST', '/api/listAuthApisByApp');
+    request.send('{}');
+  } };
+  const context = vm.createContext({ window: { __grantPage: { total: 0, rows: [] } }, XMLHttpRequest: Request,
+    location: { href: 'https://example.test/' }, URL, MouseEvent: class {},
+    document: { querySelectorAll: selector => selector === 'li' ? [link] :
+      [{ innerText: name, offsetWidth: 1, closest: () => ({ querySelector: () => ({ dispatchEvent() {} }) }) }] } });
+  const page = { evaluate: (fn, input) => vm.runInContext('(' + fn + ')', context)(input) };
+  for (name of ['one', 'two']) {
+    const rows = await authorize(page, name, true);
+    assert.equal(rows[0].apiId, name);
+  }
+});
