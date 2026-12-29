@@ -51,7 +51,9 @@ Windows 下运行 `node src/yoncode-resident.js --status`，用 `sessions` 查�
 
 - `candidates` 列出实际授权的应用和路径；`lookupResult` 返回请求定义或数据。同名接口有歧义时先核对业务模块。列表、树、单条明细与批量明细分开匹配。
 - 有 run 和明确的接口 ID 时，直接用 `product_tools` 的 `flagship_api_read`，把 `apiId`、`application`、`select`、`limit` 和精确条件（如 `where: {code:"A01"}`）放在 `args`。服务按定义填入请求层级、分页和字段清单，返回前再核对条件。复杂请求仍用 `flagship_api_query`。
-- 已确认业务对象全名时可加 `formulaUri`。只有精确条件唯一命中且返回了 `id` 时，才按该 ID 补查 `apiMissing`。`rows` 和 `formula.results` 保留独立来源。只读查完直接答复；正式验收另按 `criteria` 回读，不因查询返回就声明通过。
+- 已确认业务对象全名时可加 `formulaUri`。只有精确条件在原始响应中唯一命中且返回了 `id` 时，才按该 ID 补查 `apiMissing`。仅在目标中提到对象名时，`nextCall` 是下一步建议，不会自动执行。
+- 分字段看证据：`rows` 是接口结果，`formula.results` 保留公式原始回执。`supplemented` 只列公式成功且确实返回的字段，`null` 表示已查到空值；其他公式失败不影响这些字段。`unresolved` 列出补查仍未成功的字段。`relatedFlags` 是相关布尔标志的原名和实测值，例如 `stopStatus:false` 表示未停用，不代表接口返回了 `enabled`。
+- 只读查完直接答复；正式验收另按 `criteria` 回读，不因查询返回就声明通过。
 
 例如，`run_begin` 的目标写“查询一个有银行信息的客户”。指定已授权的 `browserRole` 后，若该身份的索引唯一匹配已发布的客户列表查询，直接把 `editionRoute.start.arguments` 传给 `product_tools`。登记本身不查客户数据。未指定角色时先看 `editionRoute.example`；有多个授权时按 `candidates` 确认应用。
 

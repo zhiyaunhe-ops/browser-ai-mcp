@@ -4,11 +4,15 @@ import { randomUUID } from 'node:crypto';
 import { contract } from '../src/flagship-contract.js';
 import { mergeCatalog } from '../src/flagship-openapi.js';
 
-async function until(page, probe, label, arg, timeout = 16000) {
+async function until(page, probe, label, arg, timeout = 16000, onStall) {
   const end = Date.now() + timeout;
   do {
     const result = await page.evaluate(probe, arg ?? null);
     if (result) return result;
+    if (onStall && Date.now() >= end - timeout / 2 && Date.now() < end) {
+      await onStall();
+      onStall = undefined;
+    }
     await new Promise(resolve => setTimeout(resolve, 160));
   } while (Date.now() < end);
   throw Error('Not confirmed: ' + label);
@@ -72,15 +76,27 @@ async function documents(page, binding) {
   return docs;
 }
 
-async function apps(page, binding) {
+async function apps(page, binding, reading = false) {
   await workbench(page, binding, 'ipass0012');
+  // During cold startup the portal can drop the first panel selection.
+  // Only reselect the read panel, once, within the original deadline and
+  // before choosing an application or preparing any business request.
+  const reopen = reading ? () => page.evaluate(async ({ origin, tenantId, userId }) => {
+    if (location.origin !== origin || document.readyState !== 'complete' ||
+        !window.diworkContext || !window.handlers?.openService ||
+        document.querySelector('input[type="password"],[role="dialog"],.wui-modal,.wui-message-error,.ant-modal')) return;
+    const ctx = await window.diworkContext();
+    if (ctx?.userid !== userId || ctx.tenantid !== tenantId) throw Error('Identity mismatch');
+    window.handlers.openService({ serviceCode: 'ipass0012', type: { needSkipFilter: true } });
+  }, { origin: new URL(binding.origin || 'https://global.yonyoucloud.com').origin,
+    tenantId: binding.tenantId, userId: binding.userId }) : undefined;
   return until(page, () => {
     const rows = [...document.querySelectorAll('.fixedDataTableCellGroupLayout_cellGroup')]
       .filter(n => n.offsetWidth && n.querySelector('a[title]') && n.children.length === 7);
     if (!rows.length) return false;
     if (document.querySelector('.wui-pagination-next:not(.disabled)')) throw Error('Multiple application pages');
     return rows.filter(n => /^(Enable|启用)$/.test(n.children[2].innerText)).map(n => n.querySelector('a').innerText);
-  }, 'API Call applications');
+  }, 'API Call applications', undefined, 16000, reopen);
 }
 
 async function authorize(page, name, collect) {
@@ -205,7 +221,7 @@ export async function prepare(page, { binding, application, apiId, path, publicK
     if (def.path !== path || !def.published) throw Error('Publication or path changed');
     return { definition: def };
   }
-  const names = await apps(page, binding);
+  const names = await apps(page, binding, withRequest);
   if (names.filter(n => n === application).length !== 1) throw Error('Enabled application not unique');
   const [def] = await definitions(page, [apiId], withRequest ? 'request' : false);
   if (def.path !== path || !def.published) throw Error('Publication or path changed');

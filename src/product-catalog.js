@@ -9,7 +9,7 @@ const { specialties } = require('./business-routing');
 const flagship = require('./flagship-catalog');
 const advanced = require('./advanced-catalog');
 const { apiIntent, readRoute } = require('./flagship-read');
-const { readNext } = require('./flagship-plan');
+const { readNext, suggestedRead, recoverProjection } = require('./flagship-plan');
 
 const MISSING_EDITION = '当前是普通网页。使用产品工具时，用新的 requestId 调用 run_begin，在 domain_tag 指定产品版本，再用新的 runId 查询。';
 const invalid = message => Object.assign(new Error(message), { code: 'INVALID_ARGUMENT' });
@@ -165,7 +165,16 @@ function productCatalog(register, service, toolset) {
       apiIntent(run.scriptContext?.intent || run.goal);
     if (intent?.mode === 'read' && ['flagship_api_describe', 'flagship_api_read', 'flagship_api_query', 'flagship_api_batch'].includes(operation)) {
       if (operation === 'flagship_api_describe' && intent.stage === 'rows' && (!result.state || result.state === 'succeeded')) {
+        const answer = result.result ?? result;
+        const chosen = answer.definitions && readRoute(run, intent, service).api;
+        const def = answer.definitions ? answer.definitions.find(d => d.apiId === chosen?.apiId) : answer;
+        const nextCall = suggestedRead(runId, intent.subject, def);
+        if (nextCall) return { ...result, nextCall, next: '这是接口定义。核对编码、条件和字段，取数可直接用 nextCall；显式补查只用已确认的对象全名。' };
         return { ...result, next: '这只是接口定义。要取数，用 product_tools({runId,operation:"flagship_api_read",args:{apiId,select,where,limit}})；按定义填写原始字段名，不要猜 data 层级。' };
+      }
+      if (operation === 'flagship_api_query' && result.state === 'failed' && result.error?.code === 'NCC_API_FIELD_NOT_FOUND') {
+        const nextCall = recoverProjection(runId, intent.subject, cleanedArgs);
+        if (nextCall) return { ...result, nextCall, next: '接口未返回全部字段。保持原对象和条件，核对 nextCall 后按字段读取；不要逐个猜字段重试。' };
       }
       return { ...result, next: readNext(result) };
     }

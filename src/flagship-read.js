@@ -18,7 +18,7 @@ const WRITE_ACTION_MAP = [
 
 function stripNegations(goal) {
   return goal
-    .replace(/配置账号/g, '')
+    .replace(/配置(?:账号|身份|角色)/g, '')
     .replace(/(?:不要|勿|别|禁止|不需(?:要)?|不用|无需|不)(?:打开|开|走|进入|访问|使用|用)[^，。；,;]{0,10}(?:页面|网页|浏览器|工作台|列表页)/g, '')
     .replace(/(?:不要|不含|排除)(?:部门树|部门平铺列表|供应商分类|批量接口|报账模块|财务模块|列表)(?:[、或](?:列表|批量接口))*/g, '')
     .replace(/(?:禁止|不要|勿|别|不)(?:任何)?(?:(?:修改|更新|保存|写入|删除|提交|新增|新建|创建)(?:[、,，/或及和与]\s*)?)+(?:任何)?(?:业务)?(?:数据|记录|配置)?/g, '');
@@ -171,10 +171,11 @@ function readRoute(run, target, service) {
   if (!candidates.length) return { ...route,
     start: call('flagship_api_catalog', { keyword, granted: true }),
     next: '未定位到指定对象与动作。只查同对象授权目录；列表不能代替明细，不必全量建索引。' };
+  route.catalogEvidence = { source: 'published_grants', asOf: catalog.summary.asOf };
   route.candidates = candidates.slice(0, 10);
   if (candidates.length > 10) route.candidateCount = candidates.length;
   if (stage === 'catalog') return { ...route,
-    next: '已返回当前身份的已发布路径和标题。只问目录就直接回答，不查定义、数据或交接。多组候选分开列出。' };
+    next: '已返回当前身份的已发布路径和标题。仅查目录时以 runId、catalogEvidence 和路径为据，没有 executionId，不调用 run_get、查数或交接。多组候选分开列出。' };
 
   const ids = [...new Set(candidates.map(row => row.apiId))];
   const describe = ids.length === 1 ? { apiId: ids[0] } : { apiIds: ids.slice(0, 6) };

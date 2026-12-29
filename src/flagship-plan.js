@@ -21,7 +21,7 @@ function invalid(message) {
 
 // A request field belongs to one location. Never forward an undeclared
 // condition as a top-level argument or silently turn it into a full scan.
-function planRead(def, { where = {}, select, limit = 10, formulaUri }) {
+function planRead(def, { where = {}, select, limit = 10, formulaUri, hint }) {
   if (contract(def).operation !== 'flagship_api_query') invalid('只能读取已发布的查询接口。');
   const { request = [], query = [] } = def;
   const wrapper = request.length === 1 && request[0].children?.length && !request[0].array ? request[0] : null;
@@ -30,8 +30,8 @@ function planRead(def, { where = {}, select, limit = 10, formulaUri }) {
   const keys = Object.keys(where);
   if (formulaUri && (!keys.length || select.length > 12)) invalid('公式补查需要精确条件和不超过 12 个字段。');
   if (!keys.length && /\/(?:detail|getbyid|querybyid)$/i.test(def.path)) invalid('明细查询需要提供定位条件。');
-  const columns = [...new Set([...keys, ...select, ...(formulaUri ? ['id'] : [])])];
-  const paging = { pageIndex: 1, pageSize: Math.max(limit, formulaUri ? 2 : 1) };
+  const columns = [...new Set([...keys, ...select, ...(formulaUri || hint ? ['id'] : [])])];
+  const paging = { pageIndex: 1, pageSize: Math.max(limit, formulaUri || hint ? 2 : 1) };
   for (const name of keys) {
     const matches = [...fields, ...query].filter(p => p.name === name);
     if (matches.length !== 1 || matches[0].children?.length || Object.hasOwn(paging, name) || name === 'fields') {
@@ -52,9 +52,72 @@ function planRead(def, { where = {}, select, limit = 10, formulaUri }) {
   return { data, ...(Object.keys(queryParams).length && { queryParams }), select, limit };
 }
 
+const positive = ['enabled', 'enable', 'isEnabled', 'isEnable'];
+const negative = ['stopStatus', 'stopstatus', 'isStopped', 'disabled', 'isDisabled'];
+const flags = [...positive, ...negative];
+
+// Keep related flags as evidence in their own names. A returned stopStatus
+// is never an API column named enabled, nor is an unknown numeric enum a boolean.
+function relatedFlags(row, missing) {
+  if (!missing.some(name => flags.includes(name))) return;
+  const values = flags.filter(name => typeof at(row, name) === 'boolean').map(name => ({
+    field: name, value: at(row, name), meaning: negative.includes(name) ? '停用标志' : '启用标志'
+  }));
+  return values.length ? values : undefined;
+}
+
+// A full name supplied with a formula request can be proposed in a next
+// call. It is not permission to execute that formula automatically.
+function formulaHint(goal) {
+  if (!/补查|核实|核对|公式|业务对象|对象全名|内部\s*id/i.test(goal)) return;
+  const refs = [...goal.matchAll(/\b([a-z]\w*(?:\.[a-z]\w*)+\.[A-Z]\w*)\b(?:\.([a-z]\w*))?(?!\.\w)/g)];
+  const uris = [...new Set(refs.map(match => match[1]))];
+  if (uris.length === 1) return { uri: uris[0], fields: refs.map(match => match[2]).filter(Boolean) };
+}
+
+// Request and response fields are not interchangeable. Suggest only a
+// declared scalar code filter and fields in this definition. The user may
+// review/adjust this call before the first data read.
+function suggestedRead(runId, goal, def) {
+  if (!def?.published || def.kind !== 'query' || !def.apiId || !def.request?.some(f => f.name === 'code')) return;
+  const codes = [...goal.matchAll(/(?:编码|\bcode\b)\s*[:：=]?\s*([A-Za-z0-9][\w.-]*)/ig)];
+  if (codes.length !== 1 || !/名称|全名|简称|启用|停用|\bname\b/i.test(goal)) return;
+  const data = def.response?.find(f => f.name === 'data')?.children;
+  const fields = data?.find(f => f.name === 'recordList')?.children ?? data;
+  if (!fields?.some(f => f.name === 'code')) return;
+  const select = fields.filter(({ name }) => name === 'code' ||
+    (name === 'name' && /名称|全名|\bname\b/i.test(goal)) ||
+    (/^(shortname|shortName)$/.test(name) && /简称|\bshortname\b/i.test(goal)) ||
+    (flags.includes(name) && /启用|停用|\benabled\b/i.test(goal))).map(f => f.name);
+  if (select.length < 2) return;
+  const uri = formulaHint(goal)?.uri;
+  return { tool: 'product_tools', arguments: { runId, operation: 'flagship_api_read',
+    args: { apiId: def.apiId, where: { code: codes[0][1] }, select, ...(uri && { formulaUri: uri }) } } };
+}
+
+// Convert only simple first-page key lookups. Dropping any other filter
+// would change the requested record, so complex requests stay on the raw API.
+function recoverProjection(runId, goal, args) {
+  const { apiId, application, data, select, limit } = args;
+  if (!select?.length || limit === 0 || limit > 100 || args.formulaFallback || args.files ||
+      args.pathParams || args.queryParams || args.rowsAt || args.offset || args.groupBy || args.bankInfo ||
+      Array.isArray(data) || (data.pageIndex !== undefined && data.pageIndex !== 1)) return;
+  const where = {};
+  for (const [name, value] of Object.entries(data)) {
+    if (['pageIndex', 'pageSize'].includes(name)) continue;
+    if (!['id', 'code', 'billNo', 'billCode'].includes(name) || !(typeof value === 'string' && value.trim())) return;
+    where[name] = value;
+  }
+  if (!Object.keys(where).length) return;
+  const uri = formulaHint(goal)?.uri;
+  const input = { apiId, application, where, select, limit,
+    ...(uri && select.length <= 12 && { formulaUri: uri }) };
+  return { tool: 'product_tools', arguments: { runId, operation: 'flagship_api_read', args: input } };
+}
+
 // Only a one-to-one, untrimmed gateway response can supply an id to the
 // formula layer. Returning false, zero, an empty string or null is evidence.
-async function readPage(records, pagination, { where = {}, select, limit = 10, formulaUri }, supplement) {
+async function readPage(records, pagination, { where = {}, select, limit = 10, formulaUri, hint }, supplement) {
   if (records.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
     throw Object.assign(Error('返回的不是记录列表，请核对接口定义和数据层级。'), { code: 'INVALID_QUERY_ROWS' });
   }
@@ -77,8 +140,12 @@ async function readPage(records, pagination, { where = {}, select, limit = 10, f
   }
   if (!rows.length || !missing.length) return page;
   page.apiMissing = missing;
+  if (rows.length === 1) {
+    const related = relatedFlags(rows[0], missing);
+    if (related) page.relatedFlags = related;
+  }
   const id = at(rows[0], 'id');
-  if (!formulaUri || !keys.length || records.length !== 1 ||
+  if (!keys.length || records.length !== 1 ||
       (pagination.recordCount != null && Number(pagination.recordCount) !== 1) ||
       (pagination.pageCount != null && Number(pagination.pageCount) !== 1) ||
       (pagination.recordCount == null && Number(pagination.pageSize) === 1) ||
@@ -87,17 +154,59 @@ async function readPage(records, pagination, { where = {}, select, limit = 10, f
     page.next = '保留已返回字段。缺项不等于空值；确认对象和唯一记录 id 后才可用旗舰版公式补查。';
     return page;
   }
+  if (!formulaUri) {
+    page.ok = false;
+    const fields = missing.filter(name => hint?.fields.length ? hint.fields.includes(name) :
+      !(page.relatedFlags && flags.includes(name)));
+    if (hint && fields.length && fields.length <= 12) {
+      page.nextCall = { tool: 'product_tools', arguments: { runId: hint.runId, operation: 'flagship_formula_query',
+        args: { uri: hint.uri, key: 'id', value: String(id), fields } } };
+    }
+    return page;
+  }
   page.formula = await supplement({ uri: formulaUri, key: 'id', value: String(id), fields: missing });
-  if (page.formula?.error || missing.some(name =>
-    !page.formula?.results?.some(x => x.field === name && x.result?.isSuccess === true &&
-      Object.hasOwn(x.result, 'excuteResult')))) page.ok = false;
+  // One failed expression does not invalidate another field. Show a null
+  // receipt explicitly and never expose a failed expression's placeholder.
+  page.supplemented = {};
+  const unresolved = [];
+  for (const name of missing) {
+    const result = page.formula?.results?.find(item => item.field === name)?.result;
+    if (result?.isSuccess === true && Object.hasOwn(result, 'excuteResult')) {
+      page.supplemented[name] = result.excuteResult;
+    } else unresolved.push(name);
+  }
+  if (unresolved.length) {
+    page.ok = false;
+    page.unresolved = unresolved;
+  }
   return page;
 }
 
+// The service persists a full observation but can return a short preview.
+// One verbose CLI error must not hide another field's confirmed value.
+function readProjection(reply, store) {
+  if (reply?.state !== 'succeeded' || !reply.result?.truncated) return reply;
+  const full = store.get('execution', reply.executionId).result;
+  if (!full.formula?.results) return reply;
+  const { results, timings } = full.formula;
+  const fields = results.map(({ field, result, cliMs }) => ({
+    field, cliMs, result: result?.isSuccess === true && Object.hasOwn(result, 'excuteResult')
+      ? { isSuccess: true, excuteResult: result.excuteResult }
+      : { isSuccess: false, errorMessage: result?.errorMessage?.slice(0, 180) }
+  }));
+  const compact = { ...full, formula: { results: fields, timings, rawExecutionId: reply.executionId } };
+  return JSON.stringify(compact).length <= 14000 ? { ...reply, result: compact } : reply;
+}
+
 function readNext(reply) {
+  if (reply.result?.truncated) return '本次只有截断预览，按原 executionId 核对完整记录；不要据预览推断缺项。';
   if (reply.state === 'running' || reply.state === 'queued') return '按原 executionId 用 run_get 查状态，不重发。';
   if (reply.state && reply.state !== 'succeeded') {
     return '本次读取未完成，检查错误和缺项；身份或权限失败即停，不切换身份或重发相同请求。';
+  }
+  if (reply.result?.nextCall) return '核对对象后只用结果里的 nextCall 补缺，不重查主记录。relatedFlags 按实际标志名判断，停用标志 false 表示未停用。';
+  if (reply.result?.relatedFlags || reply.result?.supplemented) {
+    return 'rows 是接口值，relatedFlags 按实际标志名判断（停用标志为 false 表示未停用），不是同名列。supplemented 是按记录 id 补查成功的字段，null 表示已查到空值；即使其他字段失败也要分别答复。只读不用交接。';
   }
   if (reply.result?.ok === false) {
     return '保留已核实的字段，核对 apiMissing、formula 或 unmatched。不能把缺项当空值，勿原样重试。';
@@ -114,7 +223,10 @@ async function inlineLookup({ runId, editionRoute: route, view, options, read })
   if (route.intentKind !== 'read' || !candidates.length) {
     return gap('没有匹配的只读路径。核对对象、动作和已授权目录，未查询数据。');
   }
-  if (view === 'catalog') return { candidates, next: '直接按候选的应用、路径和标题回答。仅目录，不再查数或交接。' };
+  if (view === 'catalog') return { candidates, catalogEvidence: route.catalogEvidence,
+    ...(route.unresolvedObjects && { unresolvedObjects: route.unresolvedObjects }),
+    ...(route.candidateCount && { candidateCount: route.candidateCount }),
+    next: '只查授权目录到此结束。以本次 runId、catalogEvidence 和候选路径为据；不生成 executionId，无需 run_get 或交接。' };
   if (route.stage === 'catalog') return gap('原问题只问目录，未查询定义或数据。');
   let operation, args;
   if (view === 'definition') {
@@ -140,4 +252,4 @@ async function inlineLookup({ runId, editionRoute: route, view, options, read })
     lookupResult: reply.result ?? reply, next: readNext(reply) };
 }
 
-module.exports = { readFields, planRead, readPage, inlineLookup, readNext };
+module.exports = { readFields, planRead, readPage, inlineLookup, readNext, suggestedRead, formulaHint, recoverProjection, readProjection };

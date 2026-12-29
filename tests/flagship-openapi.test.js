@@ -6,7 +6,7 @@ const { mergeCatalog, find } = require('../src/flagship-openapi');
 const { project } = require('../src/query-projection');
 const { readCandidates } = require('../src/flagship-search');
 const { apiIntent } = require('../src/flagship-read');
-const { planRead, readPage } = require('../src/flagship-plan');
+const { planRead, readPage, suggestedRead, formulaHint, recoverProjection, readProjection } = require('../src/flagship-plan');
 
 test('read discovery separates action, business family, grant and module on an unindexed snapshot', () => {
   const row = (name, path, application = 'one') => ({ apiId: path, name, groups: [],
@@ -35,6 +35,8 @@ test('read discovery separates action, business family, grant and module on an u
   assert.deepEqual(paths('查费用项目第一条'), ['/fi/bd/v1/querydata']);
   assert.deepEqual(paths('查客户详情'), []);
   assert.equal(apiIntent('查询客户编码 AB 是否启用').mode, 'read');
+  assert.equal(apiIntent('在旗舰版配置身份下只读查询客户编码 AB 的启用状态').mode, 'read');
+  assert.equal(apiIntent('查询客户配置字段'), undefined);
   assert.equal(apiIntent('将客户调整为停用状态').mode, 'write');
   assert.equal(apiIntent('按客户编码 AB 查询停用标志').mode, 'read');
   assert.equal(apiIntent('设置客户停用标志').mode, 'write');
@@ -83,6 +85,83 @@ test('planned reads preserve known values and supplement only an exact, unique, 
   }));
   assert.equal(absent.ok, false);
   assert.deepEqual(calls, [{ uri: 'demo.Item', key: 'id', value: row.id, fields: ['org.name'] }]);
+});
+
+test('one failed expression does not erase a successful null; polarity of the returned flag is explicit', async () => {
+  const plan = { select: ['enabled', 'shortname', 'qty'], where: { code: 'A' }, formulaUri: 'demo.unit.Business' };
+  const row = { id: '17', code: 'A', stopStatus: false };
+  const mixed = await readPage([row], {}, plan, async () => ({ results: [
+    { field: 'enabled', result: { isSuccess: false, excuteResult: null } },
+    { field: 'shortname', result: { isSuccess: true, excuteResult: null } },
+    { field: 'qty', result: { isSuccess: true, excuteResult: 0 } }
+  ] }));
+  assert.deepEqual(mixed.relatedFlags, [{ field: 'stopStatus', value: false, meaning: '停用标志' }]);
+  assert.deepEqual(mixed.supplemented, { shortname: null, qty: 0 });
+  assert.deepEqual(mixed.unresolved, ['enabled']);
+  assert.equal(mixed.ok, false);
+  assert.deepEqual(mixed.rows, [{}]);
+  const numeric = await readPage([{ ...row, stopStatus: 2 }], {}, { ...plan, formulaUri: undefined });
+  assert.equal(numeric.relatedFlags, undefined);
+});
+
+test('an oversized formula error cannot truncate the next result or modify the original observation', () => {
+  const raw = { rows: [{ active: false }], supplemented: { alias: null }, unresolved: ['enabled'],
+    formula: { results: [
+      { field: 'enabled', result: { isSuccess: false, errorMessage: 'absent', errorThrowable: 'x'.repeat(20000) } },
+      { field: 'alias', result: { isSuccess: true, excuteResult: null } }
+    ] } };
+  const preview = { state: 'succeeded', executionId: 'e', result: { truncated: true, preview: 'prefix' } };
+  const visible = readProjection(preview, { get(kind, id) {
+    assert.deepEqual([kind, id], ['execution', 'e']);
+    return { result: raw };
+  } });
+  assert.equal(visible.result.formula.rawExecutionId, 'e');
+  assert.equal(visible.result.formula.results[1].result.excuteResult, null);
+  assert.equal(visible.result.formula.results[0].result.isSuccess, false);
+  assert.deepEqual(visible.result.supplemented, { alias: null });
+  assert.ok(JSON.stringify(visible).length < 1000);
+  assert.equal(raw.formula.results[0].result.errorThrowable.length, 20000);
+});
+
+test('a failed raw projection can suggest the field-aware query without erasing constraints', () => {
+  const args = { apiId: 'a', application: 'one', data: { pageIndex: 1, pageSize: 4, code: 'AB' },
+    select: ['enabled', 'shortname'], limit: 1 };
+  const goal = '核对 demo.party.Merchant 的简称';
+  const next = recoverProjection('r', goal, args);
+  assert.equal(next.arguments.operation, 'flagship_api_read');
+  assert.deepEqual(next.arguments.args, { apiId: 'a', application: 'one', where: { code: 'AB' },
+    select: args.select, limit: 1, formulaUri: 'demo.party.Merchant' });
+  for (const more of [{ queryParams: { tenant: 'a' } }, { offset: 1 }, { data: { code: 'AB', status: 1 } },
+    { data: { code: 'AB', pageIndex: 2 } }, { bankInfo: true }, { data: {} }]) {
+    assert.equal(recoverProjection('r', goal, { ...args, ...more }), undefined);
+  }
+});
+
+test('the next formula uses the returned id and only explicitly named missing fields', async () => {
+  const hint = { ...formulaHint('按命中的内部 id 核实 demo.unit.Business.shortname'), runId: 'current' };
+  const params = { where: { code: 'A' }, select: ['enabled', 'shortname'], hint };
+  const row = { code: 'A', id: 'uid', stopStatus: false };
+  const page = await readPage([row], {}, params, () => assert.fail('an inferred formula must not run'));
+  assert.deepEqual(page.nextCall.arguments, { runId: 'current', operation: 'flagship_formula_query',
+    args: { uri: 'demo.unit.Business', key: 'id', value: 'uid', fields: ['shortname'] } });
+  assert.equal((await readPage([row, row], {}, params)).nextCall, undefined);
+  assert.equal((await readPage([row], { recordCount: 2 }, params)).nextCall, undefined);
+  assert.equal(formulaHint('补查 demo.unit.First 和 demo.unit.Second'), undefined);
+});
+
+test('definition suggests a code read only from a unique explicit condition and declared fields', () => {
+  const def = { apiId: 'arg', published: true, kind: 'query', request: [{ name: 'code' }],
+    response: [{ name: 'data', children: [{ name: 'recordList', children: [
+      { name: 'code' }, { name: 'name' }, { name: 'shortName' }, { name: 'stopStatus' }, { name: 'unused' }
+    ] }] }] };
+  const goal = '查询供应商编码 AA-32 的名称、启用状态和简称，必要时用 demo.partner.Supplier 补查';
+  const call = suggestedRead('r', goal, def);
+  assert.deepEqual(call.arguments, { runId: 'r', operation: 'flagship_api_read',
+    args: { apiId: 'arg', where: { code: 'AA-32' }, select: ['code', 'name', 'shortName', 'stopStatus'],
+      formulaUri: 'demo.partner.Supplier' } });
+  assert.equal(suggestedRead('r', goal + ' 和编码 BB-04', def), undefined);
+  assert.equal(suggestedRead('r', goal, { ...def, request: [{ name: 'id' }] }), undefined);
+  assert.equal(suggestedRead('r', goal, { ...def, kind: 'write' }), undefined);
 });
 
 test('join grants by stable ID, retaining alternate groups and grant-only entries', () => {
@@ -394,6 +473,35 @@ test('single-record query supplements only absent fields and keeps original gate
   assert.equal(partial.ok, false);
   assert.equal(partial.formula.error.code, 'CLI_IDENTITY_MISMATCH');
   assert.deepEqual(partial.rows, result.rows);
+});
+
+test('cold read can reselect a dropped portal panel once, never across identities or during a dialog', async t => {
+  const { apps } = await import('../scripts/flagship-api.mjs');
+  const vm = require('node:vm');
+  const binding = { origin: 'https://example.test', tenantId: 't', userId: 'u' };
+  let clock = 0;
+  t.mock.method(Date, 'now', () => clock);
+  for (const mode of ['read', 'changed', 'dialog', 'sync', 'never']) {
+    let opens = 0;
+    const row = { querySelector: () => ({ innerText: 'example' }), offsetWidth: 1,
+      children: Array.from({ length: 7 }, () => ({ innerText: 'Enable' })) };
+    const context = vm.createContext({ location: binding, window: {
+      diworkContext: async () => ({ userid: opens && mode === 'changed' ? 'other' : 'u', tenantid: 't' }),
+      handlers: { openService() { opens++; } }
+    }, document: {
+      readyState: 'complete',
+      querySelector: selector => selector === 'button' || (mode === 'dialog' && selector.includes('dialog')),
+      querySelectorAll: () => {
+        clock += 8100;
+        return opens === 2 && mode === 'read' ? [row] : [];
+      }
+    } });
+    const page = { evaluate: async (fn, input) => vm.runInContext('(' + fn + ')', context)(input) };
+    const pending = apps(page, binding, mode !== 'sync');
+    if (mode === 'read') assert.equal((await pending)[0], 'example');
+    else await assert.rejects(pending, mode === 'changed' ? /Identity mismatch/ : /Not confirmed/);
+    assert.equal(opens, mode === 'read' || mode === 'never' ? 2 : 1);
+  }
 });
 
 test('switching applications waits for the current authorization list even in a reused document', async () => {

@@ -341,6 +341,9 @@ test('flagship detail discovery compares response paths without replacing the fu
   const pathLookup = await call('run_begin', { ...binding, goal: '只查授权目录：客户详情路径',
     apiLookup: 'catalog' });
   assert.deepEqual(pathLookup.candidates.map(c => c.path), ['/merchant/detail']);
+  assert.deepEqual(pathLookup.catalogEvidence, { source: 'published_grants', asOf: 'test-detail' });
+  assert.equal(pathLookup.executionId, undefined);
+  assert.match(pathLookup.next, /无需 run_get/);
   const request = { ...binding, goal: '查客户明细的请求参数，哪些必填？', apiLookup: 'definition',
     requestId: 'keyed-definition' };
   const answer = await call('run_begin', request);
