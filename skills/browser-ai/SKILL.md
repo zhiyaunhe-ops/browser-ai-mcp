@@ -13,6 +13,8 @@ description: 用友旗舰版、高级版（NC Cloud）业务 MCP：用 product_q
 
 ## 查本版工具和业务流程
 
+**旗舰版查授权和取数**：用 `run_begin` 传原始 `goal`、已指定的 `browserRole`，只查路径加 `apiLookup:"catalog"`，只查接口参数加 `apiLookup:"definition"`；取数用 `apiRead:{select:["code","name"],limit:1}`，按编码时加 `where:{code:"实际编码"}`。已知对象全名可加 `formulaUri`，只补唯一记录缺项。按 `candidates` 或 `lookupResult` 答复，只读不用 `run_finish`，不追加验收步骤。
+
 只查工具入口用 `product_query({goal:"通用申请单"})`。已知分组可传 `action:"workbench"`，已知操作可传 `operation:"asp_workbench_query_general_applications"`。从 `operations` 读取参数、从 `example` 取只读示例。这项查询没有运行编号，不执行操作或验证页面现状。查设计资料可直接用纯查询入口的 `yonbuilder_design_knowledge`。
 
 在 `query-direct` 配置中，目录工具是按业务命名的 `lookup_*` 和 `search`。例如 `lookup_workbench({})` 或 `search({query:"通用申请单"})`，操作的参数分为 `required` 与 `optional`。
@@ -20,7 +22,7 @@ description: 用友旗舰版、高级版（NC Cloud）业务 MCP：用 product_q
 新任务的 `run_begin` 已包含流程和经验，不必先调 `memory_search`。单独查经验时，已绑定站点可只传 `goal`；用户提供了网址就传原 `url`。
 
 1. **先看 `editionRoute`。** 用本次 `runId` 调 `product_tools`。只看分组传 `{runId,action}`；已知操作传 `{runId,operation,args}`，参数全放进 `args`。查数和网页筛选省略 `criteria`。有 `start` 或 `nextCall` 时按回执替换占位值；筛选后另读当前条件、总条数和行样本，用回读 `executionId` 标明证据。 正式验收才传 `criteria`，例如 `[{"id":"rows","path":"total","equals":3}]`。回读符合要求且返回了 `finishExample` 时，可用其中的观察引用交接。
-2. **旗舰版 / 超级版：** 批量配置优先用 [配置快车道](../../config-sync.md)（`product_tools(action:"config_sync")`），其余按动作选 `fields`、`metadata`、`designer`、`page`、`rule` 或 `cli`。
+2. **旗舰版 / 超级版：** 查数按 `editionRoute.start` 办理。`flagship_api_catalog` 用对象和动作搜索（如“客户详情”），`flagship_api_describe` 可带 `apiIds` 和 `responseFields` 比较字段。查单条明细已知对象和唯一键时，`flagship_api_query` 用 `select` 加 `formulaFallback:{uri,key,value}` 只补未返回的同名字段。合看 `rows` 和 `formula.results`，证据齐了就答；权限失败停止。批量配置优先用 [配置快车道](../../config-sync.md)（`product_tools(action:"config_sync")`），其余按动作选 `fields`、`metadata`、`designer`、`page`、`rule` 或 `cli`。
 3. **高级版：** 查询和已获授权的修改按本次 OpenAPI 目录办理。只查接口用业务对象名定位动作，再按 `apiId` 查定义；只看主键和必填项传 `requiredOnly:true`，定义已齐就答复。网页筛选走工作台，按当前页 `filterExample` 传 `nodeKey` 与 `fields`，不能用业务接口代替页面回读。详见[高级版操作](../../ncc-fastpath.md)。
 4. **用业务域、对象和动作匹配流程。** 把三者写进 `goal`，例如「供应商管理：查看供应商-集团的导入入口」或「费用管理：核对报销单表头金额」。任务中途换域或换动作，在同一 run 用 `script_find`，将本步业务意图填入 `intent`。只查目录时传 `criteria: []`；实际执行业务时登记独立验收条件。
 

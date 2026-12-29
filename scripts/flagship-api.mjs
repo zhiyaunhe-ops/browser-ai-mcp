@@ -4,11 +4,15 @@ import { randomUUID } from 'node:crypto';
 import { contract } from '../src/flagship-contract.js';
 import { mergeCatalog } from '../src/flagship-openapi.js';
 
-async function until(page, probe, label, arg, timeout = 16000) {
+async function until(page, probe, label, arg, timeout = 16000, onStall) {
   const end = Date.now() + timeout;
   do {
     const result = await page.evaluate(probe, arg ?? null);
     if (result) return result;
+    if (onStall && Date.now() >= end - timeout / 2 && Date.now() < end) {
+      await onStall();
+      onStall = undefined;
+    }
     await new Promise(resolve => setTimeout(resolve, 160));
   } while (Date.now() < end);
   throw Error('Not confirmed: ' + label);
@@ -72,15 +76,27 @@ async function documents(page, binding) {
   return docs;
 }
 
-async function apps(page, binding) {
+async function apps(page, binding, reading = false) {
   await workbench(page, binding, 'ipass0012');
+  // During cold startup the portal can drop the first panel selection.
+  // Only reselect the read panel, once, within the original deadline and
+  // before choosing an application or preparing any business request.
+  const reopen = reading ? () => page.evaluate(async ({ origin, tenantId, userId }) => {
+    if (location.origin !== origin || document.readyState !== 'complete' ||
+        !window.diworkContext || !window.handlers?.openService ||
+        document.querySelector('input[type="password"],[role="dialog"],.wui-modal,.wui-message-error,.ant-modal')) return;
+    const ctx = await window.diworkContext();
+    if (ctx?.userid !== userId || ctx.tenantid !== tenantId) throw Error('Identity mismatch');
+    window.handlers.openService({ serviceCode: 'ipass0012', type: { needSkipFilter: true } });
+  }, { origin: new URL(binding.origin || 'https://global.yonyoucloud.com').origin,
+    tenantId: binding.tenantId, userId: binding.userId }) : undefined;
   return until(page, () => {
     const rows = [...document.querySelectorAll('.fixedDataTableCellGroupLayout_cellGroup')]
       .filter(n => n.offsetWidth && n.querySelector('a[title]') && n.children.length === 7);
     if (!rows.length) return false;
     if (document.querySelector('.wui-pagination-next:not(.disabled)')) throw Error('Multiple application pages');
     return rows.filter(n => /^(Enable|启用)$/.test(n.children[2].innerText)).map(n => n.querySelector('a').innerText);
-  }, 'API Call applications');
+  }, 'API Call applications', undefined, 16000, reopen);
 }
 
 async function authorize(page, name, collect) {
@@ -90,10 +106,15 @@ async function authorize(page, name, collect) {
     const e = links[0].closest('.fixedDataTableRowLayout_body').querySelector('.uf-ellipsis');
     e.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
   }, name);
-  await until(page, collect => {
+  const captureId = collect ? randomUUID() : null;
+  await until(page, captureId => {
     const link = [...document.querySelectorAll('li')].find(e => e.offsetWidth && /^(API Authorization|API授权)$/.test(e.innerText));
     if (!link) return false;
-    if (collect) {
+    if (captureId) {
+      // Reopening a service may reuse the same document. Neither a prior
+      // list nor its late response can satisfy this application's read.
+      const capture = { id: captureId };
+      window.__grantCapture = capture;
       // Use the portal's own signed list request. Retain only non-secret metadata.
       const proto = XMLHttpRequest.prototype;
       const { open, send } = proto;
@@ -108,7 +129,7 @@ async function authorize(page, name, collect) {
           body = JSON.stringify({ ...JSON.parse(body), pageIndex: 1, pageSize: 2000 });
           this.addEventListener('load', () => {
             const { data } = JSON.parse(this.responseText);
-            window.__grantPage = { total: data.totalElements, rows: data.content.map(r => ({
+            capture.list = { total: data.totalElements, rows: data.content.map(r => ({
               apiId: r.apiId, name: r.apiName, path: r.completeProxyUrl?.split('?')[0],
               published: r.publishStatus, discarded: r.discarded
             })) };
@@ -119,7 +140,16 @@ async function authorize(page, name, collect) {
     }
     link.click();
     return true;
-  }, 'API Authorization', collect);
+  }, 'API Authorization', captureId);
+  if (!collect) return;
+  const { total, rows } = await until(page, id => {
+    const capture = window.__grantCapture;
+    if (capture?.id !== id || !capture.list) return false;
+    delete window.__grantCapture;
+    return capture.list;
+  }, 'grant list', captureId, 75000);
+  if (total !== rows.length || new Set(rows.map(r => r.apiId)).size !== total) throw Error('Incomplete grant list');
+  return rows;
 }
 
 async function sync(page, { binding, file }) {
@@ -128,9 +158,7 @@ async function sync(page, { binding, file }) {
   const applications = [];
   for (const application of names) {
     if (applications.length) await apps(page, binding);
-    await authorize(page, application, true);
-    const { total, rows } = await until(page, () => window.__grantPage, 'grant list', null, 75000);
-    if (total !== rows.length || new Set(rows.map(r => r.apiId)).size !== total) throw Error('Incomplete grant list');
+    const rows = await authorize(page, application, true);
     applications.push({ application, rows });
   }
   const items = mergeCatalog(docs, applications);
@@ -156,7 +184,7 @@ async function definitions(page, ids, full = false) {
     const fields = list => (list || []).map(p => ({ name: p.name, type: p.paramType, array: p.array,
       required: p.required, ...(p.children?.length ? { children: fields(p.children) } : {}) }));
     return { ...def, request: fields(data.paramDTOS), query: fields(data.queryParamDTOS),
-      response: fields(data.paramReturnDTOS) };
+      ...(full === true && { response: fields(data.paramReturnDTOS) }) };
   })), { ids, full });
 }
 
@@ -185,17 +213,17 @@ async function indexContracts(page, catalog, file) {
 
 // Sign only the official selfAppAuth challenge. Never return a key, secret or
 // reusable session to the caller or write one to an execution artifact.
-export async function prepare(page, { binding, application, apiId, path, publicKey }) {
+export async function prepare(page, { binding, application, apiId, path, publicKey, withRequest }) {
   if (!publicKey) {
     // Token is already cached; only verify the bound workbench session and live API definition.
     await workbench(page, binding);
-    const [def] = await definitions(page, [apiId]);
+    const [def] = await definitions(page, [apiId], withRequest ? 'request' : false);
     if (def.path !== path || !def.published) throw Error('Publication or path changed');
     return { definition: def };
   }
-  const names = await apps(page, binding);
+  const names = await apps(page, binding, withRequest);
   if (names.filter(n => n === application).length !== 1) throw Error('Enabled application not unique');
-  const [def] = await definitions(page, [apiId]);
+  const [def] = await definitions(page, [apiId], withRequest ? 'request' : false);
   if (def.path !== path || !def.published) throw Error('Publication or path changed');
   await page.evaluate(name => {
     const link = [...document.querySelectorAll('a[title]')].find(a => a.offsetWidth && a.innerText === name);

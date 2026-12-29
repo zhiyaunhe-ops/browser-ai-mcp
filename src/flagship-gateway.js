@@ -1,7 +1,8 @@
 'use strict';
 
 const { createHmac, generateKeyPairSync, privateDecrypt, randomUUID } = require('node:crypto');
-const { project } = require('./query-projection');
+const { project, recordsAt, at } = require('./query-projection');
+const { readPage, planRead } = require('./flagship-plan');
 
 const origin = 'https://global.yonyoucloud.com';
 const tokens = new Map();
@@ -16,6 +17,57 @@ function resolveGrant(catalog, { apiId, application }) {
   return grants[0];
 }
 
+function parsePayload(text) {
+  return JSON.parse(text, (_, value, context) =>
+    Number.isInteger(value) && !Number.isSafeInteger(value) ? context.source : value);
+}
+
+// Some gateways serialize an acknowledgement and a list as adjacent
+// envelopes inside data. Frame on top-level boundaries, never on "}{" in
+// a field. Every envelope must succeed and there must be exactly one list.
+function objectFrames(text) {
+  let start = 0, depth = 0, quoted = false;
+  const frames = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quoted && c === '\\') { i++; continue; }
+    if (c === '"') quoted = !quoted;
+    if (quoted) continue;
+    if (c === '{') depth++;
+    if (c === '}' && --depth === 0) {
+      frames.push(parsePayload(text.slice(start, i + 1)));
+      start = i + 1;
+    }
+  }
+  if (start !== text.length) throw Error('Incomplete frame');
+  return frames;
+}
+
+function decodeRows(payload, structured) {
+  if (typeof payload !== 'string') return { payload };
+  const text = payload.trim();
+  const framed = text.startsWith('{') && /}\s*{/.test(text);
+  if (!framed && (!structured || !/^[\[{]/.test(text))) return { payload };
+  const invalid = () => Object.assign(Error('网关记录格式不完整或返回了多组数据，不能当成空页或只取其中一组。'),
+    { code: 'INVALID_QUERY_ROWS' });
+  let frames;
+  try {
+    if (!framed) return { payload: parsePayload(text) };
+    frames = objectFrames(text);
+  } catch {
+    // Never expose parser excerpts containing business values.
+    throw invalid();
+  }
+  if (frames.length === 1) return { payload: structured ? frames[0] : payload };
+  const lists = frames.filter(frame => Array.isArray(frame.data));
+  if (frames.some(frame => String(frame.code) !== '200')) {
+    throw Object.assign(Error('内层网关回执未全部成功。停止查询，不使用其他分段。'), { code: 'GATEWAY_FRAME_FAILED' });
+  }
+  if (lists.length !== 1 || frames.some(frame => !Array.isArray(frame.data) &&
+      (typeof frame.data !== 'string' || /^[\[{]/.test(frame.data.trim())))) throw invalid();
+  return { payload: lists[0].data, envelopeCount: frames.length };
+}
+
 async function request(url, init) {
   try {
     const response = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(30000) });
@@ -25,8 +77,7 @@ async function request(url, init) {
       try { detail = JSON.parse(body); } catch { /* Never expose raw HTTP bodies. */ }
       return { code: String(response.status), detail };
     }
-    const detail = JSON.parse(body, (_, value, context) =>
-      Number.isInteger(value) && !Number.isSafeInteger(value) ? context.source : value);
+    const detail = parsePayload(body);
     return { code: String(detail.code), data: detail.data, detail };
   } catch {
     throw Error('Gateway transport or JSON response failed');
@@ -67,9 +118,22 @@ function checkNumbers(value) {
   if (value && typeof value === 'object') Object.values(value).forEach(checkNumbers);
 }
 
+// The portal already verifies the selected path while preparing a gateway
+// session. Reuse that very definition rather than opening the workbench a
+// second time for select/where. Cache no business records or field values.
+function gatewayContract(definition) {
+  const def = contract(definition);
+  if (def.operation === 'flagship_api_query' && Array.isArray(definition.request)) {
+    def.request = definition.request;
+    def.query = definition.query ?? [];
+    def.paramsUntil = Date.now() + 5 * 60 * 1000;
+  }
+  return def;
+}
+
 function rememberDefinition({ binding, application, revision, apiId, path }, definition) {
   try {
-    const def = contract(definition);
+    const def = gatewayContract(definition);
     if (!def.published || def.path !== path || def.operation !== 'flagship_api_query') return false;
     const key = JSON.stringify([binding.tenantId, binding.userId, application]);
     const target = JSON.stringify([key, revision, apiId, path]);
@@ -80,6 +144,23 @@ function rememberDefinition({ binding, application, revision, apiId, path }, def
   }
 }
 
+// Match the unpaged response, never infer a unique key from limit:1 or an input filter.
+function projectRecord(payload, rowsAt, { select, formulaFallback: lookup }) {
+  const records = recordsAt(payload, rowsAt);
+  if (!records.length) return project(records, { select });
+  const key = at(records[0], lookup.key);
+  if (records.length !== 1 || !(typeof key === 'string' || Number.isSafeInteger(key)) || String(key) !== lookup.value) {
+    throw Object.assign(Error('公式补查需要接口原始结果只有一条，且返回的唯一键与指定值一致。'), { code: 'FORMULA_RECORD_MISMATCH' });
+  }
+  const missing = [], present = [];
+  for (const field of new Set(select)) {
+    (at(records[0], field) === undefined ? missing : present).push(field);
+  }
+  const page = project(records, { select: present });
+  if (missing.length) page.apiMissing = missing;
+  return page;
+}
+
 async function query(service, context, args, grant, send = request) {
   const { runId, binding, profileId, moduleUrl, revision, indexedContract } = context;
   const { apiId, data, requestId, resolutions } = args;
@@ -87,7 +168,7 @@ async function query(service, context, args, grant, send = request) {
   const started = context.started ?? performance.now();
   const prepareStart = performance.now();
   let authMs = 0;
-  checkNumbers([data, args.queryParams, args.requests]);
+  checkNumbers([data, args.queryParams, args.requests, context.plan?.where]);
   if (write && (!requestId?.trim() || ![data, args.queryParams, args.pathParams, args.files].some(v => v && Object.keys(v).length)))
     throw Error('A write requires a unique requestId and nonempty input');
   const key = JSON.stringify([binding.tenantId, binding.userId, grant.application]);
@@ -99,28 +180,39 @@ async function query(service, context, args, grant, send = request) {
   if (!write && cached && !verified.has(target) && indexedContract) {
     rememberDefinition({ binding, application: grant.application, revision, apiId, path: grant.path }, indexedContract);
   }
-  if (write || !cached || !verified.has(target)) {
+  const withRequest = !!context.plan;
+  if (write || !cached || !verified.has(target) || (withRequest && !(verified.get(target).paramsUntil > Date.now()))) {
     // Only an ephemeral public key enters the workbench. A signed proof is single-use
     // here; the application secret stays in the authorized portal.
     const pair = cached ? null : generateKeyPairSync('rsa', { modulusLength: 2048 });
     const input = { binding, apiId, path: grant.path, application: grant.application,
+      ...(withRequest && { withRequest }),
       publicKey: pair?.publicKey.export({ format: 'der', type: 'spki' }).toString('base64') };
     const check = await service.browserRun({ ...round('flagship_gateway_prepare', input),
       code: 'const api = await import(' + JSON.stringify(moduleUrl) + '); return api.prepare(page, input);'
     }, { waitMs: 120000 });
     if (check.state !== 'succeeded') throw Error(check.error?.message || 'Gateway preparation incomplete: ' + check.executionId);
+    const preparedResult = check.result.truncated
+      ? service.store.get('execution', check.executionId).result
+      : check.result;
+    const def = gatewayContract(preparedResult.definition);
+    if (def.path !== grant.path || !def.published || (withRequest && preparedResult.definition.apiId !== apiId)) {
+      throw Error('Definition no longer matches grant');
+    }
     if (pair) {
       const authStart = performance.now();
-      session = await authenticate(check.result.proof, pair.privateKey);
+      session = await authenticate(preparedResult.proof, pair.privateKey);
       authMs = performance.now() - authStart;
       tokens.set(key, session);
     }
-    const def = contract(check.result.definition);
-    if (def.path !== grant.path || !def.published) throw Error('Definition no longer matches grant');
     verified.set(target, def);
   }
   const def = verified.get(target);
   if (write !== (def.operation === 'flagship_api_execute')) throw Error('Use ' + def.operation + ' for this API');
+  if (context.plan) {
+    if (!def.request) throw Error('缺少请求定义，未发送业务查询。');
+    args = { apiId, application: grant.application, ...planRead(def, context.plan) };
+  }
   const prepared = performance.now();
   const timings = () => ({ catalogMs: Math.round(prepareStart - started),
     prepareMs: Math.round(prepared - prepareStart - authMs), authMs: Math.round(authMs),
@@ -142,17 +234,40 @@ async function query(service, context, args, grant, send = request) {
     if (write) return { apiId, transport: 'gateway', responseMs, code: reply.code, data: reply.data,
       next: 'Check item results and read the target independently. A gateway receipt is not business acceptance.' };
     if (reply.data === undefined) throw Error('Missing query response data');
-    const emptyPage = reply.data?.recordCount === 0 && reply.data.recordList == null;
-    const payload = emptyPage ? { ...reply.data, recordList: [] } : reply.data;
+    let { payload, envelopeCount } = decodeRows(reply.data, !!context.plan);
+    if (payload?.recordCount === 0 && payload.recordList == null) payload = { ...payload, recordList: [] };
     const rowsAt = args.rowsAt ?? (Array.isArray(payload?.recordList) ? 'recordList' : undefined);
     const pagination = {};
     for (const field of ['pageIndex', 'pageSize', 'recordCount', 'pageCount']) {
-      if (reply.data?.[field] != null) pagination[field] = reply.data[field];
+      if (payload?.[field] != null) pagination[field] = payload[field];
     }
     const projectStart = performance.now();
-    const page = project(payload, { ...args, rowsAt });
-    return { apiId, transport: 'gateway', reusedToken: Boolean(cached), responseMs, pagination, ...page,
-      timings: { ...timings(), responseMs, projectMs: Math.round(performance.now() - projectStart) } };
+    let formulaMs = 0;
+    const supplement = async lookup => {
+      const before = performance.now();
+      try {
+        return await context.readFormula({ runId, ...lookup });
+      } catch (error) {
+        return { error: { code: error.code || 'FORMULA_READ_FAILED', message: error.message } };
+      } finally {
+        formulaMs = performance.now() - before;
+      }
+    };
+    const page = context.plan
+      ? await readPage(payload === null ? null : recordsAt(payload, rowsAt), pagination, context.plan, supplement)
+      : args.formulaFallback ? projectRecord(payload, rowsAt, args) : project(payload, { ...args, rowsAt });
+    if (!context.plan && page.count === 0 && !page.bankInfo && !args.groupBy) {
+      page.next = '本次筛选没有返回记录。按原请求和分页范围答复，不取消条件、换编码或另查样本作对照。';
+    }
+    if (args.formulaFallback && page.apiMissing) {
+      // Keep the CLI evidence separate: its raw result is not an OpenAPI column.
+      page.formula = await supplement({ ...args.formulaFallback, fields: page.apiMissing });
+      if (page.formula.error) page.ok = false;
+    }
+    const projectMs = Math.round(performance.now() - projectStart - formulaMs);
+    return { apiId, transport: 'gateway', reusedToken: Boolean(cached), responseMs, pagination,
+      ...(envelopeCount && { envelopeCount }), ...page,
+      timings: { ...timings(), responseMs, projectMs, ...(formulaMs && { formulaMs: Math.round(formulaMs) }) } };
   };
   if (write) {
     const dispatch = round('flagship_api_execute', { apiId, application: grant.application, method: def.method, path: def.path });
@@ -170,7 +285,7 @@ async function query(service, context, args, grant, send = request) {
     return { apiId, reusedToken: Boolean(cached), pages: pages.map(page => page.value),
       timings: { ...timings(), batchMs: Math.round(performance.now() - before) } };
   };
-  const tool = args.requests ? 'flagship_api_batch' : 'flagship_api_query';
+  const tool = context.plan ? 'flagship_api_read' : args.requests ? 'flagship_api_batch' : 'flagship_api_query';
   return service.browserRun(round(tool, { ...args, application: grant.application }), { waitMs: 35000, read });
 }
 

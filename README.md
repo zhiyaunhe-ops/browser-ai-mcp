@@ -39,18 +39,38 @@ Windows 下运行 `node src/yoncode-resident.js --status`，用 `sessions` 查�
 
 ## 旗舰版 OpenAPI
 
+在已绑定的站点，用 `run_begin` 一次返回本次查询需要的证据。`browserRole` 换成已授权的身份；`goal` 写明对象和动作。只查路径用 `apiLookup:"catalog"`，只核对入参用 `apiLookup:"definition"`，取数才用 `apiRead:{select:[…]}`。
+
+```json
+{"goal":"核对个人借款单明细的必填参数","browserRole":"configuration","apiLookup":"definition"}
+```
+
+```json
+{"goal":"查询费用项目列表第一条的编码和名称","browserRole":"configuration","apiRead":{"select":["code","name"],"limit":1}}
+```
+
+- `candidates` 列出实际授权的应用和路径；`lookupResult` 返回请求定义或数据。同名接口有歧义时先核对业务模块。列表、树、单条明细与批量明细分开匹配。
+- 有 run 和明确的接口 ID 时，直接用 `product_tools` 的 `flagship_api_read`，把 `apiId`、`application`、`select`、`limit` 和精确条件（如 `where: {code:"A01"}`）放在 `args`。服务按定义填入请求层级、分页和字段清单，返回前再核对条件。复杂请求仍用 `flagship_api_query`。
+- 精确查询先看 `match.status`：`matched` 表示有行通过条件核对；`empty` 表示本次返回空列表，到此结束。`mismatch` 只说明当前页的定位键都不匹配；`unverified` 表示回执不足以核实，不能据此判定记录不存在。不要移除条件或换其他编码试查。
+- 已确认业务对象全名时可加 `formulaUri`。只有精确条件在原始响应中唯一命中且返回了 `id` 时，才按该 ID 补查 `apiMissing`。仅在目标中提到对象名时，`nextCall` 是下一步建议，不会自动执行。
+- 如果只收到了 `supplementTemplate`，先核对原问题是否给了对象全名。已知时补齐同一 run 的 `product_tools` 参数：已选出 `id` 就用 `uri` 和 `fields` 直接补查，否则沿用原条件，填 `formulaUri` 和 `select`。只列仍需核实的字段。对象未知时直接说明缺项。
+- 分字段看证据：`rows` 是接口结果，`formula.results` 展示每项回执。首次查询和 `run_get` 都会缩短超长报错，完整回执仍保存在原执行记录中。`supplemented` 只列公式成功且确实返回的字段，`null` 表示已查到空值；其他公式失败不影响这些字段。`unresolved` 列出补查仍未成功的字段。`relatedFlags` 是相关布尔标志的原名和实测值，例如 `stopStatus:false` 表示未停用，不代表接口返回了 `enabled`。
+- 只读查完直接答复；正式验收另按 `criteria` 回读，不因查询返回就声明通过。
+
 例如，`run_begin` 的目标写“查询一个有银行信息的客户”。指定已授权的 `browserRole` 后，若该身份的索引唯一匹配已发布的客户列表查询，直接把 `editionRoute.start.arguments` 传给 `product_tools`。登记本身不查客户数据。未指定角色时先看 `editionRoute.example`；有多个授权时按 `candidates` 确认应用。
 
 - `bankInfo:true` 在网关返回的当前页内先按非空银行名称或账号筛选，再按 `select` 选列和 `limit` 限行。默认示例只取编码和名称。结果的 `bankInfo` 给出扫描行数和命中字段路径。`bank_fields_not_returned` 表示未识别到银行字段；`no_match_on_page` 只表示本页未命中。
 - 一次列齐 `select`。同一接口多页用 `flagship_api_batch`，例如 `{"apiId":"<查询 ID>","select":["code","name"],"requests":[{"data":{"pageIndex":1,"pageSize":100}},{"data":{"pageIndex":2,"pageSize":100}}]}`。最多 4 组并发读取，按输入顺序返回 `pages`。
-- 接口缺字段、已知对象全名和唯一键时，用 `flagship_formula_query`，例如 `{"uri":"bd.bill.TransType","key":"id","value":"1001","fields":["code","name"]}`。每批核验一次绑定身份，字段去重后最多 3 个并发。最后才按需查页面；明确要求页面核对时直接按页面流程办理。
+- 查一条明细，已知对象全名和唯一键时，可以一次请求拿到接口结果和缺项的公式回执。给 `flagship_api_query` 传 `{"apiId":"<明细查询 ID>","data":{"id":"1001"},"select":["code","name","org.code"],"formulaFallback":{"uri":"demo.Customer","key":"id","value":"1001"}}`。用实际接口的入参和对象全名替换示例值。`select` 只列接口和公式含义相同的字段（最多 12 个）；`rows` 保留接口值，`apiMissing` 列出接口缺项，`formula.results` 按字段给出原始结果。公式失败时 `ok:false`，保留接口已取到的字段。
+- 只在原始结果恰有一条且返回键值吻合时补查。`null`、`false`、`0` 和空字符串都是已返回的值。空页、键不符、多条结果或网关失败不会触发公式；`limit:1` 不能代替唯一键。分组、银行筛选、偏移和结构预览不能与补查混用。
+- 已确认接口不覆盖、已知对象全名和唯一键时，直接用 `flagship_formula_query`，例如 `{"uri":"bd.bill.TransType","key":"id","value":"1001","fields":["code","name"]}`。同一 run 复用已核验的只读会话，字段去重后最多并发 3 个；任一完成后立即读下一项，按输入顺序返回。最后才按需查页面；明确要求页面核对时直接按页面流程办理。
 
 `timings` 用毫秒计。登记区分角色核验、创建或恢复运行、选路；网关区分目录读取、准备、认证、请求响应和结果处理；公式区分会话核验和 CLI 调用。CLI 时间包含子进程和网络，网关响应时间包含网络和服务端处理。并发请求的耗时不能相加，`totalMs` 不包含客户端连接 MCP 的时间。
 
 在已绑定的 UAT 用独立的 `browserRole` 开新 run，再用 `product_tools`，操作参数放在 `args`。控制台查询会重新打开该 run 的工作台，勿与未保存的编辑共用页面。
 
-1. 授权变化后先执行 `flagship_api_sync`，再执行 `flagship_api_index`。前者按租户和用户合并 API Document 和启用应用的授权（单页应用列表，每应用最多 2,000 条）；后者批量读取所有授权 ID 的运行定义，完整核对后才更新索引。等索引结束再开业务查询。
-2. 用 `flagship_api_catalog` 搜索，例如 `{"keyword":"Employee List Query","granted":true,"published":true}`。可按 application、method、kind 筛选，用 offset、limit 翻页。传 apiId 给 `flagship_api_describe` 看实时定义。多个应用授权同一接口时指定 application。未发布接口不能执行。
+1. 授权变化后先执行 `flagship_api_sync`，按租户和用户合并 API Document 和启用应用的授权（单页应用列表，每应用最多 2,000 条）。按名称、路径搜索无需全量建索引。要在整个目录按方法、读写类型或发布状态过滤时，先用 `flagship_api_index` 核对所有授权 ID 的运行定义。
+2. `flagship_api_catalog` 支持组合搜索，例如 `{"keyword":"客户详情","granted":true}`。`部门列表` 和 `部门 列表` 都会同时匹配对象与动作。用 `offset`、`limit` 翻页。将 1–6 个候选 ID 一起交给 `flagship_api_describe`，如 `{"apiIds":["<ID1>","<ID2>"],"responseFields":["code","org.code"]}`。`coverage` 按 `data.recordList` 或 `data` 对比声明的字段，未声明不代表实际不返回。省略 `responseFields` 可看完整定义。多个应用授权同一接口时指定 `application`。未发布接口不能执行。
 3. 读写分流参考平台 apiType 和接口名称，属于推断。GET 也能修改数据。按 contract.operation 选择入口。kind 为 unclassified 时，先核对业务用途和授权；执行走写入通道，不能视为只读。
 4. `flagship_api_query` 示例：`{"apiId":"<目录中的查询 ID>","data":{"pageIndex":1,"pageSize":500},"select":["name","email"],"limit":500}`。rowsAt 相对响应 data，默认识别 recordList。nextOffset 表示当前页还有未展示行。部分行缺字段时补 null，统计 missingCounts。
 5. `flagship_api_execute` 传 apiId、非空业务参数和本站唯一 requestId，破坏性操作先确认。检查批量明细及异步任务，再用独立查询核对目标。执行中或结果不明时，先用原 executionId 调 run_get，不得换键重发。

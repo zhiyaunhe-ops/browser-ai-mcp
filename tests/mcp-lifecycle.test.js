@@ -70,6 +70,15 @@ test('query toolset describes both editions without a run store or a business li
     for (const id of ['runId', 'executionId', 'observationId']) assert.ok(!Object.hasOwn(data, id));
     return data;
   };
+  const lookup = await query({ goal: '部门列表' });
+  assert.equal(lookup.action, 'flagship_openapi');
+  const operation = name => lookup.operations.find(op => op.operation === name).inputSchema.properties;
+  assert.ok(operation('flagship_api_query').formulaFallback);
+  assert.ok(operation('flagship_api_read').where);
+  assert.ok(operation('flagship_api_describe').responseFields);
+  assert.ok(!operation('flagship_api_execute').formulaFallback);
+  assert.ok(!operation('flagship_api_batch').formulaFallback);
+  assert.equal((await query({ goal: '公式补查' })).action, 'cli');
   const forecast = await query({ goal: '旗舰版审批预测' });
   assert.equal(forecast.action, 'workflow');
   const batch = await query({ goal: '批量核对已保存的 PC 模板字段' });
@@ -78,6 +87,8 @@ test('query toolset describes both editions without a run store or a business li
   assert.deepEqual(verify.inputSchema.properties.targets.items.required, ['templateId', 'designerUrl', 'field', 'expected']);
   assert.equal((await query({ goal: '批量配置 PC 模板字段' })).action, 'config_sync');
   const predict = forecast.operations.find(item => item.operation === 'workflow_bill_predict');
+  assert.equal((await query({ goal: '查旗舰版开放接口批量查询工具的参数' })).action, 'flagship_openapi');
+  assert.equal((await query({ goal: '工作台查询通用申请单，哪些字段是必填的？' })).action, 'workbench');
   assert.ok(predict.inputSchema.required.includes('billNo'));
   const exact = await query({ operation: predict.operation });
   assert.deepEqual(exact.operations, [predict]);
@@ -248,6 +259,17 @@ test('flagship data discovery uses the verified account index, not a page or ano
   assert.equal(deptRead.editionRoute.indexPending, true);
   assert.equal(deptRead.editionRoute.start.arguments.operation, 'flagship_api_describe');
   assert.equal(deptRead.editionRoute.candidates[0].apiId, 'dept-flat');
+  const goalWithConstraints = '查部门平铺列表默认顺序第一条的部门编码 code 和名称 name，不要部门树。配置身份。' +
+    '本次仅查事实，不是正式验收，不加步骤、不登记验收条件或手动交接。';
+  const constrained = await call('run_begin', { url, browserRole: 'configuration', goal: goalWithConstraints });
+  assert.equal(constrained.goal, goalWithConstraints);
+  assert.equal(constrained.editionRoute.intentKind, 'read');
+  const start = constrained.editionRoute.start.arguments;
+  assert.equal(start.operation, 'flagship_api_read');
+  assert.equal(start.args.apiId, 'dept-flat');
+  assert.equal(start.args.limit, 1);
+  assert.deepEqual(start.args.select, ['code', 'name']);
+  assert.equal(constrained.executionId, undefined);
   const formulaRead = await call('run_begin', { url, browserRole: 'configuration',
     goal: '只读查询客户对象主键的 4 个字段，优先走最快的只读接口或公式方式，不要打开浏览器业务页面，禁止修改任何数据' });
   assert.equal(formulaRead.editionRoute.action, 'flagship_openapi');
@@ -274,6 +296,99 @@ test('flagship data discovery uses the verified account index, not a page or ano
   assert.equal(releaseGoal.editionRoute.action, 'api_release');
   assert.equal((await call('run_get', { runId, view: 'status' })).executionCount, 0);
   assert.equal(calls.run.length, 0);
+});
+
+test('flagship detail discovery compares response paths without replacing the full definition', async t => {
+  const url = 'https://global.yonyoucloud.com/';
+  const dataDir = temporaryDirectory();
+  const env = { BROWSER_AI_CONFIG_PROFILE: 'Profile 4', BROWSER_AI_CLI_LOGIN_BINDING: JSON.stringify({
+    baseUrl: new URL(url).origin, tenantId: 'detail', userKeys: ['config'],
+    profiles: { 'Profile 4': { userId: 'reader', userKey: 'config', browserRenew: true } }
+  }) };
+  const detail = { apiId: 'detail', name: 'Customer Details Query', method: 'GET', path: '/merchant/detail',
+    published: true, request: [{ name: 'id', required: true }],
+    response: [{ name: 'data', children: [{ name: 'recordList', children: [
+      ...Array.from({ length: 800 }, (_, i) => ({ name: 'extra' + i })),
+      { name: 'code' }, { name: 'org', children: [{ name: 'id' }] }
+    ] }] }] };
+  const { adapter, calls } = makeAdapter({ async run(options) {
+    calls.run.push(options);
+    assert.equal(options.businessTool, 'flagship_api_describe');
+    return { state: 'succeeded', result: detail, executionStopped: true };
+  } });
+  const service = createService({ dataDir, egoAdapter: adapter, clientContext: { env } });
+  const key = JSON.stringify([2, 'detail', [{ id: 'Profile 4', userId: 'reader' }]]);
+  service.store.put('uatDirectory', key, { at: Date.now(), runId: 'fixture-role',
+    assignments: [{ profileId: 'Profile 4', accountProfileId: 'Profile 4' }], signedOut: [] });
+  const dir = path.join(dataDir, 'flagship-openapi');
+  fs.mkdirSync(dir);
+  const item = (apiId, name, path) => ({ apiId, name, groups: [],
+    grants: [{ application: 'fixture', path, published: true }] });
+  fs.writeFileSync(path.join(dir, 'detail_reader.json'), JSON.stringify({
+    summary: { asOf: 'test-detail' }, items: [item('list', 'Customer List Query', '/merchant/newlist'),
+      item('delete', 'Delete Customer Detail', '/merchant/delete'), item(detail.apiId, detail.name, detail.path)]
+  }));
+  const client = await withMcp(t, service);
+  const call = async (name, args) => {
+    const reply = await client.callTool({ name, arguments: args });
+    assert.ok(!reply.isError, reply.structuredContent.data.message);
+    return reply.structuredContent.data;
+  };
+  const { runId, editionRoute } = await call('run_begin', { url, browserRole: 'configuration', goal: '按主键查客户详情' });
+  assert.deepEqual(editionRoute.start.arguments, { runId, operation: 'flagship_api_describe', args: { apiId: 'detail' } });
+  const describe = args => call('product_tools', { runId, operation: 'flagship_api_describe', args });
+  const responseFields = ['code', 'org.id', 'id'];
+  const compact = await describe({ apiId: 'detail', responseFields });
+  assert.ok(JSON.stringify(detail).length > 14000); // Exceed the public round preview.
+  assert.deepEqual(compact.result.coverage, { root: 'data.recordList', declared: ['code', 'org.id'], notDeclared: ['id'] });
+  assert.deepEqual(compact.result.request, detail.request);
+  assert.equal(compact.result.response, undefined);
+  const batch = await describe({ apiIds: ['detail'], responseFields: ['other'] });
+  assert.deepEqual(batch.definitions[0].coverage.notDeclared, ['other']);
+  const full = await describe({ apiId: 'detail' });
+  assert.deepEqual(full.response, detail.response);
+  assert.equal(full.cached, true);
+  const binding = { url, browserRole: 'configuration' };
+  const pathLookup = await call('run_begin', { ...binding, goal: '只查授权目录：客户详情路径',
+    apiLookup: 'catalog' });
+  assert.deepEqual(pathLookup.candidates.map(c => c.path), ['/merchant/detail']);
+  assert.deepEqual(pathLookup.catalogEvidence, { source: 'published_grants', asOf: 'test-detail' });
+  assert.equal(pathLookup.executionId, undefined);
+  assert.match(pathLookup.next, /无需 run_get/);
+  const request = { ...binding, goal: '查客户明细的请求参数，哪些必填？', apiLookup: 'definition',
+    requestId: 'keyed-definition' };
+  const answer = await call('run_begin', request);
+  assert.equal(answer.lookupResult.path, '/merchant/detail');
+  assert.deepEqual(answer.lookupResult.required, ['id']);
+  assert.equal(answer.lookupResult.response, undefined);
+  assert.equal(answer.lookupResult.cached, true);
+  assert.match(answer.next, /不用 run_finish/);
+  assert.match((await call('run_begin', request)).next, /run_get/);
+  const wrongStage = await call('run_begin', { ...binding, goal: '只查客户明细的必填参数',
+    apiRead: { select: ['id'] } });
+  assert.match(wrongStage.next, /未查询业务数据/);
+  for (const goal of ['按客户编码 A01 精确查询名称', 'Lookup customer by code A01', 'Customer code=A01']) {
+    const unfiltered = await call('run_begin', { ...binding, goal, apiRead: { select: ['name'] } });
+    assert.match(unfiltered.next, /必须提供 where/);
+    assert.equal(unfiltered.executionId, undefined);
+  }
+  const mutation = await call('run_begin', { ...binding, goal: '查询客户并更新状态',
+    apiRead: { select: ['id'] } });
+  assert.equal(mutation.lookupResult, undefined);
+  for (const extra of [{ criteria: [{ id: 'a', path: 'x', equals: 1 }] }, { catalog: 'fields' },
+    { browserRole: undefined }, { domain_tag: '高级版' }, { apiRead: { select: ['id'] } }]) {
+    const mixed = await client.callTool({ name: 'run_begin', arguments: { ...request, requestId: 'no-mix', ...extra } });
+    assert.equal(mixed.isError, true);
+  }
+  assert.equal(calls.run.length, 1);
+  const formulaFallback = { uri: 'demo.Customer', key: 'id', value: '17' };
+  for (const extra of [{}, { select: ['bad()'] }, { select: ['code'], groupBy: 'code' },
+    { select: ['code'], formulaFallback: { ...formulaFallback, runId: 'other' } }]) {
+    const reply = await client.callTool({ name: 'product_tools', arguments: { runId, operation: 'flagship_api_query',
+      args: { apiId: 'detail', data: { id: '17' }, formulaFallback, ...extra } } });
+    assert.ok(reply.isError);
+  }
+  assert.equal(calls.run.length, 1);
 });
 
 async function waitForExecution(client, runId, executionId) {

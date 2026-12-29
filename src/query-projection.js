@@ -33,10 +33,14 @@ function bankFilter(source) {
     status: rows.length ? 'matched' : !source.length ? 'empty_page' : seen.size ? 'no_match_on_page' : 'bank_fields_not_returned' } };
 }
 
-function project(data, { rowsAt, select, groupBy, bankInfo, offset = 0, limit = 10 }) {
+function recordsAt(data, rowsAt) {
   const target = rowsAt ? at(data, rowsAt) : data;
   if (target === undefined) throw fail('NCC_API_ROWS_NOT_FOUND', '响应不含 rowsAt 路径。先不传 rowsAt，传 limit:0 查结构。');
-  const records = Array.isArray(target) ? target : target == null ? [] : [target];
+  return Array.isArray(target) ? target : target == null ? [] : [target];
+}
+
+function project(data, { rowsAt, select, groupBy, bankInfo, offset = 0, limit = 10 }) {
+  const records = recordsAt(data, rowsAt);
   const { rows: source, filter } = bankInfo ? bankFilter(records) : { rows: records };
   let list = source;
   if (groupBy) {
@@ -89,4 +93,4 @@ function project(data, { rowsAt, select, groupBy, bankInfo, offset = 0, limit = 
   return result;
 }
 
-module.exports = { project };
+module.exports = { project, recordsAt, at };

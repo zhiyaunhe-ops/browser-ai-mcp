@@ -9,11 +9,12 @@ const { specialties } = require('./business-routing');
 const flagship = require('./flagship-catalog');
 const advanced = require('./advanced-catalog');
 const { apiIntent, readRoute } = require('./flagship-read');
+const { readNext, suggestedRead, recoverProjection } = require('./flagship-plan');
 
 const MISSING_EDITION = '当前是普通网页。使用产品工具时，用新的 requestId 调用 run_begin，在 domain_tag 指定产品版本，再用新的 runId 查询。';
 const invalid = message => Object.assign(new Error(message), { code: 'INVALID_ARGUMENT' });
 
-function editionRoute(run, yonbuilderActions = Object.keys(flagship.defaultGroups), lookupOnly = false, service) {
+function editionRoute(run, yonbuilderActions = Object.keys(flagship.defaultGroups), lookupOnly = false, service, view) {
   const edition = run?.domain_tag;
   if (!edition) return { edition: null, editionRequired: true, recommendedDefault: DEFAULT_EDITION,
     productToolActions: [], next: '普通网页直接用 browser_run.web。' + MISSING_EDITION };
@@ -22,7 +23,7 @@ function editionRoute(run, yonbuilderActions = Object.keys(flagship.defaultGroup
     if (flagship.actionFor(run.goal || '') === 'api_release')
       return { edition: productEdition(edition), productToolActions: yonbuilderActions,
         action: 'api_release', next: require('./openapi-release').guidance };
-    const target = !lookupOnly && !run.criteria?.length && apiIntent(run.scriptContext?.intent || run.goal || '');
+    const target = !lookupOnly && !run.criteria?.length && apiIntent(run.scriptContext?.intent || run.goal || '', view);
     if (target) return { edition: productEdition(edition), productToolActions: yonbuilderActions,
       ...readRoute(run, target, service) };
     return { edition: productEdition(edition), productToolActions: yonbuilderActions,
@@ -34,6 +35,7 @@ function editionRoute(run, yonbuilderActions = Object.keys(flagship.defaultGroup
 function catalogLookup(run, actions = Object.keys(flagship.defaultGroups)) {
   const intent = run.scriptContext?.intent || run.goal;
   if (run.criteria.length) return;
+  if (run.accountProfileId && supportsYonbuilder(run.domain_tag) && apiIntent(intent)?.mode === 'read') return;
   const onlyLookup = /(?:只|仅).{0,12}(?:查|列|看|发现).{0,48}(?:入口|目录|操作|参数|接口定义|必填)/.test(intent);
   const listRequest = /^(?:列出|列举)[^。；]*(?:入口|目录|入口名称|所需参数)[。？]?$/.test(intent);
   if (!onlyLookup && !listRequest) return;
@@ -100,14 +102,18 @@ function productCatalog(register, service, toolset) {
   if (toolset === 'query-direct') {
     require('./catalog-signatures').registerSignatures(register, resolve, term, domain_tag);
   } else {
-    register('product_query', '查用友工具目录、入口、操作名和参数。按 goal 查业务对象，或按 action 分组、operation 精确查契约。', z.object({
-      goal: term.optional(), action: term.optional(), operation: term.optional(),
+    register('product_query', '只查工具名和参数，例如 product_query({goal:"模板批量回读"})。按 action 分组或 operation 查单项。查已授权路径、接口定义或实际数据请用 run_begin。', z.object({
+      goal: term.optional().describe('业务词，例如“模板批量回读”。'), action: term.optional(), operation: term.optional(),
       domain_tag, url: z.string().url().optional()
-    }).strict(), args => {
+    }).strict('只查工具请传 {goal:"业务词"}，不用 query 或 runId。查授权或业务用 run_begin。'), args => {
       const { edition, catalog, action, operation, names, groups } = resolve(args);
-      if (!action) return { edition, actions: Object.keys(groups) };
+      if (!action) return { edition, actions: Object.keys(groups),
+        next: '这是操作分组。只查工具时传 action；查询实际授权、接口参数或业务数据用 run_begin。' };
       const selection = { domain_tag: edition, action, operation };
       return { edition, action, example: `product_query(${JSON.stringify(selection)})`,
+        next: action === 'flagship_openapi'
+          ? '这是工具目录，不是当前账号的授权。用 run_begin 传原问题和已指定的 browserRole，查路径用 apiLookup:"catalog"，核对请求用 apiLookup:"definition"，查数用 apiRead:{select:["code","name"],limit:1}。'
+          : '按 operations 的 inputSchema 回答入口和参数。仅查工具到此结束，不用 run_begin 或 run_finish。',
         operations: describeOperations(catalog, names) };
     });
   }
@@ -154,7 +160,25 @@ function productCatalog(register, service, toolset) {
     if (cleanedArgs.operation === operation) delete cleanedArgs.operation;
     const parsed = schema.safeParse(schema.shape.runId ? { ...cleanedArgs, runId } : cleanedArgs);
     if (!parsed.success) throw invalid(parsed.error.message);
-    return method(parsed.data, run.scriptContext?.intent || run.goal);
+    const result = await method(parsed.data, run.scriptContext?.intent || run.goal);
+    const intent = action === 'flagship_openapi' && !run.criteria.length && !run.lastWriteSequence &&
+      apiIntent(run.scriptContext?.intent || run.goal);
+    if (intent?.mode === 'read' && ['flagship_api_describe', 'flagship_api_read', 'flagship_api_query', 'flagship_api_batch'].includes(operation)) {
+      if (operation === 'flagship_api_describe' && intent.stage === 'rows' && (!result.state || result.state === 'succeeded')) {
+        const answer = result.result ?? result;
+        const chosen = answer.definitions && readRoute(run, intent, service).api;
+        const def = answer.definitions ? answer.definitions.find(d => d.apiId === chosen?.apiId) : answer;
+        const nextCall = suggestedRead(runId, intent.subject, def);
+        if (nextCall) return { ...result, nextCall, next: '这是接口定义。核对编码、条件和字段，取数可直接用 nextCall；显式补查只用已确认的对象全名。' };
+        return { ...result, next: '这只是接口定义。要取数，用 product_tools({runId,operation:"flagship_api_read",args:{apiId,select,where,limit}})；按定义填写原始字段名，不要猜 data 层级。' };
+      }
+      if (operation === 'flagship_api_query' && result.state === 'failed' && result.error?.code === 'NCC_API_FIELD_NOT_FOUND') {
+        const nextCall = recoverProjection(runId, intent.subject, cleanedArgs);
+        if (nextCall) return { ...result, nextCall, next: '接口未返回全部字段。保持原对象和条件，核对 nextCall 后按字段读取；不要逐个猜字段重试。' };
+      }
+      return { ...result, next: readNext(result) };
+    }
+    return result;
   }
 
   return { read: readProductTools, add: primary.add, expose: primary.expose, snapshot: primary.snapshot,
