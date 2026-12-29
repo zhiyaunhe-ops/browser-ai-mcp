@@ -87,6 +87,29 @@ test('planned reads preserve known values and supplement only an exact, unique, 
   assert.deepEqual(calls, [{ uri: 'demo.Item', key: 'id', value: row.id, fields: ['org.name'] }]);
 });
 
+test('a keyed empty answer is distinct from a null payload, other rows, absent keys and inconsistent totals', async () => {
+  const plan = { select: ['code', 'name'], where: { code: 'requested' }, formulaUri: 'demo.Item' };
+  const check = (rows, pagination = {}) => readPage(rows, pagination, plan, () => assert.fail('no unique match'));
+  const empty = await check([], { recordCount: 0 });
+  assert.deepEqual(empty.match, { keys: ['code'], received: 0, status: 'empty' });
+  assert.equal(empty.count, 0);
+  assert.match(readNext({ result: empty }), /匹配 0 条/);
+  const other = await check([{ code: 'other' }]);
+  assert.equal(other.match.status, 'mismatch');
+  assert.equal(other.unmatched, 1);
+  assert.deepEqual(other.rows, []);
+  for (const incomplete of [await check(null), await check([{ name: 'unknown' }]), await check([{ code: null }]),
+    await check([], { recordCount: 7 }), await check([{ code: 'requested' }], { recordCount: 0 })]) {
+    assert.equal(incomplete.match.status, 'unverified');
+    assert.equal(incomplete.ok, false);
+    assert.match(readNext({ result: incomplete }), /不能判定不存在/);
+  }
+  const row = await check([{ code: 'requested', name: null }]);
+  assert.equal(row.match.status, 'matched');
+  assert.equal(row.rows[0].name, null);
+  assert.equal((await readPage([], {}, { select: ['name'] })).match, undefined);
+});
+
 test('one failed expression does not erase a successful null; polarity of the returned flag is explicit', async () => {
   const plan = { select: ['enabled', 'shortname', 'qty'], where: { code: 'A' }, formulaUri: 'demo.unit.Business' };
   const row = { id: '17', code: 'A', stopStatus: false };
@@ -356,6 +379,9 @@ test('gateway signs once per application, sends native POST reads and drops reje
   assert.deepEqual(batch.pages.map(p => p.rows), [[{ id: 3 }], [{ id: 4 }]]);
   assert.ok(batch.pages.every(p => p.reusedToken && p.timings.responseMs >= 0));
   assert.ok(batch.timings.totalMs >= batch.timings.batchMs);
+  const empty = await query(service, context, args, grant, async () => ({ code: '200', data: [] }));
+  assert.equal(empty.match, undefined); // raw query does not verify equality
+  assert.match(readNext({ result: empty }), /按原请求和分页范围/);
   assert.equal(signed, 1);
   await assert.rejects(run(), /401/);
   assert.equal(requests, 3);
@@ -404,6 +430,14 @@ test('a cold read gets request metadata during preparation; only one complete su
   for (const invalid of [list + list, receipt + list.slice(0, -1), receipt + list + 'trailing']) {
     await assert.rejects(send(invalid), { code: 'INVALID_QUERY_ROWS' });
   }
+  plan.where = { code: 'TEST' };
+  const exact = data => query(service, context, args, grant, async (_, init) => {
+    assert.deepEqual(JSON.parse(init.body), { data: { code: ['TEST'] } });
+    return { code: '200', data };
+  });
+  assert.equal((await exact(null)).match.status, 'unverified');
+  assert.equal((await exact([])).match.status, 'empty');
+  assert.equal((await exact({ recordCount: 0 })).match.status, 'empty');
   assert.equal(prepares, 1);
 });
 

@@ -158,10 +158,17 @@ function suggestSupplement(page, { runId, apiId, application, where, hint }, id)
   }
 }
 
+const matchGuidance = {
+  empty: '已按精确条件查询，接口返回空列表。直接回答本次匹配 0 条，不取消筛选、不换编码做对照，不推断全库。',
+  mismatch: '返回记录的定位键均与原条件不符，只能说本页没有匹配。不要取其他记录、放宽条件或重查。',
+  unverified: '缺少定位键或有效列表，或分页信息有矛盾。只报告已核实的行和证据缺口，不能判定不存在，不查其他编码作对照。'
+};
+
 // Only a one-to-one, untrimmed gateway response can supply an id to the
 // formula layer. Returning false, zero, an empty string or null is evidence.
-async function readPage(records, pagination, plan, supplement) {
+async function readPage(input, pagination, plan, supplement) {
   const { where = {}, select, limit = 10, formulaUri } = plan;
+  const records = input ?? [];
   if (records.some(row => !row || typeof row !== 'object' || Array.isArray(row))) {
     throw Object.assign(Error('返回的不是记录列表，请核对接口定义和数据层级。'), { code: 'INVALID_QUERY_ROWS' });
   }
@@ -175,12 +182,18 @@ async function readPage(records, pagination, plan, supplement) {
     (rows.some(row => at(row, name) !== undefined) ? present : missing).push(name);
   }
   const page = project(rows, { select: present, limit });
-  if (rows.length !== records.length) {
-    page.unmatched = records.length - rows.length;
-    if (!rows.length) {
-      page.ok = false;
-      page.next = '返回行没有精确匹配或未返回定位键。不要把过滤前的首行当成目标。';
-    }
+  if (rows.length !== records.length) page.unmatched = records.length - rows.length;
+  if (keys.length) {
+    // Zero projected rows alone cannot distinguish a real empty response
+    // from a page whose keys are absent or which contradicts its totals.
+    const uncheckable = page.unmatched && records.some(row => keys.some(k => at(row, k) == null));
+    const incomplete = input === null || uncheckable ||
+      (!records.length && (Number(pagination.recordCount) > 0 || Number(pagination.pageCount) > 1)) ||
+      (pagination.recordCount != null && Number(pagination.recordCount) < records.length);
+    const status = incomplete ? 'unverified' : rows.length ? 'matched' : records.length ? 'mismatch' : 'empty';
+    page.match = { keys, received: records.length, status };
+    if (status === 'unverified' || status === 'mismatch') page.ok = false;
+    if (status !== 'matched') page.next = matchGuidance[status];
   }
   if (!rows.length || !missing.length) return page;
   page.apiMissing = missing;
@@ -188,6 +201,7 @@ async function readPage(records, pagination, plan, supplement) {
     const related = relatedFlags(rows[0], missing);
     if (related) page.relatedFlags = related;
   }
+  if (page.match?.status === 'unverified') return page;
   const id = at(rows[0], 'id');
   if (!keys.length || records.length !== 1 ||
       (pagination.recordCount != null && Number(pagination.recordCount) !== 1) ||
@@ -239,6 +253,7 @@ function readNext(reply) {
   if (reply.state && reply.state !== 'succeeded') {
     return '本次读取未完成，检查错误和缺项；身份或权限失败即停，不切换身份或重发相同请求。';
   }
+  if (reply.result?.next && (reply.result.match || reply.result.count === 0)) return reply.result.next;
   if (reply.result?.nextCall) return '核对对象后只用结果里的 nextCall 补缺，不重查主记录。relatedFlags 按实际标志名判断，停用标志 false 表示未停用。';
   if (reply.result?.supplementTemplate) {
     const direct = reply.result.supplementTemplate.arguments.operation === 'flagship_formula_query';

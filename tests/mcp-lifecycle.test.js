@@ -356,6 +356,11 @@ test('flagship detail discovery compares response paths without replacing the fu
   const wrongStage = await call('run_begin', { ...binding, goal: '只查客户明细的必填参数',
     apiRead: { select: ['id'] } });
   assert.match(wrongStage.next, /未查询业务数据/);
+  for (const goal of ['按客户编码 A01 精确查询名称', 'Lookup customer by code A01', 'Customer code=A01']) {
+    const unfiltered = await call('run_begin', { ...binding, goal, apiRead: { select: ['name'] } });
+    assert.match(unfiltered.next, /必须提供 where/);
+    assert.equal(unfiltered.executionId, undefined);
+  }
   const mutation = await call('run_begin', { ...binding, goal: '查询客户并更新状态',
     apiRead: { select: ['id'] } });
   assert.equal(mutation.lookupResult, undefined);

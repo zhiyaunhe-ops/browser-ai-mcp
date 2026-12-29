@@ -51,6 +51,7 @@ Windows 下运行 `node src/yoncode-resident.js --status`，用 `sessions` 查�
 
 - `candidates` 列出实际授权的应用和路径；`lookupResult` 返回请求定义或数据。同名接口有歧义时先核对业务模块。列表、树、单条明细与批量明细分开匹配。
 - 有 run 和明确的接口 ID 时，直接用 `product_tools` 的 `flagship_api_read`，把 `apiId`、`application`、`select`、`limit` 和精确条件（如 `where: {code:"A01"}`）放在 `args`。服务按定义填入请求层级、分页和字段清单，返回前再核对条件。复杂请求仍用 `flagship_api_query`。
+- 精确查询先看 `match.status`：`matched` 表示有行通过条件核对；`empty` 表示本次返回空列表，到此结束。`mismatch` 只说明当前页的定位键都不匹配；`unverified` 表示回执不足以核实，不能据此判定记录不存在。不要移除条件或换其他编码试查。
 - 已确认业务对象全名时可加 `formulaUri`。只有精确条件在原始响应中唯一命中且返回了 `id` 时，才按该 ID 补查 `apiMissing`。仅在目标中提到对象名时，`nextCall` 是下一步建议，不会自动执行。
 - 如果只收到了 `supplementTemplate`，先核对原问题是否给了对象全名。已知时补齐同一 run 的 `product_tools` 参数：已选出 `id` 就用 `uri` 和 `fields` 直接补查，否则沿用原条件，填 `formulaUri` 和 `select`。只列仍需核实的字段。对象未知时直接说明缺项。
 - 分字段看证据：`rows` 是接口结果，`formula.results` 展示每项回执。首次查询和 `run_get` 都会缩短超长报错，完整回执仍保存在原执行记录中。`supplemented` 只列公式成功且确实返回的字段，`null` 表示已查到空值；其他公式失败不影响这些字段。`unresolved` 列出补查仍未成功的字段。`relatedFlags` 是相关布尔标志的原名和实测值，例如 `stopStatus:false` 表示未停用，不代表接口返回了 `enabled`。

@@ -254,8 +254,11 @@ async function query(service, context, args, grant, send = request) {
       }
     };
     const page = context.plan
-      ? await readPage(recordsAt(payload, rowsAt), pagination, context.plan, supplement)
+      ? await readPage(payload === null ? null : recordsAt(payload, rowsAt), pagination, context.plan, supplement)
       : args.formulaFallback ? projectRecord(payload, rowsAt, args) : project(payload, { ...args, rowsAt });
+    if (!context.plan && page.count === 0 && !page.bankInfo && !args.groupBy) {
+      page.next = '本次筛选没有返回记录。按原请求和分页范围答复，不取消条件、换编码或另查样本作对照。';
+    }
     if (args.formulaFallback && page.apiMissing) {
       // Keep the CLI evidence separate: its raw result is not an OpenAPI column.
       page.formula = await supplement({ ...args.formulaFallback, fields: page.apiMissing });

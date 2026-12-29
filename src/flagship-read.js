@@ -65,7 +65,7 @@ function apiIntent(goal, view) {
     if (bankInfo && /(?:没有|无|未|缺|不含|为空|空白)|\b(without|missing|no)\b/i.test(intent)) return;
     const detail = /详情|明细|单条详情|\bdetails?\b/i.test(intent);
     const list = /列表|平铺|分页|前\s*\d+\s*条/.test(intent);
-    const keyed = /主键|按(?:内部)?(?:ID|编码|编号)|(?:编码|编号|单号)\s*[:：=]?\s*[A-Za-z0-9]|\b(?:primary key|by id|billNo)\b/i.test(intent);
+    const keyed = /主键|按(?:内部)?(?:ID|编码|编号)|(?:编码|编号|单号)\s*[:：=]?\s*[A-Za-z0-9]|\b(?:primary key|by (?:id|code)|billNo)\b|\b(?:id|code)\s*[:：=]\s*\w/i.test(intent);
     const shapes = bankInfo ? ['list'] : /部门树|树形|\btree\b/i.test(intent) ? ['tree'] :
       /批量(?:明细|详情)|\bbatch detail/i.test(intent) ? ['batchDetail'] :
       detail && !list ? ['detail'] : list && !detail ? ['list'] :
