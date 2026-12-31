@@ -142,3 +142,32 @@ test('concurrent request IDs cannot register twice', async t => {
   assert.equal(results.filter(r => r.value?.complete).length, 1);
   assert.deepEqual(s.writes, ['bind', 'save']);
 });
+
+test('read-only reconciliation after a lost response never replays a mutation', async t => {
+  const s = setup(t);
+  s.fail = true;
+  assert.equal((await s.call()).complete, false);
+  const dir = path.join(s.directory, 'config-sync');
+  const files = fs.readdirSync(dir);
+  const lock = files.find(name => name.endsWith('.lock'));
+  const journal = fs.readFileSync(path.join(dir, 'first.jsonl'), 'utf8');
+  assert.equal(fs.readFileSync(path.join(dir, lock), 'utf8'), 'first');
+  const [empty] = await s.call('preview');
+  assert.equal(empty.action, 'save');
+  assert.equal(empty.before.id, '42');
+  assert.equal((await s.call('apply', { before: empty.before }, 'another')).complete, false);
+  s.rows = [];
+  assert.equal((await s.call('preview'))[0].action, 'bind_and_save');
+  s.bind();
+  s.version = 1;
+  s.content = 'different()';
+  assert.equal((await s.call('preview'))[0].action, 'conflict');
+  s.content = change.source;
+  const [late] = await s.call('preview');
+  assert.equal(late.action, 'unchanged');
+  assert.equal(late.before.sha256, empty.sha256);
+  assert.equal(late.pageLoad, 'unverified');
+  assert.equal(fs.readFileSync(path.join(dir, lock), 'utf8'), 'first');
+  assert.equal(fs.readFileSync(path.join(dir, 'first.jsonl'), 'utf8'), journal);
+  assert.deepEqual(s.writes, ['bind', 'save']);
+});
