@@ -37,6 +37,28 @@ await sync("apply", {requestId, changes});
 
 每批最多 50 项。其他纯字段批次每次最多并行 4 项只读预演，混合批次仍串行。非合并批次全部预演通过后按输入顺序逐项复查、保存和独立回读，不跨对象回滚。apply 的 requestId 在同一服务数据目录内只能用一次。检查 complete 和 results；conflict 表示写前冲突，needs_verification 或连接中断时，查数据目录 config-sync 下对应的请求日志，再独立读取目标，不能换 ID 重放。配置回读不代替目标角色从业务入口操作、保存及同号重开。
 
+## 首次绑定 MDF 页面脚本
+
+使用已绑定配置 Profile 的 run，不传 sessionId。origin 是该 run 对应的 HTTPS 站点源。先在目标页面核实应用编码、单据编码和 ownDomain，不从编码前缀推断领域。source 传完整 UTF-8 JavaScript 文本，保留换行，不接受本地文件路径参数。
+
+```js
+const binding = {kind: "script_binding", origin, profileId, appcode, billno, domain,
+  source, saveAndEnable: true};
+const send = (operation, change) => product_tools({runId, action: "config_sync",
+  operation, args: {targetTenantId, requestId, changes: [change]}});
+const [plan] = await send("preview", binding);
+// 人工复核目标、源码指纹和动作，确认写入授权后再单独执行下一步。
+if (plan.action !== "conflict") {
+  await send("apply", {...binding, before: plan.before});
+}
+```
+
+preview 只读，未绑定时 before 为 null，已有绑定时包含 id、version、sha256。apply 必须带回该值。bind_and_save 调用官方 mdf-bind，save 复用空脚本，unchanged 表示已有相同内容和正版本。conflict 不覆盖非空脚本。完整列表缺少绑定证据、领域不符或出现多个匹配项时停止。首次注册后发现目标不符可能已经留下空绑定。
+
+script-save 调用官方保存并启用命令。verified 仅确认命令回执、绑定、版本增长和源码指纹。pageLoad 为 unverified。用目标角色从业务入口重新打开页面，核对开发者工具中实际加载的脚本 ID、版本与源码，再验证预期行为。未观察到加载时不要反复注册。
+
+同一数据目录下，同租户、站点、应用、单据共用独占锁。结果不确定时保留 config-sync/binding-*.lock，其中记录原请求 ID。停止写入，用 preview 和对应 jsonl 核对现状。仅在管理员确认没有在途请求、已查明远端结果后，归档对应锁并重新预演。跨数据目录或外部设计器写入不受本地锁保护。
+
 ## Related documents
 
 - [安装与会话配置](install.md)

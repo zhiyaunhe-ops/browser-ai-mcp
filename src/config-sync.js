@@ -7,6 +7,7 @@ const os = require('node:os');
 const { Script } = require('node:vm');
 const { isDeepStrictEqual: equal } = require('node:util');
 const { updateTemplateField } = require('./asp-template');
+const { binding, prepareBinding } = require('./script-binding');
 const { clientEnv } = require('./client-context');
 
 const id = z.string().regex(/^[\w][\w.:-]*$/);
@@ -36,7 +37,7 @@ const udf = z.object({
 }).strict();
 const scope = { runId: text, sessionId: id.optional(), targetTenantId: id };
 const batch = { ...scope, requestId: z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/),
-  changes: z.array(z.discriminatedUnion('kind', [field, enumeration, script, udf])).min(1).max(50) };
+  changes: z.array(z.discriminatedUnion('kind', [field, enumeration, script, binding, udf])).min(1).max(50) };
 
 function check(condition, message) {
   if (!condition) throw Object.assign(new Error(message), { code: 'CONFIG_CONFLICT' });
@@ -133,9 +134,9 @@ function registerSync(operations, service, read) {
               // A mutation can affect other controls. Never reuse earlier reads across it.
               recheck = fieldChecks(context);
             }
-            const result = current.skip ? { unchanged: true } : await current.apply();
+            const result = current.skip ? current.unchanged || { unchanged: true } : await current.apply(record);
             const entry = { key: plan.key, state: current.skip ? 'unchanged' : 'verified', result };
-            await record({ key: entry.key, state: entry.state });
+            await record(a.changes[i].kind === 'script_binding' ? entry : { key: entry.key, state: entry.state });
             results.push(entry);
           } catch (error) {
             const entry = { key: plan.key, state: pending ? 'needs_verification' : 'conflict', code: error.code };
@@ -281,6 +282,7 @@ async function readControls(cli, card, groups) {
 }
 
 async function prepare(ctx, c, index) {
+  if (c.kind === 'script_binding') return prepareBinding(ctx, c);
   const { cli } = ctx;
   if (c.kind === 'field') {
     const { microservice, bill, template, field, property, group, designId, before, value } = c;
